@@ -33,7 +33,10 @@ public static class NotificationDeepLink
                     : "/tickets/" + ticketId;
             }
 
+            var sessionId = ReadText(root, "sessionId", "session_id");
             var agentId = ReadText(root, "agentId", "agent_id");
+            if (sessionId is not null && agentId is not null)
+                return $"/agents/{agentId}/support-chat";
             if (agentId is not null)
                 return "/agents/" + agentId;
 
