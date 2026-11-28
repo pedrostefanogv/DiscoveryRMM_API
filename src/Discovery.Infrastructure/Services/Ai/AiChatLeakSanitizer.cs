@@ -13,11 +13,23 @@ namespace Discovery.Infrastructure.Services;
 /// </summary>
 public static partial class AiChatLeakSanitizer
 {
-    [GeneratedRegex(@"<[｜|]DSML[｜|][a-z_]*>.*?</[｜|]DSML[｜|][a-z_]*>", RegexOptions.Singleline)]
-    private static partial Regex DsmlBlockRegex();
+    [GeneratedRegex(@"<\s*[｜|]\s*DSML\s*[｜|]\s*(?:function_calls|tool_calls|calls|tool_invokes)\b[^>]*>[\s\S]*?<\s*/\s*[｜|]\s*DSML\s*[｜|]\s*(?:function_calls|tool_calls|calls|tool_invokes)\s*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex DsmlOuterBlockRegex();
 
-    [GeneratedRegex(@"</?[｜|]DSML[｜|][a-z_]*>")]
-    private static partial Regex DsmlOrphanRegex();
+    [GeneratedRegex(@"<\s*[｜|]\s*DSML\s*[｜|]\s*invoke\b[^>]*>[\s\S]*?<\s*/\s*[｜|]\s*DSML\s*[｜|]\s*invoke\s*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex DsmlInvokeBlockRegex();
+
+    [GeneratedRegex(@"<\s*[｜|]\s*DSML\s*[｜|]\s*parameter\b[^>]*>[\s\S]*?<\s*/\s*[｜|]\s*DSML\s*[｜|]\s*parameter\s*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex DsmlParameterBlockRegex();
+
+    [GeneratedRegex(@"<\s*[｜|]\s*DSML\s*[｜|][\s\S]*$", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex DsmlUnclosedTailRegex();
+
+    [GeneratedRegex(@"<\s*/?\s*[｜|]\s*DSML\s*[｜|][^>]*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex DsmlAnyTagRegex();
+
+    [GeneratedRegex(@"/?\s*[｜|]\s*DSML\s*[｜|][^>\n]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex DsmlFragmentRegex();
 
     [GeneratedRegex(@"<invoke\s+name=""[^""]*"">.*?</invoke>", RegexOptions.Singleline)]
     private static partial Regex InvokeTagRegex();
@@ -63,19 +75,24 @@ public static partial class AiChatLeakSanitizer
         var clean = text;
         var removed = false;
 
-        // 1. Remove blocos DSML completos (com conteúdo).
-        if (DsmlBlockRegex().IsMatch(clean))
+        // 1. Remove blocos DSML (externo, invoke, parameter), cauda aberta e tags/fragmentos restantes.
+        foreach (var re in new[]
         {
-            clean = DsmlBlockRegex().Replace(clean, string.Empty);
-            removed = true;
-        }
-        // 2. Remove tags DSML órfãs (stream cortado no meio).
-        if (DsmlOrphanRegex().IsMatch(clean))
+            DsmlOuterBlockRegex(),
+            DsmlInvokeBlockRegex(),
+            DsmlParameterBlockRegex(),
+            DsmlUnclosedTailRegex(),
+            DsmlAnyTagRegex(),
+            DsmlFragmentRegex(),
+        })
         {
-            clean = DsmlOrphanRegex().Replace(clean, string.Empty);
-            removed = true;
+            if (re.IsMatch(clean))
+            {
+                clean = re.Replace(clean, string.Empty);
+                removed = true;
+            }
         }
-        // 3. Remove invoke/parameter/tool_invokes soltos.
+        // 2. Remove invoke/parameter/tool_invokes soltos (sem prefixo DSML).
         foreach (var re in new[] { InvokeTagRegex(), ParameterTagRegex(), ToolInvokesTagRegex() })
         {
             if (re.IsMatch(clean))

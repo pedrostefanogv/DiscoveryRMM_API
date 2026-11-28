@@ -28,11 +28,11 @@ public class AiChatToolOrchestrator
 
     // Detecta a marcação DSML nativa do modelo (DeepSeek) — o LLM às vezes
     // emite tool calls nessa marcação em vez de function call nativa. O
-    // separador ｜ é U+FF5C (fullwidth); também aceita | ASCII. O nome da
-    // seção (ex.: tool_invokes) é opcional. Usada apenas para LOG de
-    // diagnóstico — a remoção do texto é feita pelo AiChatLeakSanitizer.
+    // separador ｜ é U+FF5C (fullwidth); também aceita | ASCII e espaços/atributos
+    // opcionais. Usada apenas para LOG de diagnóstico — a recuperação no stream
+    // é feita por AiChatDsmlToolCallRecovery e a remoção por AiChatLeakSanitizer.
     private static readonly Regex DsmlDiagnosticRegex = new(
-        @"<[/]?[｜|]DSML[｜|][a-z_]*>",
+        @"<\s*/?\s*[｜|]\s*DSML\s*[｜|][^>]*>",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(200));
 
@@ -797,9 +797,9 @@ public class AiChatToolOrchestrator
     {
         if (string.IsNullOrWhiteSpace(content)) return (content, nextSeq);
 
-        // Diagnóstico: detecta marcação DSML nativa do modelo no output.
-        // Não executa (não há como mapear invokes DSML para tools com
-        // segurança), mas registra para monitorar a frequência do problema.
+        // Diagnóstico: detecta marcação DSML nativa do modelo que tenha sobrado
+        // no output (invokes válidos já são recuperados no stream via
+        // AiChatDsmlToolCallRecovery; o restante é sanitizado pelo AiChatLeakSanitizer).
         if (DsmlDiagnosticRegex.IsMatch(content))
         {
             _logger.LogWarning("[{TraceId}] Marcação DSML nativa detectada no output do LLM (tool calls emitidas como texto). " +

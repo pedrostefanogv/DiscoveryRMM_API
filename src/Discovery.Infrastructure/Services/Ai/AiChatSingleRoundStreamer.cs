@@ -319,7 +319,12 @@ public class AiChatSingleRoundStreamer
             var streamFilter = new AiChatStreamFilter(aiSettings);
             if (roundTools.Count > 0)
             {
-                await foreach (var evt in _llmProvider.StreamWithToolsAsync(systemPrompt, llmMessages, streamOptions, ct))
+                var routableToolNames = availableTools.Select(t => t.Name).ToArray();
+                await foreach (var evt in AiChatDsmlToolCallRecovery.WrapAsync(
+                    _llmProvider.StreamWithToolsAsync(systemPrompt, llmMessages, streamOptions, ct),
+                    routableToolNames,
+                    names => _logger.LogWarning("[{TraceId}] Tool call DSML recuperada do texto do LLM: {Names}", traceId, names),
+                    ct))
                 {
                     if (evt.Type == "error")
                     {

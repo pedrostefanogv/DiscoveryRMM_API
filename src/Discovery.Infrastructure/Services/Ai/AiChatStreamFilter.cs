@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Discovery.Core.ValueObjects;
 
 namespace Discovery.Infrastructure.Services;
@@ -19,6 +20,20 @@ public sealed class AiChatStreamFilter
         DsmlBlock,
         InvokeBlock,
     }
+
+    private static readonly Regex DsmlEntryMarkerRegex = new(
+        @"<\s*/?\s*[｜|]\s*DSML\s*[｜|]",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex DsmlCloseTagRegex = new(
+        @"<\s*/\s*[｜|]\s*DSML\s*[｜|]\s*([a-z_]+)\s*>",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool IsOuterDsmlSection(string section)
+        => section.Equals("function_calls", StringComparison.OrdinalIgnoreCase)
+        || section.Equals("tool_calls", StringComparison.OrdinalIgnoreCase)
+        || section.Equals("calls", StringComparison.OrdinalIgnoreCase)
+        || section.Equals("tool_invokes", StringComparison.OrdinalIgnoreCase);
 
     private readonly AIIntegrationSettings _settings;
     private readonly StringBuilder _buf = new();
@@ -100,19 +115,41 @@ public sealed class AiChatStreamFilter
             }
             else if (_state == State.DsmlBlock)
             {
-                var closeIdx = text.IndexOf("</", StringComparison.Ordinal);
-                if (closeIdx >= 0)
+                var closeMatch = DsmlCloseTagRegex.Match(text);
+                if (closeMatch.Success)
                 {
-                    var gt = text.IndexOf('>', closeIdx);
-                    if (gt >= 0)
+                    var section = closeMatch.Groups[1].Value;
+                    _buf.Remove(0, closeMatch.Index + closeMatch.Length);
+
+                    if (IsOuterDsmlSection(section))
                     {
-                        _buf.Remove(0, gt + 1);
                         _state = State.Normal;
                         continue;
                     }
+
+                    // Tag interna (invoke/parameter): se o restante após espaços
+                    // começa com '<' (próxima tag DSML), continua em DsmlBlock;
+                    // se está vazio, aguarda (ou limpa se final); se é outro texto,
+                    // sai para Normal.
+                    var rest = _buf.ToString().TrimStart();
+                    if (rest.Length == 0)
+                    {
+                        if (final)
+                        {
+                            _buf.Clear();
+                            _state = State.Normal;
+                        }
+                        break;
+                    }
+
+                    if (rest[0] == '<')
+                        continue;
+
+                    _state = State.Normal;
+                    continue;
                 }
                 if (final) { _buf.Clear(); break; }
-                TrimBufferTail(16);
+                TrimBufferTail(64);
                 break;
             }
             else if (_state == State.InvokeBlock)
@@ -146,8 +183,9 @@ public sealed class AiChatStreamFilter
         markerLen = 0;
 
         CheckMarker(text.IndexOf("```a2ui", StringComparison.OrdinalIgnoreCase), 7, State.A2uiFence, ref bestIdx, ref state, ref markerLen);
-        CheckMarker(text.IndexOf("<｜DSML｜", StringComparison.Ordinal), 8, State.DsmlBlock, ref bestIdx, ref state, ref markerLen);
-        CheckMarker(text.IndexOf("<|DSML|", StringComparison.Ordinal), 7, State.DsmlBlock, ref bestIdx, ref state, ref markerLen);
+        var dsmlMatch = DsmlEntryMarkerRegex.Match(text);
+        if (dsmlMatch.Success)
+            CheckMarker(dsmlMatch.Index, 0, State.DsmlBlock, ref bestIdx, ref state, ref markerLen);
         CheckMarker(text.IndexOf("<invoke ", StringComparison.OrdinalIgnoreCase), 8, State.InvokeBlock, ref bestIdx, ref state, ref markerLen);
 
         return bestIdx;
