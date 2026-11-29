@@ -481,10 +481,14 @@ public class ConfigurationService : IConfigurationService
         CheckRange(type, config, "AgentHeartbeatIntervalSeconds", 10, 3600, errors);
         CheckRange(type, config, "AgentOnlineGraceSeconds", 60, 3600, errors);
         CheckRange(type, config, "RemoteConsentTimeoutSeconds", 10, 600, errors);
-        // Teto global herdável das tools MCP. 0 é REJEITADO: o rate limit não é
-        // desligável por aqui (o padrão de 20/min vale quando o campo é omitido).
+        // Teto global herdável das tools MCP. 0 é ACEITO: é o sentinela de SEM
+        // LIMITE (McpToolRateLimitCatalog.UnlimitedCallsPerMinute) e o default da
+        // instalação desde 2026-11-28. A faixa abaixo valida apenas um limite
+        // EXPLÍCITO (1..600); um valor absurdo continua sendo erro de digitação e
+        // é recusado ANTES de ser salvo — quem quiser desligar o teto salva 0.
+        // Cliente/site continuam com null = herda (a validação é pulada).
         CheckRange(type, config, "McpToolCallsPerMinute",
-            McpToolRateLimitCatalog.MinCallsPerMinute, McpToolRateLimitCatalog.MaxCallsPerMinute, errors);
+            McpToolRateLimitCatalog.UnlimitedCallsPerMinute, McpToolRateLimitCatalog.MaxCallsPerMinute, errors);
         CheckRemoteConsentText(type, config, "RemoteConsentMessage", errors);
         CheckRemoteConsentText(type, config, "RemoteConsentBannerText", errors);
         CheckRange(type, config, "ObjectStorageUrlTtlHours", 1, 168, errors);

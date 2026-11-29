@@ -219,8 +219,10 @@ public class ConfigurationResolver : IConfigurationResolver
         var remoteAccessRecordingAutoDelete = ResolveValue("RemoteAccessRecordingAutoDeleteExpired", blocked, site?.RemoteAccessRecordingAutoDeleteExpired, client?.RemoteAccessRecordingAutoDeleteExpired, server.RemoteAccessRecordingAutoDeleteExpired);
         var automaticLogging = ResolveValue("AutomaticLoggingEnabled", blocked, site?.AutomaticLoggingEnabled, client?.AutomaticLoggingEnabled, server.AutomaticLoggingEnabled);
         // Teto global de chamadas de tools MCP (servidor → cliente → site),
-        // sanitizado: valor ausente/inválido cai no default 20 em vez de desligar
-        // o limite. É um PISO sobre o limite por tool das políticas.
+        // sanitizado pelo McpToolRateLimitCatalog: 1..600 = limite explícito do
+        // operador; 0/ausente/inválido = SEM LIMITE (default desde 2026-11-28).
+        // É um PISO sobre o limite por tool das políticas — quando não há teto
+        // configurado, vale integralmente o limite da própria tool.
         var mcpToolCalls = ResolveValue("McpToolCallsPerMinute", blocked, site?.McpToolCallsPerMinute, client?.McpToolCallsPerMinute, server.McpToolCallsPerMinute);
 
         // Kill switches do SERVIDOR INTEIRO (CFG-A): sem override por cliente/site
@@ -390,7 +392,14 @@ public class ConfigurationResolver : IConfigurationResolver
 
     /// <summary>
     /// Sanitiza o teto global herdável de chamadas de tools MCP
-    /// (site ?? cliente ?? servidor) na faixa 1..600, caindo no default 20.
+    /// (site ?? cliente ?? servidor): 1..600 = limite EXPLÍCITO configurado pelo
+    /// operador; 0/ausente/inválido =
+    /// <see cref="McpToolRateLimitCatalog.UnlimitedCallsPerMinute"/> (SEM LIMITE,
+    /// default da instalação desde 2026-11-28 — antes caía em 20).
+    ///
+    /// A HERANÇA permanece intacta: o nível mais específico PRESENTE vence
+    /// (site ?? cliente ?? servidor) e um nível ausente herda o de cima. Só o
+    /// valor final passa pelo <see cref="McpToolRateLimitCatalog.Normalize"/>.
     ///
     /// É ESTÁTICO de propósito: a governança de tools (McpToolGovernance) usa
     /// este helper para resolver o teto efetivo no hot path do chat sem injetar

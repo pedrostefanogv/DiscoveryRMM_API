@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Discovery.Api.Filters;
+using Discovery.Core.Configuration;
 using Discovery.Core.DTOs;
 using Discovery.Core.Exceptions;
 using Discovery.Core.Enums.Identity;
@@ -49,7 +50,7 @@ public class McpToolsController(IMcpToolGovernance governance) : ControllerBase
             ClientId = scope.ClientId,
             SiteId = scope.SiteId,
             AgentId = scope.AgentId,
-            MaxCallsPerMinute = request.MaxCallsPerMinute is > 0 ? Math.Min(request.MaxCallsPerMinute.Value, 600) : null,
+            MaxCallsPerMinute = NormalizeMaxCallsPerMinute(request.MaxCallsPerMinute),
             TimeoutSeconds = request.TimeoutSeconds is > 0 ? Math.Min(request.TimeoutSeconds.Value, 3600) : null,
         };
 
@@ -115,6 +116,37 @@ public class McpToolsController(IMcpToolGovernance governance) : ControllerBase
         var result = await auditService.QueryAsync(clientId, agentId, toolName, status, fromUtc, toUtc, page, pageSize, ct);
         return Ok(result);
     }
+
+    /// <summary>
+    /// Normaliza o limite de chamadas por minuto da tool no escopo atual.
+    ///
+    /// O campo é <c>int?</c> e a distinção que importa é entre "o operador NÃO
+    /// informou" e "o operador escolheu SEM LIMITE":
+    ///   • <c>null</c> (campo ausente no JSON) = HERDA do nível acima;
+    ///   • <c>0</c> (ou qualquer valor &lt;= 0, ver abaixo) = SEM LIMITE —
+    ///     é o sentinela <c>McpToolRateLimitCatalog.UnlimitedCallsPerMinute</c>,
+    ///     um valor LEGÍTIMO desde 2026-11-28, e precisa ser GRAVADO como
+    ///     sobrescrita local para o operador conseguir desligar o limite de uma
+    ///     tool individual pela tela de governança;
+    ///   • <c>1..600</c> = limite explícito, preservado tal e qual;
+    ///   • <c>&gt; 600</c> = abafado no teto de 600 (máximo aceito), nunca
+    ///     rejeitado;
+    ///   • negativo = normalizado para SEM LIMITE, porque um negativo não é nem
+    ///     um limite válido nem o sentinela: o produto não inventa um teto que
+    ///     ninguém configurou (mesma decisão de
+    ///     <c>McpToolRateLimitCatalog.Normalize</c>, cujo default HOJE é 0).
+    ///
+    /// ANTES (<c>request.MaxCallsPerMinute is &gt; 0 ? ... : null</c>) o 0 virava
+    /// <c>null</c> e portanto HERANÇA: era impossível marcar uma tool
+    /// individual como sem limite — a tela mandava 0 e o banco continuava
+    /// herdando o teto do nível acima.
+    /// </summary>
+    private static int? NormalizeMaxCallsPerMinute(int? maxCallsPerMinute) => maxCallsPerMinute switch
+    {
+        null => null,
+        <= McpToolRateLimitCatalog.UnlimitedCallsPerMinute => McpToolRateLimitCatalog.UnlimitedCallsPerMinute,
+        _ => Math.Min(maxCallsPerMinute.Value, McpToolRateLimitCatalog.MaxCallsPerMinute),
+    };
 
     /// <summary>
     /// Normaliza para a convenção da tabela: no máximo um nível preenchido

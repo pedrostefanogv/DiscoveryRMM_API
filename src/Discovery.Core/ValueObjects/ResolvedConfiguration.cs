@@ -55,9 +55,13 @@ public class ResolvedConfiguration
 
     /// <summary>
     /// TETO GLOBAL de chamadas de ferramentas MCP por minuto já resolvido
-    /// (servidor → cliente → site), sempre sanitizado em 1..600 com default 20.
+    /// (servidor → cliente → site), sanitizado pelo
+    /// <see cref="McpToolRateLimitCatalog"/>: 1..600 = limite explícito
+    /// configurado pelo operador; 0 = SEM LIMITE (default da instalação desde
+    /// 2026-11-28).
     /// É um PISO: o limite efetivo de cada tool é o MENOR entre o
-    /// <c>McpToolPolicy.MaxCallsPerMinute</c> dela e este valor.
+    /// <c>McpToolPolicy.MaxCallsPerMinute</c> dela e este valor — e, quando este
+    /// é 0, vale integralmente o limite da tool (o teto nunca cria limite).
     /// </summary>
     public int McpToolCallsPerMinute { get; set; } = McpToolRateLimitCatalog.DefaultCallsPerMinute;
 

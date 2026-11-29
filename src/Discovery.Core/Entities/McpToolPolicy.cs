@@ -28,8 +28,12 @@ public class McpToolPolicy
     /// teto global herdável <c>McpToolCallsPerMinute</c> das configurações: o
     /// limite efetivo em runtime é o MENOR dos dois
     /// (ver <see cref="Discovery.Core.Configuration.McpToolRateLimitCatalog"/>).
-    /// Default 20 desde a padronização do produto (antes era 5 no servidor e 10
-    /// no agente).
+    ///
+    /// 2026-11-28 (instalação padrão SEM limite): o default passou a ser
+    /// <see cref="McpToolRateLimitCatalog.UnlimitedCallsPerMinute"/> (0 = sem
+    /// limite). Era 20 desde a padronização do produto (antes, 5 no servidor e 10
+    /// no agente). Um limite passa a existir quando o operador digita 1..600 na
+    /// tela de governança — 0 segue significando "sem limite".
     /// </summary>
     public int MaxCallsPerMinute { get; set; } = McpToolRateLimitCatalog.DefaultCallsPerMinute;
 

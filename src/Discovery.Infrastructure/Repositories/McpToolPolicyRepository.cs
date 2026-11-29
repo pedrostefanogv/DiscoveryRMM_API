@@ -199,9 +199,12 @@ public class McpToolPolicyRepository : IMcpToolPolicyRepository
                     Source = normalizedSource,
                     IsEnabled = true,
                     Description = reg.Description,
-                    // Padrão ÚNICO de 20/min para servidor e agente: o teto global
-                    // herdável (McpToolCallsPerMinute) é que reduz o efetivo em
-                    // runtime, não o default da política.
+                    // 2026-11-28: o auto-registro grava SEM LIMITE (0) para
+                    // servidor e agente — a instalação padrão não limita chamadas
+                    // por minuto. O operador liga o limite digitando 1..600 na
+                    // tela de governança ou na configuração do servidor (o teto
+                    // global herdável McpToolCallsPerMinute), que reduz o efetivo
+                    // em runtime.
                     MaxCallsPerMinute = McpToolRateLimitCatalog.DefaultCallsPerMinute,
                     TimeoutSeconds = defaultTimeout,
                     CreatedAt = now,

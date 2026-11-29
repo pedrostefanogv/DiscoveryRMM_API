@@ -751,7 +751,22 @@ public class AiChatMultiRoundStreamer
                                 {
                                     Id = Guid.NewGuid(),
                                     SessionId = session.Id,
-                                    SequenceNumber = nextSeq,
+                                    // B18 (correção 2026-11-28): era `nextSeq` SEM incremento —
+                                    // o assistant do round gravava o MESMO SequenceNumber já
+                                    // usado pelos tool results acima (linha 314, nextSeq++) e
+                                    // pela resposta final abaixo (linha 972), violando a
+                                    // constraint ux_ai_chat_messages_session_seq
+                                    // (M152_AiChatMessageSequenceUnique) com
+                                    // "Npgsql.PostgresException 23505: duplicate key value
+                                    // violates unique constraint". Evidência em produção (rx2):
+                                    // stack em AiChatMultiRoundStreamer.cs:968, 5x "Falha ao
+                                    // persistir assistant no multi-round" e o sequence_number 5
+                                    // AUSENTE na sessão 01a22480-6560-7ad0-8b0d-7b8b7f4d7217
+                                    // (existe 4, não existe 5, existe 6).
+                                    // `nextSeq++` mantém o contador avançando a cada gravação,
+                                    // como já era feito nas linhas 121 (user) e 314 (tool
+                                    // results) — o valor gravado é único e o próximo livre.
+                                    SequenceNumber = nextSeq++,
                                     Role = "assistant",
                                     Content = roundPreamble,
                                     ToolCallsJson = JsonSerializer.Serialize(assistantToolCalls.Select(tc => new { id = tc.Id, name = tc.Name, arguments = tc.ArgumentsJson })),
@@ -969,7 +984,14 @@ public class AiChatMultiRoundStreamer
             {
                 Id = Guid.NewGuid(),
                 SessionId = session.Id,
-                SequenceNumber = nextSeq,
+                // B18 (correção 2026-11-28): mesma causa do ponto acima — o assistant
+                // FINAL gravava `nextSeq` sem incrementar e colidia com qualquer
+                // gravação anterior que já tivesse consumido aquele número (o 23505
+                // medido em produção tinha stack exatamente aqui, na linha 968/972).
+                // Com `nextSeq++` cada gravação da sessão consome um valor distinto e
+                // crescente, que é o invariante exigido pelo índice único composto
+                // (session_id, sequence_number) da migration M152.
+                SequenceNumber = nextSeq++,
                 Role = "assistant",
                 Content = fullContent,
                 TokensUsed = totalTokens,

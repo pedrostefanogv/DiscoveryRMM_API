@@ -178,8 +178,10 @@ public class McpToolExecutor : IMcpToolExecutor
 
     /// <summary>
     /// Teto global herdável efetivo do escopo (servidor → cliente → site), ou 0
-    /// quando não há configuração/resolvedor — caso em que vale só o limite da
-    /// política da tool. Mesmo caminho de resolução usado pela governança
+    /// (<see cref="McpToolRateLimitCatalog.UnlimitedCallsPerMinute"/>) quando não
+    /// há teto configurado — o default da instalação desde 2026-11-28 — caso em
+    /// que vale só o limite da política da tool. Mesmo caminho de resolução usado
+    /// pela governança
     /// (<c>McpToolGovernance.ResolveGlobalCeilingAsync</c>): a cadeia
     /// agente → site → cliente e a sanitização do valor ficam em helpers
     /// compartilhados, para as duas pontas não divergirem.
@@ -212,7 +214,10 @@ public class McpToolExecutor : IMcpToolExecutor
             }
 
             // Escopo de agente sem site/cliente (ou global): o nível efetivo é o
-            // SERVIDOR — nunca 0, que desligaria o teto silenciosamente.
+            // SERVIDOR. 2026-11-28: 0 passou a ser o valor NORMAL aqui — é o
+            // sentinela de "sem limite" (McpToolRateLimitCatalog.
+            // UnlimitedCallsPerMinute) e o default da instalação, não mais um
+            // "desligamento silencioso". Só um número em 1..600 cria teto.
             var server = await _configurationResolver.GetServerAsync();
             return ConfigurationResolver.ResolveMcpToolCallsPerMinute(
                 null, null, server.McpToolCallsPerMinute);
@@ -286,6 +291,20 @@ public class McpToolExecutor : IMcpToolExecutor
                 toolName, effectiveMaxCallsPerMinute);
         }
 
+        // 2026-11-28 (instalação padrão SEM limite): 0 = SEM LIMITE. Sem este
+        // curtocircuito o executor INCREMENTARIA o contador e compararia 1 > 0,
+        // recusando TODAS as chamadas quando o operador não configurou limite
+        // nenhum — exatamente o oposto do pedido. Mesma regra do
+        // McpToolGovernance.TryConsumeRateLimitAsync ("maxCallsPerMinute <= 0
+        // permite sempre"): o custo de um Redis INCR por chamada é evitado e o
+        // sem-limite não depende de nenhum contador.
+        if (effectiveMaxCallsPerMinute <= McpToolRateLimitCatalog.UnlimitedCallsPerMinute)
+        {
+            return await ExecuteHandlerAsync(
+                toolName, argumentsJson, policy, aiSettings, excludeArticleIds,
+                clientId, siteId, agentId, departmentId, sessionId, ct);
+        }
+
         var rateKey = $"mcp:ratelimit:{toolName}:{clientId}:{siteId}:{agentId}";
         long currentCount;
         if (_redis?.IsConnected == true)
@@ -322,6 +341,31 @@ public class McpToolExecutor : IMcpToolExecutor
             return $"{{\"error\": \"Rate limit excedido para tool '{toolName}'. Máximo: {effectiveMaxCallsPerMinute}/min.\"}}";
         }
 
+        return await ExecuteHandlerAsync(
+            toolName, argumentsJson, policy, aiSettings, excludeArticleIds,
+            clientId, siteId, agentId, departmentId, sessionId, ct);
+    }
+
+    /// <summary>
+    /// Passos 3 e 4 do ExecuteAsync: buscar o handler e executá-lo com o timeout
+    /// da política, auditando o desfecho. Extraído para um método próprio porque
+    /// o caminho "SEM LIMITE" (ver o curtocircuito do rate limit em
+    /// <see cref="ExecuteAsync"/>) precisa retornar a execução da tool sem passar
+    /// pelo contador — a lógica de handler/timeout/auditoria é a MESMA nos dois.
+    /// </summary>
+    private async Task<string> ExecuteHandlerAsync(
+        string toolName,
+        string argumentsJson,
+        McpToolPolicy policy,
+        AIIntegrationSettings aiSettings,
+        IReadOnlyCollection<Guid>? excludeArticleIds,
+        Guid? clientId,
+        Guid? siteId,
+        Guid? agentId,
+        Guid? departmentId,
+        Guid? sessionId,
+        CancellationToken ct)
+    {
         // 3. Buscar handler
         if (!_handlers.TryGetValue(toolName, out var handler))
         {

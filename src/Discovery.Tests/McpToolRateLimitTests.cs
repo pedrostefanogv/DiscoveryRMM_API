@@ -18,53 +18,65 @@ using Pgvector.EntityFrameworkCore;
 namespace Discovery.Tests;
 
 /// <summary>
-/// Rate limit das MCP tools do chat de IA: padrão de produto (20/min), teto
-/// GLOBAL herdável (servidor → cliente → site) e o limite EFETIVO de uma tool
-/// (o MENOR entre o limite por tool e o teto global).
+/// Rate limit das MCP tools do chat de IA: padrão de produto SEM LIMITE
+/// (instalação padrão livre), teto GLOBAL herdável (servidor → cliente → site) e
+/// o limite EFETIVO de uma tool (o MENOR entre o limite por tool e o teto
+/// global).
 ///
-/// Contexto da mudança: o auto-registro gravava 5/min para tools do servidor e
-/// 10/min para tools do agente — dois números sem decisão de produto. Agora o
-/// padrão é único (20) e o que reduz o consumo por escopo é o teto global.
+/// Contexto da mudança (2026-11-28, pedido do usuário): a instalação padrão
+/// passa a NÃO limitar chamadas de tools por minuto. Antes, o auto-registro
+/// gravava 5/min no servidor e 10/min no agente e depois um padrão único de
+/// 20/min. Agora o padrão é 0 = SEM LIMITE. Quem quiser limitar define 1..600 na
+/// configuração do servidor (teto global herdável) ou na tela de governança
+/// (limite por tool), e o mecanismo de herança/override por escopo
+/// (servidor → cliente → site → agente) continua sendo o caminho.
 ///
 /// Dois contratos convivem de propósito e NÃO se contradizem:
-///  • <see cref="McpToolRateLimitCatalog.Normalize"/> — contrato de CONFIGURAÇÃO,
-///    fail-safe: qualquer valor fora de 1..600 (0, negativo, null) vira o default
-///    20. O rate limit não é desligável por configuração.
-///  • <see cref="McpToolRateLimitCatalog.Effective"/> — contrato de RUNTIME,
-///    fail-open: teto global &lt;= 0 significa "sem piso aplicável" e deixa o
-///    limite da tool valer integralmente (caminho defensivo, inalcançável pela
-///    configuração porque a validação barra fora de 1..600).
+///  • <see cref="McpToolRateLimitCatalog.Normalize"/> — contrato de CONFIGURAÇÃO:
+///    1..600 é limite EXPLÍCITO; 0 ou null (ausente) é SEM LIMITE — valor
+///    legítimo e DOCUMENTADO desde 2026-11-28 (antes o 0 era inválido e virava
+///    20). Negativo/absurdo também cai em "sem limite": como o default do produto
+///    é a ausência de teto, "cair no default" não pode inventar um limite que
+///    ninguém configurou.
+///  • <see cref="McpToolRateLimitCatalog.Effective"/> — contrato de RUNTIME:
+///    teto global &lt;= 0 significa "sem piso aplicável" e deixa o limite da tool
+///    valer integralmente. Com o novo default esse caminho deixou de ser apenas
+///    defensivo: é o caminho NORMAL da instalação padrão.
 /// </summary>
 [TestFixture]
 public class McpToolRateLimitTests
 {
-    // ── 1. Padrão do produto ────────────────────────────────────────────────
+    // ── 1. Padrão do produto: SEM LIMITE ────────────────────────────────────
 
     [Test]
-    public void McpToolPolicy_DefaultMaxCallsPerMinute_IsTwenty()
+    public void McpToolPolicy_DefaultMaxCallsPerMinute_IsUnlimited()
     {
         var policy = new McpToolPolicy();
 
         Assert.Multiple(() =>
         {
-            Assert.That(policy.MaxCallsPerMinute, Is.EqualTo(20),
-                "a política nasce com o padrão do produto (era 5 no servidor e 10 no agente)");
-            Assert.That(policy.MaxCallsPerMinute, Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute),
+            Assert.That(policy.MaxCallsPerMinute, Is.EqualTo(0),
+                "a política nasce SEM LIMITE (era 20; antes disso, 5 no servidor e 10 no agente)");
+            Assert.That(policy.MaxCallsPerMinute, Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
                 "o default da entidade precisa ser a MESMA constante do catálogo (fonte única)");
+            Assert.That(policy.MaxCallsPerMinute, Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute),
+                "o default do produto É o sentinela de sem limite");
             Assert.That(policy.TimeoutSeconds, Is.EqualTo(30),
                 "o default vizinho de timeout não pode ter mudado junto");
         });
     }
 
     [Test]
-    public void ServerConfiguration_DefaultMcpToolCallsPerMinute_IsTwenty()
+    public void ServerConfiguration_DefaultMcpToolCallsPerMinute_IsUnlimited()
     {
         var config = new ServerConfiguration();
 
         Assert.Multiple(() =>
         {
             Assert.That(config.McpToolCallsPerMinute, Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute),
-                "o default do servidor precisa bater com o DEFAULT da migration M287 (20)");
+                "o default do servidor precisa ser a MESMA constante do catálogo (fonte única)");
+            Assert.That(config.McpToolCallsPerMinute, Is.EqualTo(0),
+                "instalação padrão: SEM teto global de chamadas de tools");
             Assert.That(new ClientConfiguration().McpToolCallsPerMinute, Is.Null,
                 "cliente nasce NULL = herda o servidor");
             Assert.That(new SiteConfiguration().McpToolCallsPerMinute, Is.Null,
@@ -74,20 +86,78 @@ public class McpToolRateLimitTests
         });
     }
 
-    // ── 2. Normalize: contrato de CONFIGURAÇÃO (fail-safe para 20) ──────────
-
+    /// <summary>
+    /// O teto efetivo de uma tool sem política configurada é SEM LIMITE em toda a
+    /// cadeia: o default deixou de ser um número e passou a ser o sentinela.
+    /// </summary>
     [Test]
-    public void Normalize_FallsBackToDefaultForAnyOutOfRangeValue()
+    public void DefaultInstallation_ResolvesToNoLimitAtEveryLevel()
     {
         Assert.Multiple(() =>
         {
-            Assert.That(McpToolRateLimitCatalog.Normalize(null), Is.EqualTo(20), "null (ausente) herda o padrão");
-            Assert.That(McpToolRateLimitCatalog.Normalize(0), Is.EqualTo(20),
-                "0 NÃO desliga o rate limit — cai no padrão (o produto proíbe teto ilimitado)");
-            Assert.That(McpToolRateLimitCatalog.Normalize(-3), Is.EqualTo(20), "negativo não faz sentido");
-            Assert.That(McpToolRateLimitCatalog.Normalize(601), Is.EqualTo(20), "acima do teto de 600");
-            Assert.That(McpToolRateLimitCatalog.Normalize(9999), Is.EqualTo(20), "valor absurdo");
-            Assert.That(McpToolRateLimitCatalog.Normalize(int.MinValue), Is.EqualTo(20));
+            Assert.That(McpToolRateLimitCatalog.Effective(
+                    McpToolRateLimitCatalog.DefaultCallsPerMinute,
+                    McpToolRateLimitCatalog.DefaultCallsPerMinute),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "default x default = sem limite (nenhum dos lados cria teto)");
+
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(null, null,
+                    new ServerConfiguration().McpToolCallsPerMinute),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "cadeia inteira sem nada configurado = sem limite");
+        });
+    }
+
+    // ── 2. Normalize: contrato de CONFIGURAÇÃO (0 = SEM LIMITE) ────────────
+
+    /// <summary>
+    /// 2026-11-28: o 0 deixou de ser inválido. Ele é o valor LEGÍTIMO e
+    /// documentado de "sem limite" — e o default da instalação padrão.
+    /// </summary>
+    [Test]
+    public void Normalize_TreatsZeroAndNullAsUnlimited()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(McpToolRateLimitCatalog.Normalize(null),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "null (ausente) = SEM LIMITE: é o default da instalação padrão");
+            Assert.That(McpToolRateLimitCatalog.Normalize(0),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "0 = SEM LIMITE, valor legítimo (antes era inválido e virava 20)");
+            Assert.That(McpToolRateLimitCatalog.Normalize(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "a constante do sentinela não pode divergir de si mesma");
+        });
+    }
+
+    /// <summary>
+    /// Valores ABSURDOS (negativo, acima de 600, int.MinValue) NÃO podem desligar
+    /// um limite silenciosamente — mas, com o default de produto sendo "sem
+    /// limite", "cair no default" significa exatamente não criar teto nenhum. A
+    /// decisão está documentada no XML doc do catálogo: um limite SÓ existe quando
+    /// o operador digita um número dentro de 1..600.
+    /// </summary>
+    [Test]
+    public void Normalize_AbsurdValuesFallIntoTodaysSafeDefault_WhichIsUnlimited()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(McpToolRateLimitCatalog.Normalize(-3),
+                Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute), "negativo não faz sentido");
+            Assert.That(McpToolRateLimitCatalog.Normalize(601),
+                Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute), "acima do teto de 600");
+            Assert.That(McpToolRateLimitCatalog.Normalize(9999),
+                Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute), "valor absurdo");
+            Assert.That(McpToolRateLimitCatalog.Normalize(int.MinValue),
+                Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute));
+            // E o default de hoje É o sentinela de sem limite — o contrato é
+            // explícito para os dois lados não se separarem numa mudança futura.
+            Assert.That(McpToolRateLimitCatalog.DefaultCallsPerMinute,
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute));
+            Assert.That(McpToolRateLimitCatalog.Normalize(9999),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "absurdo não inventa limite: como o default é sem limite, ele é tratado como não configurado");
         });
     }
 
@@ -96,12 +166,31 @@ public class McpToolRateLimitTests
     {
         Assert.Multiple(() =>
         {
-            // Limites da faixa: o contrato é INCLUSIVO nas duas pontas.
+            // Limites da faixa de um limite EXPLÍCITO: o contrato é INCLUSIVO nas
+            // duas pontas. 1 é o menor limite que se pode LIGAR (0 é o sentinela
+            // de "sem limite", tratado no teste acima).
             Assert.That(McpToolRateLimitCatalog.Normalize(McpToolRateLimitCatalog.MinCallsPerMinute), Is.EqualTo(1));
             Assert.That(McpToolRateLimitCatalog.Normalize(McpToolRateLimitCatalog.MaxCallsPerMinute), Is.EqualTo(600));
             Assert.That(McpToolRateLimitCatalog.Normalize(7), Is.EqualTo(7));
-            Assert.That(McpToolRateLimitCatalog.Normalize(20), Is.EqualTo(20));
+            Assert.That(McpToolRateLimitCatalog.Normalize(20), Is.EqualTo(20),
+                "20 (antigo default) continua sendo um limite explícito válido");
         });
+    }
+
+    /// <summary>
+    /// A capacidade de LIMITAR continua intacta: o operador liga o limite
+    /// escolhendo qualquer valor de 1 a 600 e ele é preservado tal e qual.
+    /// </summary>
+    [Test]
+    public void Normalize_PreservesEveryExplicitLimitTheOperatorCanChoose()
+    {
+        for (var value = McpToolRateLimitCatalog.MinCallsPerMinute;
+             value <= McpToolRateLimitCatalog.MaxCallsPerMinute;
+             value++)
+        {
+            Assert.That(McpToolRateLimitCatalog.Normalize(value), Is.EqualTo(value),
+                $"limite explícito {value} precisa ser preservado");
+        }
     }
 
     [Test]
@@ -109,7 +198,11 @@ public class McpToolRateLimitTests
     {
         Assert.Multiple(() =>
         {
-            Assert.That(McpToolRateLimitCatalog.DefaultCallsPerMinute, Is.EqualTo(20));
+            Assert.That(McpToolRateLimitCatalog.UnlimitedCallsPerMinute, Is.EqualTo(0),
+                "0 é o sentinela de sem limite (mesmo valor que o runtime já tratava como 'sem teto')");
+            Assert.That(McpToolRateLimitCatalog.DefaultCallsPerMinute,
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "o default da INSTALAÇÃO PADRÃO é sem limite");
             Assert.That(McpToolRateLimitCatalog.MinCallsPerMinute, Is.EqualTo(1));
             // O mesmo teto aplicado pelo McpToolsController ao salvar a política de
             // uma tool individual (Math.Min(valor, 600)) — não podem divergir.
@@ -117,7 +210,11 @@ public class McpToolRateLimitTests
             Assert.That(McpToolRateLimitCatalog.MinCallsPerMinute,
                 Is.LessThan(McpToolRateLimitCatalog.MaxCallsPerMinute));
             Assert.That(McpToolRateLimitCatalog.DefaultCallsPerMinute,
-                Is.InRange(McpToolRateLimitCatalog.MinCallsPerMinute, McpToolRateLimitCatalog.MaxCallsPerMinute));
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "o default NÃO está mais dentro de 1..600: ele é o sentinela de sem limite");
+            Assert.That(McpToolRateLimitCatalog.DefaultCallsPerMinute,
+                Is.LessThan(McpToolRateLimitCatalog.MinCallsPerMinute),
+                "sem limite fica ABAIXO da faixa de um limite explícito");
         });
     }
 
@@ -137,24 +234,52 @@ public class McpToolRateLimitTests
             Assert.That(McpToolRateLimitCatalog.Effective(10, 600), Is.EqualTo(10));
             // Iguais.
             Assert.That(McpToolRateLimitCatalog.Effective(10, 10), Is.EqualTo(10));
-            // Default do produto nos dois lados.
+            // Um limite explícito de 20 nos dois lados continua valendo 20.
             Assert.That(McpToolRateLimitCatalog.Effective(20, 20), Is.EqualTo(20));
         });
     }
 
+    /// <summary>
+    /// Caminho NORMAL da instalação padrão (2026-11-28): teto global 0 = SEM
+    /// LIMITE, e o limite da tool vale integralmente. Antes este era um caminho
+    /// apenas defensivo; agora é o resultado default de toda a cadeia.
+    ///
+    /// Um teto &lt;= 0 NUNCA vira piso artificial — é o que garante que ligar o
+    /// "sem limite" não crie um limite escondido.
+    /// </summary>
     [Test]
     public void Effective_TreatsNonPositiveCeilingAsNoCeiling()
     {
-        // Caminho DEFENSIVO do runtime: a configuração nunca produz <= 0 (a
-        // validação barra fora de 1..600 e o Normalize cai para 20), mas um
-        // resolvedor ausente/legado devolve 0 como sentinela de "sem teto".
-        // Aqui o limite da tool vale integralmente — o teto não pode virar um
-        // piso artificial onde não existe configuração.
         Assert.Multiple(() =>
         {
-            Assert.That(McpToolRateLimitCatalog.Effective(10, 0), Is.EqualTo(10));
+            Assert.That(McpToolRateLimitCatalog.Effective(10, 0), Is.EqualTo(10),
+                "teto global 0 (sem limite) deixa o limite da tool valer integralmente");
             Assert.That(McpToolRateLimitCatalog.Effective(10, -1), Is.EqualTo(10));
             Assert.That(McpToolRateLimitCatalog.Effective(600, 0), Is.EqualTo(600));
+        });
+    }
+
+    /// <summary>
+    /// Os dois lados SEM LIMITE: nenhum deles cria teto. É o estado de uma
+    /// instalação padrão recém-instalada.
+    /// </summary>
+    [Test]
+    public void Effective_WithBothSidesUnlimited_StaysUnlimited()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(McpToolRateLimitCatalog.Effective(
+                    McpToolRateLimitCatalog.UnlimitedCallsPerMinute,
+                    McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute));
+            // Teto global ILIMITADO sobre uma tool limitada: vale o limite da tool.
+            Assert.That(McpToolRateLimitCatalog.Effective(25, McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                Is.EqualTo(25),
+                "teto sem limite não pode apagar o limite explícito da tool");
+            // Limite da tool ILIMITADO sob um teto configurado: vale o teto.
+            Assert.That(McpToolRateLimitCatalog.Effective(McpToolRateLimitCatalog.UnlimitedCallsPerMinute, 25),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "0 é o sentinela: com o teto ligado, o efetivo é o teto; a governança devolve 0 e o runtime não limita");
         });
     }
 
@@ -180,17 +305,36 @@ public class McpToolRateLimitTests
     {
         Assert.Multiple(() =>
         {
-            // Um override inválido no nível mais específico NÃO pode vazar para a
-            // cadeia: ele cai no default, não "herda o de baixo".
-            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(0, null, 30), Is.EqualTo(20),
-                "site 0 é inválido => default 20");
-            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(601, null, 30), Is.EqualTo(20),
-                "site 601 acima do teto => default 20");
-            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(null, null, 0), Is.EqualTo(20),
-                "servidor 0 => default 20 (nunca ilimitado)");
-            // Limites da faixa sobrevivem à cadeia.
+            // Um override ABSURDO no nível mais específico NÃO herda o de baixo e
+            // também não inventa limite: como o default do produto é sem limite,
+            // ele cai em 0 (sem teto). A HERANÇA em si continua intacta — só o
+            // valor final é sanitizado.
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(601, null, 30),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "site 601 acima do teto => sem limite (absurdo não herda nem inventa teto)");
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(-3, null, 30),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "site negativo => sem limite");
+            // 0 é o valor LEGÍTIMO de "sem limite" em qualquer nível — inclusive
+            // sobrescrevendo um teto configurado no servidor (é assim que o
+            // operador desliga o teto num cliente/site específico).
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(null, null, 0),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "servidor 0 => sem limite");
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(0, null, 30),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "site 0 sobrescreve o teto 30 do servidor => sem limite no site");
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(null, 0, 30),
+                Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "cliente 0 sobrescreve o teto 30 do servidor => sem limite no cliente");
+            // Limites EXPLÍCITOS sobrevivem à cadeia — a herança/override não foi
+            // quebrada pela mudança de default.
             Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(1, 20, 30), Is.EqualTo(1));
             Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(600, 20, 30), Is.EqualTo(600));
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(null, 45, 0), Is.EqualTo(45),
+                "servidor sem limite mas cliente 45 => o cliente liga o teto");
+            Assert.That(ConfigurationResolver.ResolveMcpToolCallsPerMinute(null, null, 30), Is.EqualTo(30),
+                "servidor 30 com client/site ausentes => o teto do servidor vale");
         });
     }
 
@@ -237,18 +381,29 @@ public class McpToolRateLimitTests
     // ── 4. Validação 1..600 no ConfigurationService ─────────────────────────
 
     [Test]
-    public async Task ValidateAsync_RejectsMcpToolCallsPerMinuteOutsideOneToSixHundred()
+    public async Task ValidateAsync_RejectsMcpToolCallsPerMinuteOutsideZeroToSixHundred()
     {
         await using var db = CreateConfigDb();
         var service = BuildConfigurationService(db);
 
+        // 2026-11-28: 0 passou a ser ACEITO (é o sentinela de "sem limite").
         var zero = await service.ValidateAsync(new ServerConfiguration
         {
             Id = Guid.NewGuid(),
             McpToolCallsPerMinute = 0,
         });
-        Assert.That(zero.IsValid, Is.False, "0 é rejeitado: o rate limit não é desligável por aqui");
-        Assert.That(zero.Errors.Any(e => e.Contains("McpToolCallsPerMinute")), Is.True,
+        Assert.That(zero.IsValid, Is.True,
+            "0 é aceito: é o valor de SEM LIMITE (default da instalação padrão)");
+
+        // O que continua sendo erro de digitação: negativo e acima do teto. A
+        // validação barra ANTES de salvar, então um absurdo nunca chega ao banco.
+        var negativo = await service.ValidateAsync(new ServerConfiguration
+        {
+            Id = Guid.NewGuid(),
+            McpToolCallsPerMinute = -3,
+        });
+        Assert.That(negativo.IsValid, Is.False, "-3 não é nem limite nem o sentinela de sem limite");
+        Assert.That(negativo.Errors.Any(e => e.Contains("McpToolCallsPerMinute")), Is.True,
             "o erro precisa nomear o campo para o operador saber o que corrigir");
 
         var acima = await service.ValidateAsync(new ServerConfiguration
@@ -265,7 +420,8 @@ public class McpToolRateLimitTests
         await using var db = CreateConfigDb();
         var service = BuildConfigurationService(db);
 
-        foreach (var value in new[] { 1, 20, 600 })
+        // 0 = sem limite; 1..600 = limite explícito. Todos são valores válidos.
+        foreach (var value in new[] { 0, 1, 20, 600 })
         {
             var result = await service.ValidateAsync(new ServerConfiguration
             {
@@ -273,7 +429,7 @@ public class McpToolRateLimitTests
                 McpToolCallsPerMinute = value,
             });
             Assert.That(result.IsValid, Is.True,
-                $"McpToolCallsPerMinute={value} é válido (faixa 1..600)");
+                $"McpToolCallsPerMinute={value} é válido (0 = sem limite; 1..600 = limite explícito)");
         }
     }
 
@@ -293,13 +449,15 @@ public class McpToolRateLimitTests
         });
         Assert.That(herda.IsValid, Is.True, "null = herda, não é erro");
 
-        var invalido = await service.ValidateAsync(new ClientConfiguration
+        // 0 explícito no cliente/site = "sem limite NESTE escopo" (sobrescreve um
+        // teto vindo do servidor). É válido igual ao servidor.
+        var semLimite = await service.ValidateAsync(new ClientConfiguration
         {
             Id = Guid.NewGuid(),
             McpToolCallsPerMinute = 0,
         });
-        Assert.That(invalido.IsValid, Is.False,
-            "0 explícito no cliente é rejeitado igual ao servidor (nullable com valor é validado)");
+        Assert.That(semLimite.IsValid, Is.True,
+            "0 explícito no cliente é aceito: é como o operador desliga o teto no escopo");
 
         var invalidoSite = await service.ValidateAsync(new SiteConfiguration
         {
@@ -367,8 +525,9 @@ public class McpToolRateLimitTests
     [Test]
     public async Task ResolveMaxCallsPerMinuteAsync_SanitizesTheToolLimit()
     {
-        // O limite POR TOOL também passa pelo Normalize: uma política legada com 0
-        // (ou acima de 600) não pode virar "ilimitado" no runtime.
+        // O limite POR TOOL também passa pelo Normalize, com o contrato novo:
+        // 0 = SEM LIMITE (legítimo); 1..600 = limite explícito; absurdo cai no
+        // default de hoje, que também é sem limite.
         await using var db = NewMcpDb();
         var governance = new McpToolGovernance(
             new McpToolPolicyRepository(db), new CatalogExecutor(), redis: null);
@@ -381,9 +540,45 @@ public class McpToolRateLimitTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(comZero, Is.EqualTo(20), "tool com 0 => padrão do produto, nunca ilimitado");
-            Assert.That(acimaDoTeto, Is.EqualTo(20), "tool acima do teto => padrão do produto");
-            Assert.That(valido, Is.EqualTo(7), "valor válido é preservado");
+            Assert.That(comZero, Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "tool com 0 => SEM LIMITE (valor legítimo, não mais convertido para 20)");
+            Assert.That(acimaDoTeto, Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "tool acima do teto => sem limite (não inventa um limite que ninguém configurou)");
+            Assert.That(valido, Is.EqualTo(7), "limite explícito é preservado");
+        });
+    }
+
+    /// <summary>
+    /// A instalação padrão NÃO limita: sem política salva e sem teto configurado,
+    /// o limite efetivo resolvido pela governança é 0 = sem limite. É o teste que
+    /// trava o objetivo do usuário.
+    /// </summary>
+    [Test]
+    public async Task ResolveMaxCallsPerMinuteAsync_DefaultInstallation_HasNoLimit()
+    {
+        await using var db = NewMcpDb();
+
+        // Sem resolvedor (caminho defensivo) e com resolvedor real de servidor
+        // default (0): os dois precisam resultar em SEM LIMITE.
+        var semResolver = new McpToolGovernance(
+            new McpToolPolicyRepository(db), new CatalogExecutor(), redis: null);
+        var comResolver = new McpToolGovernance(
+            new McpToolPolicyRepository(db), new CatalogExecutor(),
+            redis: null, configurationResolver: new DefaultServerResolver());
+
+        var scope = new McpToolScope(null, null, null);
+        var toolPolicyDefault = new McpToolPolicy().MaxCallsPerMinute;
+
+        var a = await semResolver.ResolveMaxCallsPerMinuteAsync(scope, toolPolicyDefault);
+        var b = await comResolver.ResolveMaxCallsPerMinuteAsync(scope, toolPolicyDefault);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(toolPolicyDefault, Is.EqualTo(0), "a política nasce sem limite");
+            Assert.That(a, Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "sem teto aplicável => sem limite (o teto não pode criar limite)");
+            Assert.That(b, Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "servidor no default (0) => sem limite");
         });
     }
 
@@ -440,7 +635,7 @@ public class McpToolRateLimitTests
     // ── 7. Regressão do catálogo de governança ─────────────────────────────
 
     [Test]
-    public async Task Catalog_ToolWithoutScopePolicy_ShowsProductDefaultOfTwenty()
+    public async Task Catalog_ToolWithoutScopePolicy_ShowsNoLimitInTheDefaultInstallation()
     {
         await using var db = NewMcpDb();
         var governance = new McpToolGovernance(new McpToolPolicyRepository(db), new CatalogExecutor());
@@ -450,14 +645,14 @@ public class McpToolRateLimitTests
         var kb = catalog.Tools.Single(t => t.Name == "knowledge_search");
         Assert.Multiple(() =>
         {
-            Assert.That(kb.MaxCallsPerMinute, Is.EqualTo(20),
-                "tool de SERVIDOR sem política no escopo: 20/min (era 5)");
+            Assert.That(kb.MaxCallsPerMinute, Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "tool de SERVIDOR sem política no escopo: SEM LIMITE (era 20, antes 5)");
             Assert.That(kb.TimeoutSeconds, Is.EqualTo(30), "o timeout de fallback do servidor não mudou");
         });
     }
 
     [Test]
-    public async Task Catalog_AgentToolWithoutScopePolicy_AlsoShowsTwenty()
+    public async Task Catalog_AgentToolWithoutScopePolicy_AlsoShowsNoLimit()
     {
         await using var db = NewMcpDb();
         await new McpToolPolicyRepository(db).EnsureGlobalPoliciesAsync(
@@ -470,10 +665,29 @@ public class McpToolRateLimitTests
         var tool = catalog.Tools.Single(t => t.Name == "service_control");
         Assert.Multiple(() =>
         {
-            Assert.That(tool.MaxCallsPerMinute, Is.EqualTo(20),
-                "tool de AGENTE: o auto-registro não grava mais 10/min");
+            Assert.That(tool.MaxCallsPerMinute, Is.EqualTo(McpToolRateLimitCatalog.UnlimitedCallsPerMinute),
+                "tool de AGENTE: sem limite (o auto-registro não grava mais 10 nem 20/min)");
             Assert.That(tool.TimeoutSeconds, Is.EqualTo(120), "o timeout do agente continua 120s");
         });
+    }
+
+    /// <summary>
+    /// O auto-registro de políticas continua gravando o MESMO default do catálogo
+    /// (fonte única) — agora sem limite.
+    /// </summary>
+    [Test]
+    public async Task EnsureGlobalPolicies_SeedsUnlimitedByDefault()
+    {
+        await using var db = NewMcpDb();
+        await new McpToolPolicyRepository(db).EnsureGlobalPoliciesAsync(
+            McpToolSources.Server,
+            new (string Name, string? Description)[] { ("knowledge_search", "Busca.") });
+
+        var rows = await new McpToolPolicyRepository(db).GetScopePoliciesAsync(null, null, null);
+        var row = rows.Single(p => p.ToolName == "knowledge_search");
+
+        Assert.That(row.MaxCallsPerMinute, Is.EqualTo(McpToolRateLimitCatalog.DefaultCallsPerMinute),
+            "o auto-registro grava o default do catálogo (0 = sem limite)");
     }
 
     // ── 8. Capacidades não executáveis continuam sem rate limit ────────────
@@ -490,7 +704,7 @@ public class McpToolRateLimitTests
         Assert.Multiple(() =>
         {
             Assert.That(capability.MaxCallsPerMinute, Is.EqualTo(0),
-                "a2ui não é executável: mostrar 20/min confundiria o operador");
+                "a2ui não é executável: mostrar um limite confundiria o operador");
             Assert.That(capability.TimeoutSeconds, Is.EqualTo(0));
         });
     }
@@ -574,7 +788,7 @@ public class McpToolRateLimitTests
                 Assert.That(property.IsNullable, Is.EqualTo(nullable),
                     nullable
                         ? $"{table}.{column} é NULLABLE na migration (null = herda)"
-                        : $"{table}.{column} é NOT NULL DEFAULT 20 na migration");
+                        : $"{table}.{column} é NOT NULL na migration (default 0 desde 2026-11-28)");
                 Assert.That(property.GetColumnType(), Is.EqualTo("integer"),
                     $"{table}.{column} é AsInt32() na migration");
             });
@@ -769,6 +983,34 @@ public class McpToolRateLimitTests
         public Task<Site> CreateAsync(Site entity) => Task.FromResult(entity);
         public Task UpdateAsync(Site entity) => Task.CompletedTask;
         public Task DeleteAsync(Guid id) => Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Resolvedor de uma INSTALAÇÃO PADRÃO: devolve as entidades como elas nascem
+    /// (ServerConfiguration.McpToolCallsPerMinute = 0 = sem limite), sem override
+    /// nenhum em cliente/site.
+    /// </summary>
+    private sealed class DefaultServerResolver : IConfigurationResolver
+    {
+        public Task<ServerConfiguration> GetServerAsync() =>
+            Task.FromResult(new ServerConfiguration { Id = Guid.NewGuid() });
+
+        public Task<ClientConfiguration?> GetClientAsync(Guid clientId) => Task.FromResult<ClientConfiguration?>(null);
+        public Task<SiteConfiguration?> GetSiteAsync(Guid siteId) => Task.FromResult<SiteConfiguration?>(null);
+        public Task<T?> GetEffectiveValueAsync<T>(string level, string key, Guid? targetId = null) => throw new NotSupportedException();
+        public Task<T?> GetConfigurationObjectAsync<T>(string objectType) where T : class => throw new NotSupportedException();
+        public Task<BrandingSettings> GetBrandingSettingsAsync() => throw new NotSupportedException();
+        public Task<AIIntegrationSettings> GetAISettingsAsync() => throw new NotSupportedException();
+
+        public Task<ResolvedConfiguration> ResolveForSiteAsync(Guid siteId) =>
+            Task.FromResult(new ResolvedConfiguration());
+
+        public Task<ResolvedConfiguration> ResolveForClientAsync(Guid clientId) =>
+            Task.FromResult(new ResolvedConfiguration());
+
+        public Task<BackgroundProcessingSettings> ResolveBackgroundProcessingAsync(Guid? clientId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ValidateInheritanceAsync() => Task.CompletedTask;
+        public void ClearCache() { }
     }
 
     /// <summary>Resolvedor com teto global fixo no nível SERVIDOR.</summary>

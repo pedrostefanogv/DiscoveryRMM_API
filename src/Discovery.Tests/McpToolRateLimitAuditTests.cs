@@ -21,6 +21,15 @@ namespace Discovery.Tests;
 /// AUDITORIA ADVERSARIAL do teto global de chamadas de tools MCP (tarefa de
 /// verificação independente).
 ///
+/// CONTRATO VIGENTE (2026-11-28): a INSTALAÇÃO PADRÃO não limita chamadas por
+/// minuto — o default de <c>McpToolCallsPerMinute</c> e de
+/// <c>McpToolPolicy.MaxCallsPerMinute</c> é
+/// <see cref="McpToolRateLimitCatalog.UnlimitedCallsPerMinute"/> (0). O limite
+/// passa a existir quando o operador digita 1..600 na configuração do servidor
+/// (teto global herdável) ou na tela de governança (limite por tool); a herança
+/// servidor → cliente → site continua sendo o caminho. Os testes abaixo cobrem as
+/// duas pontas: "sem limite por default" e "o limite ligado pelo operador vale".
+///
 /// Esta suíte tenta DESMENTIR os requisitos, não confirmá-los. O alvo principal é
 /// o caminho que a suíte do autor NÃO exercita: o SEGUNDO ponto de enforcement
 /// (<see cref="McpToolExecutor.ExecuteAsync"/>), que impõe o rate limit por conta
@@ -128,15 +137,15 @@ public class McpToolRateLimitAuditTests
 
     /// <summary>
     /// SENTINELA 0 / ACEITE (b): sem teto global aplicável vale o limite da TOOL —
-    /// não o default 20. Um teto "ausente" não pode virar 20 e apertar a tool.
+    /// nunca um teto inventado. Um teto "ausente" não pode virar um número e
+    /// apertar a tool.
     ///
     /// O caminho REAL do sentinela é o resolvedor ausente (deploy sem
-    /// IConfigurationResolver/falha de leitura). Um resolvedor presente SEMPRE
-    /// devolve o default do servidor (20) — que é o comportamento de configuração,
-    /// não o sentinela.
+    /// IConfigurationResolver/falha de leitura) — e, desde 2026-11-28, também o
+    /// default da instalação (o servidor resolve em 0 = sem limite).
     /// </summary>
     [Test]
-    public async Task Executor_WithoutConfigurationResolver_UsesTheToolLimit_NotTheDefault20()
+    public async Task Executor_WithoutConfigurationResolver_UsesTheToolLimit_NotADefaultCeiling()
     {
         var siteId = Guid.NewGuid();
         var clientId = Guid.NewGuid();
@@ -240,22 +249,93 @@ public class McpToolRateLimitAuditTests
     }
 
     /// <summary>
-    /// O teto global é sanitizado (contrato #2): valor fora de 1..600 na
-    /// configuração cai no default 20 — e 0 NÃO desliga o teto.
+    /// O teto global é sanitizado, com o contrato de 2026-11-28: 1..600 é um
+    /// limite EXPLÍCITO configurado pelo operador e vale como piso; 0/ausente/
+    /// absurdo significam SEM LIMITE (o default da instalação padrão), isto é, o
+    /// teto não introduz piso nenhum e vale o limite da tool.
+    ///
+    /// Aqui o limite da tool é 600 e o teto configurado é quem varia: quando o
+    /// teto é 7 o efetivo cai para 7; nos demais o efetivo é 600 (sem piso).
     /// </summary>
     [Test]
-    public async Task GlobalCeiling_OutOfRangeInConfiguration_FallsBackToTwentyAndNeverDisables()
+    public async Task GlobalCeiling_OutOfRangeInConfiguration_FallsIntoTheUnlimitedDefault()
     {
         var scope = new McpToolScope(Guid.NewGuid(), null, null);
+        const int toolLimit = 600;
 
-        foreach (var (configured, expected) in new[] { (0, 20), (-3, 20), (9999, 20), (7, 7), (600, 600) })
+        foreach (var (configured, expected) in new[]
+                 {
+                     (0, 600), (-3, 600), (9999, 600), (7, 7), (600, 600),
+                 })
         {
             var governance = BuildGovernance(globalCeiling: configured, out _);
-            var effective = await governance.ResolveMaxCallsPerMinuteAsync(scope, 600);
+            var effective = await governance.ResolveMaxCallsPerMinuteAsync(scope, toolLimit);
 
             Assert.That(effective, Is.EqualTo(expected),
-                $"teto configurado={configured}: esperado {expected} (0/negativo NUNCA desliga; fora da faixa => 20)");
+                $"teto configurado={configured}: esperado {expected} (0/absurdo = sem teto; 1..600 = piso)");
         }
+    }
+
+    /// <summary>
+    /// ACEITE (2026-11-28): a INSTALAÇÃO PADRÃO não limita. Com o limite da tool
+    /// deixado no default (0) e sem teto configurado, a governança devolve 0 e o
+    /// runtime não recusa nenhuma chamada — mesmo depois de centenas delas.
+    /// </summary>
+    [Test]
+    public async Task Executor_DefaultInstallation_NeverRateLimits()
+    {
+        var siteId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var tool = "audit_unlimited_" + Guid.NewGuid().ToString("N");
+
+        // Teto do servidor no default (0 = sem limite) e política da tool no
+        // default (0 = sem limite).
+        var executor = BuildExecutor(
+            policyMaxCallsPerMinute: McpToolRateLimitCatalog.UnlimitedCallsPerMinute,
+            globalCeiling: McpToolRateLimitCatalog.UnlimitedCallsPerMinute,
+            out _);
+
+        for (var i = 1; i <= 200; i++)
+        {
+            var result = await executor.ExecuteAsync(
+                tool, "{}", clientId, siteId, null, new AIIntegrationSettings());
+
+            Assert.That(IsRateLimitError(result), Is.False,
+                $"instalação padrão não pode limitar chamadas (chamada {i}): {result}");
+        }
+    }
+
+    /// <summary>
+    /// E o caminho COMPLEMENTAR (não pode haver regressão): quando o operador
+    /// LIGA o limite na configuração do servidor, ele passa a valer de verdade —
+    /// é isso que mantém a capacidade de limitar da qual o usuário não abre mão.
+    /// </summary>
+    [Test]
+    public async Task Executor_OperatorEnablesTheCeiling_AndItTakesEffect()
+    {
+        var siteId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var tool = "audit_enabled_" + Guid.NewGuid().ToString("N");
+
+        // Teto global 3 ligado pelo operador, com a tool também limitada em 3
+        // (o auto-registro de uma tool do operador grava 1..600; a ferramenta
+        // isolada não é o alvo deste teste — o alvo é o TETO entrar em vigor).
+        var executor = BuildExecutor(
+            policyMaxCallsPerMinute: 3, globalCeiling: 3, out _);
+
+        for (var i = 1; i <= 3; i++)
+        {
+            var result = await executor.ExecuteAsync(
+                tool, "{}", clientId, siteId, null, new AIIntegrationSettings());
+            Assert.That(IsRateLimitError(result), Is.False, $"chamada {i} deveria passar (teto 3)");
+        }
+
+        var blocked = await executor.ExecuteAsync(
+            tool, "{}", clientId, siteId, null, new AIIntegrationSettings());
+
+        Assert.That(IsRateLimitError(blocked), Is.True,
+            "com o teto global ligado em 3, a 4ª chamada tem de ser recusada");
+        Assert.That(blocked, Does.Contain("3"), "a mensagem precisa informar o efetivo (3)");
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -699,12 +779,16 @@ public class McpToolRateLimitAuditTests
                 Id = Guid.NewGuid(), SiteId = siteId, McpToolCallsPerMinute = ceiling,
             });
 
+        // 2026-11-28: o teto vem do SERVIDOR (o mesmo valor de GetServerAsync) e é
+        // passado pelo MESMO helper da produção. Antes o teste usava
+        // "ceiling <= 0 ? null : ceiling" — que colapsava um 0 legítimo em null e
+        // escondia a diferença entre "herda o servidor" e "sem limite no escopo".
         public Task<ResolvedConfiguration> ResolveForSiteAsync(Guid siteId) =>
             Task.FromResult(new ResolvedConfiguration
             {
                 SiteId = siteId,
                 McpToolCallsPerMinute = ConfigurationResolver.ResolveMcpToolCallsPerMinute(
-                    ceiling <= 0 ? null : ceiling, null, 20),
+                    null, null, ceiling),
             });
 
         public Task<ResolvedConfiguration> ResolveForClientAsync(Guid clientId) =>
@@ -712,7 +796,7 @@ public class McpToolRateLimitAuditTests
             {
                 ClientId = clientId,
                 McpToolCallsPerMinute = ConfigurationResolver.ResolveMcpToolCallsPerMinute(
-                    null, ceiling <= 0 ? null : ceiling, 20),
+                    null, null, ceiling),
             });
 
         public Task<T?> GetEffectiveValueAsync<T>(string level, string key, Guid? targetId = null) =>

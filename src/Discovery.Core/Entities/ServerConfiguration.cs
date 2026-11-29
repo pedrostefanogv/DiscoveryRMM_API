@@ -100,13 +100,17 @@ public class ServerConfiguration
 
     /// <summary>
     /// TETO GLOBAL de chamadas de ferramentas MCP por minuto (todas as tools do
-    /// escopo somadas). Herdável por cliente e por site (null = herda), com
-    /// default 20 no servidor — o mesmo padrão do limite por tool de cada
-    /// política. O limite efetivo de uma tool é o MENOR entre
+    /// escopo somadas). Herdável por cliente e por site (null = herda).
+    ///
+    /// 2026-11-28 (instalação padrão SEM limite): o default do servidor passou a
+    /// ser <see cref="McpToolRateLimitCatalog.UnlimitedCallsPerMinute"/> (0 = sem
+    /// limite). Era 20/min. Para LIGAR o limite, o operador digita um número em
+    /// 1..600 nesta configuração — e ele passa a valer por herança
+    /// (servidor → cliente → site) até alguém sobrescrever no escopo mais
+    /// específico. O limite efetivo de uma tool continua sendo o MENOR entre
     /// <c>McpToolPolicy.MaxCallsPerMinute</c> e este teto (ver
     /// <see cref="McpToolRateLimitCatalog"/>): o teto nunca aumenta o limite da
-    /// tool, apenas o reduz. Faixa aceita: 1..600 (mesmo teto do
-    /// McpToolsController).
+    /// tool, apenas o reduz.
     /// </summary>
     public int McpToolCallsPerMinute { get; set; } = McpToolRateLimitCatalog.DefaultCallsPerMinute;
 

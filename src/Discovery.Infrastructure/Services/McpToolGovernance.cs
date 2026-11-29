@@ -220,8 +220,14 @@ public class McpToolGovernance : IMcpToolGovernance
 
     /// <summary>
     /// Teto global herdável efetivo do escopo (servidor → cliente → site), ou 0
-    /// quando não há resolvedor/configuração — caso em que o teto é ignorado e o
-    /// limite por tool vale integralmente.
+    /// (<see cref="McpToolRateLimitCatalog.UnlimitedCallsPerMinute"/>) quando não
+    /// há teto configurado — caso em que o teto é ignorado e o limite por tool
+    /// vale integralmente.
+    ///
+    /// 2026-11-28: 0 deixou de ser só um caminho defensivo (resolvedor ausente) e
+    /// passou a ser o resultado NORMAL da instalação padrão, porque o default de
+    /// <c>McpToolCallsPerMinute</c> é SEM LIMITE. Um teto só aparece quando o
+    /// operador digita 1..600 na configuração do servidor/cliente/site.
     ///
     /// Escopo de AGENTE não tem nível de configuração próprio: usa o site do
     /// agente, caindo para o cliente quando o agente não tem site. Quem resolve a
@@ -230,8 +236,8 @@ public class McpToolGovernance : IMcpToolGovernance
     /// mesma resolução, então ela é feita uma única vez e não pode divergir.
     ///
     /// Um escopo que não resolva para site NEM para cliente (ex.: só agentId e o
-    /// agente não tem site) cai no nível SERVIDOR — nunca em 0, que desligaria o
-    /// teto silenciosamente.
+    /// agente não tem site) cai no nível SERVIDOR — o teto configurado lá continua
+    /// valendo; sem configuração, ele resolve em 0 = sem teto.
     /// </summary>
     private async Task<int> ResolveGlobalCeilingAsync(McpToolScope scope, CancellationToken ct)
     {
@@ -277,13 +283,15 @@ public class McpToolGovernance : IMcpToolGovernance
             return 0;
         }
 
-        // NÃO normalizar aqui: o valor 0 é o sentinela de "sem teto global
-        // aplicável" e Normalize(0) viraria 20, criando um piso artificial onde
-        // não existe configuração (justamente o que o produto proíbe: o teto é um
-        // piso, nunca um limite novo). A sanitização do valor lido da configuração
-        // já aconteceu em ResolveMcpToolCallsPerMinute; um resolvedor que devolva
-        // <= 0 é tratado como ausente.
-        return ceiling <= 0 ? 0 : ceiling;
+        // NÃO normalizar aqui: desde 2026-11-28 o próprio Normalize JÁ preserva o
+        // 0 como "sem limite", então uma segunda passada seria inócua — mas o
+        // contrato deste ponto continua sendo "0 = sem teto global aplicável".
+        // Isso impede que um piso artificial apareça onde não existe configuração
+        // (justamente o que o produto proíbe: o teto é um piso, nunca um limite
+        // novo). A sanitização do valor lido da configuração já aconteceu em
+        // ResolveMcpToolCallsPerMinute; um resolvedor que devolva <= 0 é tratado
+        // como ausente.
+        return ceiling <= 0 ? McpToolRateLimitCatalog.UnlimitedCallsPerMinute : ceiling;
     }
 
     public async Task<bool> TryConsumeRateLimitAsync(string toolName, McpToolScope scope, int maxCallsPerMinute)
@@ -365,13 +373,15 @@ public class McpToolGovernance : IMcpToolGovernance
 
     /// <summary>
     /// Padrões usados quando não há política no escopo: rate limit e timeout de
-    /// fallback. O rate limit é o MESMO para servidor e agente
-    /// (<see cref="McpToolRateLimitCatalog.DefaultCallsPerMinute"/> = 20/min),
-    /// dentro do teto global herdável das configurações — antes eram 5 no
-    /// servidor e 10 no agente, números que não correspondiam a nenhuma decisão
-    /// de produto. O timeout de fallback do agente é 120s porque operações comuns
-    /// (winget, inventário, updates) estouram 60s; tools específicas recebem
-    /// recomendações próprias (McpToolCatalogMetadata).
+    /// fallback. O rate limit é o MESMO para servidor e agente e hoje é
+    /// <see cref="McpToolRateLimitCatalog.DefaultCallsPerMinute"/> =
+    /// <see cref="McpToolRateLimitCatalog.UnlimitedCallsPerMinute"/> (0 = SEM
+    /// LIMITE) — a instalação padrão não limita chamadas por minuto; o operador
+    /// liga o limite salvando 1..600 na tela de governança ou definindo o teto
+    /// global herdável nas configurações. Antes o default era 20/min (e, mais
+    /// atrás, 5 no servidor e 10 no agente). O timeout de fallback do agente é
+    /// 120s porque operações comuns (winget, inventário, updates) estouram 60s;
+    /// tools específicas recebem recomendações próprias (McpToolCatalogMetadata).
     /// </summary>
     private static (int Max, int Timeout) DefaultsFor(string source) =>
         string.Equals(source, McpToolSources.Agent, StringComparison.OrdinalIgnoreCase)
