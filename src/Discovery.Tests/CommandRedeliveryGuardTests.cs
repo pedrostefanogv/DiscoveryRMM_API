@@ -193,6 +193,10 @@ public class CommandPowerRedeliveryGuardTests
     [TestCase(CommandType.Script)]
     [TestCase(CommandType.TicketChatInvite)]
     [TestCase(CommandType.Update)]
+    // Recovery reinicia apenas o SERVIÇO do agente, nunca o SO, e por isso NÃO
+    // pode entrar na regra de energia: a guarda pararia de reenviar após a
+    // primeira publicação, e um reinício que falhou nunca seria retentado.
+    [TestCase(CommandType.Recovery)]
     public void NonPowerCommandsAreNotAffectedByThePowerRule(CommandType commandType)
     {
         Assert.That(CommandRedeliveryGuard.IsPowerCommand(commandType), Is.False);

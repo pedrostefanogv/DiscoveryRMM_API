@@ -89,10 +89,17 @@ public class CommandRepository : ICommandRepository
         // para sempre com a lixeira já commitada no painel. O ciclo fecha via
         // reentrega (PendingCommandRedeliveryService) ou o purge do painel
         // (que apaga o registro por retenção — o agente tem TTL próprio de 30d).
+        //
+        // Recovery entra na MESMA isenção, por simetria de risco: o operador
+        // dispara a recuperação justamente quando o agente está com problema
+        // (possivelmente offline). Expirá-la em silêncio deixaria a máquina em
+        // estado sujo com o painel mostrando "não entregue" — e o operador
+        // acreditando que a recuperação havia sido apenas adiada.
         return await _db.AgentCommands
             .AsNoTracking()
             .Where(command => command.CreatedAt < createdBeforeUtc
                 && command.CommandType != CommandType.DecommissionAgent
+                && command.CommandType != CommandType.Recovery
                 && (command.Status == CommandStatus.Pending
                     || command.Status == CommandStatus.Sent
                     || command.Status == CommandStatus.Running))

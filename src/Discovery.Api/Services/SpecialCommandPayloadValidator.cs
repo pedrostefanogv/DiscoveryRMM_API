@@ -68,6 +68,7 @@ public sealed class SpecialCommandPayloadValidator
                 CommandType.SoftwareInstall => SoftwareAndAutomationPayloadValidator.TryNormalizeSoftwareInstall(document.RootElement, out normalizedPayload, out validationError),
                 CommandType.RunSensors => SoftwareAndAutomationPayloadValidator.TryNormalizeRunSensors(document.RootElement, out normalizedPayload, out validationError),
                 CommandType.PowerAction => PowerAndUpdatePayloadValidator.TryNormalizePowerActionCommand(document.RootElement, out normalizedPayload, out validationError),
+                CommandType.Recovery => PowerAndUpdatePayloadValidator.TryNormalizeRecoveryCommand(document.RootElement, out normalizedPayload, out validationError),
                 _ => true
             };
         }

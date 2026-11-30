@@ -36,6 +36,11 @@ public static class CommandTypeWireMapper
             CommandType.SoftwareInstall => "softwareinstall",
             CommandType.RunSensors => "runsensors",
             CommandType.PowerAction => "poweraction",
+            // Explícito de propósito: o fallback abaixo produziria "recovery"
+            // por acidente, mas acoplaria o contrato de wire ao NOME do
+            // identificador C# (um rename viraria mudança de protocolo
+            // silenciosa). Todo membro tem mapeamento explícito.
+            CommandType.Recovery => "recovery",
             _ => commandType.ToString().ToLowerInvariant()
         };
     }
@@ -64,6 +69,7 @@ public static class CommandTypeWireMapper
             or CommandType.WindowsUpdate
             or CommandType.SoftwareInstall
             or CommandType.RunSensors
-            or CommandType.PowerAction;
+            or CommandType.PowerAction
+            or CommandType.Recovery;
     }
 }

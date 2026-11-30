@@ -404,6 +404,87 @@ internal static class PowerAndUpdatePayloadValidator
     }
 
     /// <summary>
+    /// Normaliza o comando de recuperação de fábrica do agente (Recovery).
+    ///
+    /// Todos os campos são OPCIONAIS: a origem é o próprio painel, e o caminho
+    /// de omissão precisa ser o mais seguro (limpar tudo + reiniciar o
+    /// serviço). "requestedBy"/"reason" são auditoria e são descartados quando
+    /// vazios; "includeTempCache"/"restartService" são bool com default true.
+    ///
+    /// Não existe campo obrigatório de propósito: o dispatcher LANÇA
+    /// InvalidOperationException em falha de validação, o que viraria HTTP 500
+    /// no endpoint. Sem obrigatoriedade, o validador só pode recusar por tipo
+    /// errado — e o endpoint responde 400 quando isso acontece.
+    /// </summary>
+    internal static bool TryNormalizeRecoveryCommand(
+        JsonElement payload,
+        out string normalizedPayload,
+        out string validationError)
+    {
+        normalizedPayload = string.Empty;
+        validationError = string.Empty;
+
+        string? OptionalString(string property)
+        {
+            if (!payload.TryGetProperty(property, out var element) || element.ValueKind == JsonValueKind.Null)
+                return null;
+            if (!PayloadJsonHelpers.TryReadString(element, out var value))
+                return null;
+            return value.Trim() is { Length: > 0 } trimmed ? trimmed : null;
+        }
+
+        // Bool opcional e ESTRITO: aceitar "true" como string mascararia um erro
+        // de contrato no cliente e o agente revalidaria como false — o operador
+        // acharia que limpou o cache P2P quando não limpou.
+        if (!TryReadOptionalBool(payload, "includeTempCache", out var includeTempCache, out validationError))
+            return false;
+        if (!TryReadOptionalBool(payload, "restartService", out var restartService, out validationError))
+            return false;
+
+        // QuandoWritingNull não é honrado para valores de dicionário — os
+        // campos opcionais só entram quando realmente têm conteúdo.
+        var normalized = new Dictionary<string, object?>();
+        if (OptionalString("requestedBy") is { } requestedBy)
+            normalized["requestedBy"] = requestedBy;
+        if (OptionalString("reason") is { } reason)
+            normalized["reason"] = reason;
+        if (includeTempCache is { } tempCache)
+            normalized["includeTempCache"] = tempCache;
+        if (restartService is { } restart)
+            normalized["restartService"] = restart;
+
+        normalizedPayload = JsonSerializer.Serialize(normalized, PayloadJsonHelpers.JsonOptions);
+        return true;
+    }
+
+    /// <summary>
+    /// Lê um campo booleano opcional. Ausente/null ⇒ <paramref name="value"/> é
+    /// null (o agente aplica o próprio default). Presente mas de outro tipo ⇒
+    /// falha de validação, para não silenciar um contrato quebrado.
+    /// </summary>
+    private static bool TryReadOptionalBool(
+        JsonElement payload,
+        string property,
+        out bool? value,
+        out string validationError)
+    {
+        value = null;
+        validationError = string.Empty;
+
+        if (!payload.TryGetProperty(property, out var element) || element.ValueKind == JsonValueKind.Null)
+            return true;
+
+        if (element.ValueKind != JsonValueKind.True && element.ValueKind != JsonValueKind.False)
+        {
+            validationError = $"field '{property}' must be a boolean.";
+            return false;
+        }
+
+        value = element.GetBoolean();
+        return true;
+    }
+
+    /// <summary>
     /// Normaliza o payload do comando de patches (windowsupdate). Validação
     /// estrita: ação em allowlist, chaves canônicas, máximo de 100 updates,
     /// postAction allowlist e TTL limitado. O agente revalida tudo de novo.

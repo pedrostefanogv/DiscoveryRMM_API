@@ -61,5 +61,19 @@ public enum CommandType
     // (cancela energia pendente) e "lock" (bloqueia a sessão). Novos modos
     // (modo de segurança, hibernar, logoff, etc.) entram como novos verbos
     // neste mesmo tipo, sem novo CommandType.
-    PowerAction = 27
+    PowerAction = 27,
+
+    // Recuperação de fábrica do agente: o agente apaga toda a configuração
+    // local (ProgramData/Discovery) e o cache de artefatos P2P
+    // (Windows/Temp/Discovery), PRESERVANDO apenas o token de comunicação com
+    // a API e o endereço do servidor, e reinicia o próprio serviço para
+    // recarregar tudo do zero (recriar banco, refazer enrollment mTLS).
+    //
+    // Não é um verbo de PowerAction: é uma ação destrutiva que derruba o
+    // próprio canal de comando, então não pode ser inferida de um verbo dentro
+    // de um comando genérico. Tampouco reinicia o sistema operacional — apenas
+    // o serviço do agente —, por isso NÃO entra em CommandRedeliveryGuard
+    // .IsPowerCommand nem em PowerCommandResultClassifier (a reentrega precisa
+    // voltar a tentar caso o serviço não suba).
+    Recovery = 28
 }

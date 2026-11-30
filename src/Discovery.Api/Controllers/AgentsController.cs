@@ -9,6 +9,7 @@ using Discovery.Core.Cqrs.Agents.Fanout.Commands;
 using Discovery.Core.Cqrs.Agents.Inventory.Queries;
 using Discovery.Core.Cqrs.Agents.Maintenance.Commands;
 using Discovery.Core.Cqrs.Agents.PowerManagement.Commands;
+using Discovery.Core.Cqrs.Agents.Recovery.Commands;
 using Discovery.Core.Cqrs.Agents.RemoteDebug.Commands;
 using Discovery.Core.Cqrs.Agents.RemoteDebug.Queries;
 using Discovery.Core.Cqrs.Agents.Software.Commands;
@@ -1002,6 +1003,45 @@ public class AgentsController : ControllerBase
             {
                 "NotFound" => NotFound(new { error = errors[0].Message }),
                 "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { error = errors[0].Message })
+            });
+    }
+
+    /// <summary>
+    /// Recuperação de fábrica do agente: o agente apaga toda a configuração
+    /// local (ProgramData/Discovery), limpa o cache de artefatos P2P
+    /// (Windows/Temp/Discovery) e reinicia o próprio serviço, PRESERVANDO
+    /// apenas o token de comunicação com a API e o endereço do servidor.
+    ///
+    /// Ação destrutiva no cliente (perde logs, histórico local e caches) e
+    /// irreversível — a UI exige confirmação com o nome do agente.
+    ///
+    /// Corpo OPCIONAL: a omissão é o caminho mais seguro (limpar tudo e
+    /// reiniciar o serviço). Não existe campo obrigatório de propósito — uma
+    /// falha de validação no dispatcher vira InvalidOperationException, isto é,
+    /// HTTP 500.
+    /// </summary>
+    [HttpPost("{id:guid}/recovery")]
+    [RequirePermission(ResourceType.Agents, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> RecoverAgent(Guid id, [FromBody] RecoveryAgentCommand? cmd)
+    {
+        var result = await _mediator.Send((cmd ?? new RecoveryAgentCommand(id)) with { AgentId = id });
+        return result.Match<IActionResult>(
+            // Devolve o desfecho real (sent/queued): a UI não pode prometer uma
+            // recuperação que ainda está na fila.
+            success: dto => Accepted(new
+            {
+                agentId = id,
+                commandType = "recovery",
+                sent = dto.Sent,
+                queued = dto.Queued,
+                message = dto.Message
+            }),
+            failure: errors => errors[0].Code switch
+            {
+                "NotFound" => NotFound(new { error = errors[0].Message }),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                "Conflict" => Conflict(new { error = errors[0].Message }),
                 _ => BadRequest(new { error = errors[0].Message })
             });
     }
