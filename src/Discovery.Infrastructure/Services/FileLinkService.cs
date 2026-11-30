@@ -154,6 +154,16 @@ public sealed class FileLinkService(
         db.FileShareLinks.Add(link);
         await db.SaveChangesAsync(ct);
 
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = IdGenerator.NewId(),
+            EventType = "share_link_created",
+            ShareLinkId = link.Id,
+            DetailsJson = JsonSerializer.Serialize(new { title = link.Title, files = staticFiles.Count, folderPath = link.FolderPath, actor = link.CreatedBy }),
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+
         var summaryFiles = normalizedFolder is not null
             ? await ResolveDynamicFolderFilesAsync(link, ct)
             : staticFiles.Select(ManagedFileService.ToSummary).ToArray();
@@ -174,6 +184,16 @@ public sealed class FileLinkService(
         link.IsRevoked = true;
         link.RevokedAtUtc = DateTime.UtcNow;
         link.RevokedBy = actor;
+        await db.SaveChangesAsync(ct);
+
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = IdGenerator.NewId(),
+            EventType = "share_link_revoked",
+            ShareLinkId = link.Id,
+            DetailsJson = JsonSerializer.Serialize(new { title = link.Title, actor }),
+            CreatedAt = DateTime.UtcNow
+        });
         await db.SaveChangesAsync(ct);
     }
 
@@ -287,6 +307,16 @@ public sealed class FileLinkService(
         db.FileUploadLinks.Add(link);
         await db.SaveChangesAsync(ct);
 
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = IdGenerator.NewId(),
+            EventType = "upload_link_created",
+            UploadLinkId = link.Id,
+            DetailsJson = JsonSerializer.Serialize(new { title = link.Title, targetFolderPath = link.TargetFolderPath, maxFiles = link.MaxFiles, actor = link.CreatedBy }),
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+
         return new FileUploadLinkDto(
             link.Id, link.ShortCode, link.Title, link.Description, link.ClientId, null, link.SiteId, null,
             link.TargetFolderPath, link.RequirePasscode, link.ExpiresAtUtc, link.AllowMultiple,
@@ -303,6 +333,16 @@ public sealed class FileLinkService(
         link.IsRevoked = true;
         link.RevokedAtUtc = DateTime.UtcNow;
         link.RevokedBy = actor;
+        await db.SaveChangesAsync(ct);
+
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = IdGenerator.NewId(),
+            EventType = "upload_link_revoked",
+            UploadLinkId = link.Id,
+            DetailsJson = JsonSerializer.Serialize(new { title = link.Title, actor }),
+            CreatedAt = DateTime.UtcNow
+        });
         await db.SaveChangesAsync(ct);
     }
 

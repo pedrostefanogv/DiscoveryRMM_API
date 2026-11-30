@@ -403,8 +403,24 @@ public class ManagedFilesController(
 
     [HttpGet("logs")]
     [RequirePermission(ResourceType.Files, ActionType.View, ScopeSource.Global)]
-    public async Task<IActionResult> ListLogs([FromQuery] string? eventType, [FromQuery] int limit = 100, CancellationToken ct = default)
-        => Ok(await fileService.ListAccessLogsAsync(eventType, limit, ct));
+    public async Task<IActionResult> ListLogs(
+        [FromQuery] string? eventType,
+        [FromQuery] string[]? eventTypes,
+        [FromQuery] Guid? managedFileId,
+        [FromQuery] int limit = 100,
+        CancellationToken ct = default)
+    {
+        // Contrato antigo (eventType unico) continua funcionando. O parametro repetivel
+        // eventTypes permite ao frontend pedir varias categorias de uma vez, ex.:
+        //   /files/logs?eventTypes=folder_created&eventTypes=folder_deleted
+        // O filtro ?managedFileId= e aplicado NO SERVIDOR antes do Take — sem ele, o
+        // corte por data podia devolver zero eventos de um arquivo que TEM eventos
+        // (o modal filtrava no cliente, depois do limit).
+        if (eventTypes is { Length: > 0 })
+            return Ok(await fileService.ListAccessLogsAsync(eventTypes, limit, managedFileId, ct));
+
+        return Ok(await fileService.ListAccessLogsAsync(eventType, limit, managedFileId, ct));
+    }
 
     private async Task<bool> CanAccessFileAsync(ManagedFileDto file, ActionType action)
     {

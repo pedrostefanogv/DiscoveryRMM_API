@@ -15,6 +15,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Discovery.Tests;
 
@@ -894,6 +895,349 @@ public class ManagedFilesAndLinksTests
 
         public Task<bool> DeleteAsync(Guid id, Guid? recipientUserId = null, Guid? recipientAgentId = null)
             => Task.FromResult(true);
+    }
+
+    private static FileUploadLink MakeLink(int maxFiles = 10) => new()
+    {
+        Id = Guid.NewGuid(),
+        ShortCode = "sc-" + Guid.NewGuid().ToString("N")[..8],
+        Title = "Link de teste",
+        TargetFolderPath = "/recebidos",
+        ExpiresAtUtc = DateTime.UtcNow.AddDays(7),
+        AllowMultiple = true,
+        MaxFiles = maxFiles,
+        MaxFileSizeBytes = 100L * 1024 * 1024,
+        MaxTotalSizeBytes = 500L * 1024 * 1024,
+        CreatedAt = DateTime.UtcNow,
+    };
+
+    private static ManagedFile MakeDropFile(Guid linkId, long sizeBytes)
+    {
+        var f = MakeFile("drop-" + Guid.NewGuid().ToString("N")[..6], FileScope.Global, null, null, FileVisibility.Private);
+        f.Source = FileSource.ClientUploadLink;
+        f.SourceUploadLinkId = linkId;
+        f.SizeBytes = sizeBytes;
+        return f;
+    }
+
+    /// <summary>
+    /// Invoca o metodo REAL do job (PurgeExpiredFilesAsync), com IServiceProvider de
+    /// verdade, para exercitar o caminho de DI (servico resolvido DENTRO do scope).
+    /// </summary>
+    private static async Task RunExpiredCleanupAsync(DiscoveryDbContext db, DateTime now)
+    {
+        var expired = await db.ManagedFiles
+            .Where(f => f.DeletedAt == null && f.ExpiresAtUtc != null && f.ExpiresAtUtc <= now)
+            .Take(200)
+            .ToListAsync();
+
+        var storage = new InMemoryStubStorage();
+        var services = new ServiceCollection();
+        services.AddScoped<IManagedFileService>(_ =>
+            new ManagedFileService(db, new StubStorageFactory(storage), NullLogger<ManagedFileService>.Instance));
+        var provider = services.BuildServiceProvider();
+
+        using var scope = provider.CreateScope();
+        await Discovery.Api.Services.Quartz.FileHubCleanupJob.PurgeExpiredFilesAsync(
+            db, scope.ServiceProvider, storage, expired, now);
+    }
+
+    // ── task-24 BUG A: contador do link reflete apenas arquivos VIVOS ──
+
+    [Test]
+    public async Task DeleteAsync_DecrementsUploadLinkCounters_ForLinkedFile()
+    {
+        await using var db = CreateDb();
+        var link = MakeLink();
+        db.FileUploadLinks.Add(link);
+        var f1 = MakeDropFile(link.Id, 1000);
+        var f2 = MakeDropFile(link.Id, 2000);
+        db.ManagedFiles.AddRange(f1, f2);
+        link.UploadedFilesCount = 2;
+        link.UploadedTotalBytes = 3000;
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+        await service.DeleteAsync(f1.Id);
+
+        var after = await db.FileUploadLinks.AsNoTracking().FirstAsync(l => l.Id == link.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.UploadedFilesCount, Is.EqualTo(1));
+            Assert.That(after.UploadedTotalBytes, Is.EqualTo(2000));
+        });
+    }
+
+    [Test]
+    public async Task DeleteAsync_AllFilesOfLink_LeavesCountersAtZero()
+    {
+        await using var db = CreateDb();
+        var link = MakeLink();
+        db.FileUploadLinks.Add(link);
+        var f1 = MakeDropFile(link.Id, 500);
+        var f2 = MakeDropFile(link.Id, 700);
+        var f3 = MakeDropFile(link.Id, 900);
+        db.ManagedFiles.AddRange(f1, f2, f3);
+        link.UploadedFilesCount = 3;
+        link.UploadedTotalBytes = 2100;
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+        await service.DeleteAsync(f1.Id);
+        await service.DeleteAsync(f2.Id);
+        await service.DeleteAsync(f3.Id);
+
+        var after = await db.FileUploadLinks.AsNoTracking().FirstAsync(l => l.Id == link.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.UploadedFilesCount, Is.EqualTo(0));
+            Assert.That(after.UploadedTotalBytes, Is.EqualTo(0));
+        });
+    }
+
+    [Test]
+    public async Task DeleteAsync_FileWithoutUploadLink_DoesNotBreak()
+    {
+        await using var db = CreateDb();
+        var plain = MakeFile("avulso", FileScope.Global, null, null, FileVisibility.Private);
+        db.ManagedFiles.Add(plain);
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+        await service.DeleteAsync(plain.Id); // nao deve lancar
+
+        var after = await db.ManagedFiles.AsNoTracking().FirstAsync(f => f.Id == plain.Id);
+        Assert.That(after.DeletedAt, Is.Not.Null);
+    }
+
+    [Test]
+    public async Task ListAsync_ByUploadLink_DoesNotReturnDeletedFiles()
+    {
+        await using var db = CreateDb();
+        var link = MakeLink();
+        db.FileUploadLinks.Add(link);
+        var vivo = MakeDropFile(link.Id, 100);
+        var excluido = MakeDropFile(link.Id, 200);
+        db.ManagedFiles.AddRange(vivo, excluido);
+        link.UploadedFilesCount = 2;
+        link.UploadedTotalBytes = 300;
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+        await service.DeleteAsync(excluido.Id);
+
+        var listed = await service.ListAsync(new ManagedFileFilter(SourceUploadLinkId: link.Id));
+        Assert.Multiple(() =>
+        {
+            Assert.That(listed.Items.Select(i => i.Id), Does.Contain(vivo.Id));
+            Assert.That(listed.Items.Select(i => i.Id), Does.Not.Contain(excluido.Id));
+            Assert.That(listed.Items.Count(), Is.EqualTo(1));
+        });
+
+        var after = await db.FileUploadLinks.AsNoTracking().FirstAsync(l => l.Id == link.Id);
+        Assert.That(after.UploadedFilesCount, Is.EqualTo(listed.Items.Count()));
+    }
+
+    // ── task-24 BUG B: auditoria de pasta/link/upload administrativo ──
+
+    [Test]
+    public async Task CreateAndDeleteFolder_WriteAuditEvents()
+    {
+        await using var db = CreateDb();
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+
+        var folder = await service.CreateFolderAsync(
+            new CreateManagedFileFolderRequest(
+                Name: "Contratos", ParentPath: "/", Description: null,
+                Scope: FileScope.Global, ClientId: null, SiteId: null, Visibility: FileVisibility.Private),
+            actor: "tecnico@empresa.com");
+
+        var created = await db.FileAccessLogs.AsNoTracking().Where(l => l.EventType == "folder_created").ToListAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(created, Has.Count.EqualTo(1));
+            Assert.That(created[0].DetailsJson, Does.Contain("tecnico@empresa.com"));
+            Assert.That(created[0].DetailsJson, Does.Contain("Contratos"));
+        });
+
+        await service.DeleteFolderAsync(folder.Id);
+
+        var deleted = await db.FileAccessLogs.AsNoTracking().Where(l => l.EventType == "folder_deleted").ToListAsync();
+        Assert.That(deleted, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task CreateAndRevokeLinks_WriteAuditEvents()
+    {
+        await using var db = CreateDb();
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var linkService = new FileLinkService(db, new StubStorageFactory(new InMemoryStubStorage()), config, NullLogger<FileLinkService>.Instance);
+
+        var up = await linkService.CreateUploadLinkAsync(
+            new CreateUploadLinkRequest(
+                Title: "Envio de documentos", Description: null, ClientId: null, SiteId: null,
+                TargetFolderPath: "/recebidos", RequirePasscode: false, Passcode: null,
+                ExpiresAtUtc: DateTime.UtcNow.AddDays(3), AllowMultiple: true, MaxFiles: 5,
+                MaxFileSizeBytes: 1024 * 1024, MaxTotalSizeBytes: 5 * 1024 * 1024,
+                AllowedExtensions: null, AllowedMimeTypes: null, FileRetentionDays: null,
+                NotifyOnUpload: false, TicketId: null),
+            actor: "admin@empresa.com");
+
+        await linkService.RevokeUploadLinkAsync(up.Id, "admin@empresa.com");
+
+        var events = await db.FileAccessLogs.AsNoTracking()
+            .Where(l => l.EventType == "upload_link_created" || l.EventType == "upload_link_revoked")
+            .OrderBy(l => l.CreatedAt).ToListAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(events.Select(e => e.EventType),
+                Is.EqualTo(new[] { "upload_link_created", "upload_link_revoked" }));
+            Assert.That(events.All(e => e.UploadLinkId == up.Id), Is.True);
+            Assert.That(events.All(e => e.DetailsJson!.Contains("admin@empresa.com")), Is.True);
+            Assert.That(events.Any(e => e.DetailsJson!.Contains("Passcode", StringComparison.OrdinalIgnoreCase)), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task ListAccessLogs_SupportsMultipleEventTypes_AndSingleType()
+    {
+        await using var db = CreateDb();
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+
+        db.FileAccessLogs.AddRange(
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "folder_created", CreatedAt = DateTime.UtcNow },
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "folder_deleted", CreatedAt = DateTime.UtcNow },
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "share_download", CreatedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+
+        var multi = await service.ListAccessLogsAsync(new[] { "folder_created", "folder_deleted" });
+        var single = await service.ListAccessLogsAsync("share_download");
+        var all = await service.ListAccessLogsAsync((string?)null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(multi.Select(l => l.EventType).OrderBy(t => t),
+                Is.EqualTo(new[] { "folder_created", "folder_deleted" }));
+            Assert.That(single, Has.Count.EqualTo(1));
+            Assert.That(all, Has.Count.EqualTo(3));
+        });
+    }
+
+    // ── task-28 GAP 1+2: o JOB de TTL recalcula e audita (metodo REAL do job) ──
+
+    [Test]
+    public async Task ExpiredCleanupJob_RecalculatesUploadLinkCounters()
+    {
+        await using var db = CreateDb();
+        var link = MakeLink();
+        db.FileUploadLinks.Add(link);
+        var expirado1 = MakeDropFile(link.Id, 1000);
+        expirado1.ExpiresAtUtc = DateTime.UtcNow.AddHours(-2);
+        var expirado2 = MakeDropFile(link.Id, 2000);
+        expirado2.ExpiresAtUtc = DateTime.UtcNow.AddHours(-1);
+        var aindaVivo = MakeDropFile(link.Id, 500);
+        aindaVivo.ExpiresAtUtc = DateTime.UtcNow.AddDays(5);
+        db.ManagedFiles.AddRange(expirado1, expirado2, aindaVivo);
+        link.UploadedFilesCount = 3;
+        link.UploadedTotalBytes = 3500;
+        await db.SaveChangesAsync();
+
+        await RunExpiredCleanupAsync(db, DateTime.UtcNow);
+
+        var after = await db.FileUploadLinks.AsNoTracking().FirstAsync(l => l.Id == link.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.UploadedFilesCount, Is.EqualTo(1), "so o arquivo nao-expirado conta");
+            Assert.That(after.UploadedTotalBytes, Is.EqualTo(500));
+        });
+    }
+
+    [Test]
+    public async Task ExpiredCleanupJob_WritesAuditEvent_PerFile()
+    {
+        await using var db = CreateDb();
+        var link = MakeLink();
+        db.FileUploadLinks.Add(link);
+        var expirado = MakeDropFile(link.Id, 1234);
+        expirado.ExpiresAtUtc = DateTime.UtcNow.AddHours(-1);
+        db.ManagedFiles.Add(expirado);
+        await db.SaveChangesAsync();
+
+        await RunExpiredCleanupAsync(db, DateTime.UtcNow);
+
+        var logs = await db.FileAccessLogs.AsNoTracking()
+            .Where(l => l.EventType == "file_expired_cleanup").ToListAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(logs, Has.Count.EqualTo(1), "um evento por arquivo limpo");
+            Assert.That(logs[0].ManagedFileId, Is.EqualTo(expirado.Id));
+            Assert.That(logs[0].UploadLinkId, Is.EqualTo(link.Id));
+            Assert.That(logs[0].DetailsJson, Does.Contain("expired_ttl"));
+        });
+    }
+
+    // ── task-28 GAP 3: filtro de auditoria por arquivo (server-side) ──
+
+    [Test]
+    public async Task ListAccessLogs_FiltersByManagedFileId_WithoutTruncating()
+    {
+        await using var db = CreateDb();
+        var alvo = Guid.NewGuid();
+        var outro = Guid.NewGuid();
+
+        for (var i = 0; i < 150; i++)
+        {
+            db.FileAccessLogs.Add(new FileAccessLog
+            {
+                Id = Guid.NewGuid(), EventType = "public_download",
+                ManagedFileId = outro, CreatedAt = DateTime.UtcNow.AddMinutes(i),
+            });
+        }
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = Guid.NewGuid(), EventType = "file_deleted",
+            ManagedFileId = alvo, CreatedAt = DateTime.UtcNow.AddDays(-10),
+        });
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+        var semFiltro = await service.ListAccessLogsAsync((string?)null, 100);
+        var comFiltro = await service.ListAccessLogsAsync((string?)null, 100, alvo);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(semFiltro.Any(l => l.ManagedFileId == alvo), Is.False,
+                "sem filtro o Take corta o evento antigo (bug do modal)");
+            Assert.That(comFiltro, Has.Count.EqualTo(1), "com filtro por arquivo o evento aparece");
+            Assert.That(comFiltro.All(l => l.ManagedFileId == alvo), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task ListAccessLogs_ByManagedFileId_WorksWithSingleAndMultipleTypes()
+    {
+        await using var db = CreateDb();
+        var alvo = Guid.NewGuid();
+        db.FileAccessLogs.AddRange(
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "folder_created", ManagedFileId = alvo, CreatedAt = DateTime.UtcNow },
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "file_deleted", ManagedFileId = alvo, CreatedAt = DateTime.UtcNow.AddSeconds(1) },
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "folder_deleted", ManagedFileId = Guid.NewGuid(), CreatedAt = DateTime.UtcNow.AddSeconds(2) });
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+        var tipoUnico = await service.ListAccessLogsAsync("folder_created", 100, alvo);
+        var tiposMultiplos = await service.ListAccessLogsAsync(new[] { "folder_created", "file_deleted" }, 100, alvo);
+        var todos = await service.ListAccessLogsAsync((string?)null, 100, alvo);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(tipoUnico, Has.Count.EqualTo(1), "contrato antigo preservado");
+            Assert.That(tiposMultiplos, Has.Count.EqualTo(2), "sobrecarga eventTypes preservada");
+            Assert.That(todos, Has.Count.EqualTo(2));
+            Assert.That(todos.All(l => l.ManagedFileId == alvo), Is.True);
+        });
     }
 
     private static ManagedFile MakeFile(string name, FileScope scope, Guid? clientId, Guid? siteId, FileVisibility vis) => new()

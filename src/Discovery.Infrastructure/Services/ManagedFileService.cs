@@ -297,6 +297,15 @@ public sealed class ManagedFileService(
         db.ManagedFiles.Add(entity);
         await db.SaveChangesAsync(ct);
 
+        // Upload feito pelo usuario LOGADO (o "upload_completed" existente e do fluxo
+        // publico, sem usuario). Registra o ator para a auditoria administrativa.
+        await LogAccessAsync(
+            "file_uploaded",
+            managedFileId: entity.Id,
+            userId: actor,
+            details: new { name = entity.Name, fileName = entity.FileName, sizeBytes = entity.SizeBytes, folderPath = entity.FolderPath, scope = entity.Scope.ToString() },
+            ct: ct);
+
         return (await MapDtosAsync([entity], ct))[0];
     }
 
@@ -352,7 +361,98 @@ public sealed class ManagedFileService(
         entity.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
 
+        await LogAccessAsync(
+            "file_updated",
+            managedFileId: entity.Id,
+            details: new { name = entity.Name, fileName = entity.FileName, folderPath = entity.FolderPath, isActive = entity.IsActive },
+            ct: ct);
+
         return (await MapDtosAsync([entity], ct))[0];
+    }
+
+    /// <summary>
+    /// Recalcula <c>UploadedFilesCount</c>/<c>UploadedTotalBytes</c> dos links de upload a
+    /// partir dos arquivos VIVOS (<c>DeletedAt == null</c>).
+    ///
+    /// Por que RECALCULAR e nao decrementar: existem DOIS caminhos independentes que
+    /// removem ManagedFile — <see cref="DeleteAsync"/> aqui e o <c>FileHubCleanupJob</c>
+    /// (expiração por TTL, que faz soft-delete em lote sem passar por este serviço).
+    /// Um contador otimista que só decrementa divergiria silenciosamente sempre que um
+    /// desses caminhos fosse usado (ou esquecido). O recalculo deriva a verdade da própria
+    /// tabela de arquivos, então nunca fica defasado. Importa porque o contador também
+    /// alimenta o LIMITE (MaxFiles/MaxTotalSizeBytes) em FileLinkService, onde divergir
+    /// bloqueia uploads indevidamente.
+    /// Custo: uma query agregada por link afetado, apenas quando há remoção.
+    /// </summary>
+    public async Task RecalculateUploadLinkCountersAsync(IReadOnlyCollection<Guid> linkIds, CancellationToken ct = default)
+    {
+        if (linkIds.Count == 0) return;
+
+        var stats = await db.ManagedFiles.AsNoTracking()
+            .Where(f => f.DeletedAt == null && f.SourceUploadLinkId != null && linkIds.Contains(f.SourceUploadLinkId.Value))
+            .GroupBy(f => f.SourceUploadLinkId!.Value)
+            .Select(g => new { LinkId = g.Key, Count = g.Count(), Bytes = g.Sum(f => f.SizeBytes) })
+            .ToDictionaryAsync(x => x.LinkId, x => new { x.Count, x.Bytes }, ct);
+
+        var links = await db.FileUploadLinks.Where(l => linkIds.Contains(l.Id)).ToListAsync(ct);
+        foreach (var link in links)
+        {
+            stats.TryGetValue(link.Id, out var s);
+            var count = s?.Count ?? 0;
+            var bytes = s?.Bytes ?? 0L;
+            if (link.UploadedFilesCount == count && link.UploadedTotalBytes == bytes) continue;
+            link.UploadedFilesCount = count;
+            link.UploadedTotalBytes = bytes;
+        }
+    }
+
+    /// <summary>
+    /// Auditoria das operações administrativas de arquivo/pasta/link.
+    /// A entidade FileAccessLog NAO tem coluna de usuario, entao o ator entra em
+    /// DetailsJson (evita migration desnecessaria). Nunca registra senha/token.
+    /// </summary>
+    public async Task LogAccessAsync(
+        string eventType,
+        Guid? managedFileId = null,
+        Guid? shareLinkId = null,
+        Guid? uploadLinkId = null,
+        Guid? agentId = null,
+        string? userId = null,
+        object? details = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            Dictionary<string, object?>? payload = null;
+            if (userId is not null || details is not null)
+            {
+                payload = new Dictionary<string, object?>();
+                if (userId is not null) payload["actor"] = userId;
+                if (details is not null)
+                {
+                    foreach (var prop in details.GetType().GetProperties())
+                        payload[prop.Name] = prop.GetValue(details);
+                }
+            }
+
+            db.FileAccessLogs.Add(new FileAccessLog
+            {
+                Id = Guid.NewGuid(),
+                EventType = eventType,
+                ManagedFileId = managedFileId,
+                ShareLinkId = shareLinkId,
+                UploadLinkId = uploadLinkId,
+                AgentId = agentId,
+                DetailsJson = payload is null ? null : JsonSerializer.Serialize(payload),
+                CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Auditoria nunca deve derrubar a operacao principal.
+            logger.LogWarning(ex, "Falha ao registrar auditoria {EventType}.", eventType);
+        }
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken ct = default)
@@ -373,7 +473,27 @@ public sealed class ManagedFileService(
         entity.DeletedAt = DateTime.UtcNow;
         entity.IsActive = false;
         entity.UpdatedAt = DateTime.UtcNow;
+
+        // Persiste o soft-delete ANTES de recalcular: o recalculo consulta os arquivos
+        // VIVOS, e sem este SaveChanges o arquivo recem-excluido ainda contaria.
         await db.SaveChangesAsync(ct);
+
+        // O arquivo pode ter vindo de um link de upload (File Drop): o contador do link
+        // precisa refletir apenas os arquivos VIVOS, senao o cadastro mostra "3 arquivos"
+        // e a lista filtrada mostra menos — alem do MaxFiles ficar gasto por arquivos que
+        // nao existem mais. Recalculamos (nao decrementamos) para nunca divergir.
+        if (entity.SourceUploadLinkId.HasValue)
+        {
+            await RecalculateUploadLinkCountersAsync([entity.SourceUploadLinkId.Value], ct);
+            await db.SaveChangesAsync(ct);
+        }
+
+        await LogAccessAsync(
+            "file_deleted",
+            managedFileId: entity.Id,
+            uploadLinkId: entity.SourceUploadLinkId,
+            details: new { name = entity.Name, fileName = entity.FileName, sizeBytes = entity.SizeBytes, folderPath = entity.FolderPath },
+            ct: ct);
     }
 
     public async Task<PresignedDownloadResponse> GetAdminDownloadUrlAsync(Guid id, CancellationToken ct = default)
@@ -827,6 +947,12 @@ public sealed class ManagedFileService(
 
         await db.SaveChangesAsync(ct);
 
+        await LogAccessAsync(
+            "folder_created",
+            userId: actor,
+            details: new { folderId = entity.Id, path = entity.Path, name = entity.Name, scope = entity.Scope.ToString() },
+            ct: ct);
+
         return await MapFolderDtoAsync(entity, ct);
     }
 
@@ -940,6 +1066,11 @@ public sealed class ManagedFileService(
 
         entity.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
+
+        await LogAccessAsync(
+            "folder_updated",
+            details: new { folderId = entity.Id, path = entity.Path, name = entity.Name },
+            ct: ct);
 
         return await MapFolderDtoAsync(entity, ct);
     }
@@ -1061,6 +1192,15 @@ public sealed class ManagedFileService(
 
         db.ManagedFileFolders.Remove(entity);
         await db.SaveChangesAsync(ct);
+
+        // Nota: este metodo NAO faz soft-delete dos arquivos — ele os MOVE para a pasta pai
+        // (ou recusa quando a pasta nao esta vazia). Portanto nao ha contador de link de
+        // upload a ajustar aqui; o unico caminho de remocao de arquivo em lote e o
+        // FileHubCleanupJob, coberto pelo recalculo no DeleteAsync.
+        await LogAccessAsync(
+            "folder_deleted",
+            details: new { folderId = entity.Id, path = oldPath, name = entity.Name, movedFilesToParent = moveFilesToParent, affectedFiles = affectedFiles.Count },
+            ct: ct);
     }
 
     private async Task<ManagedFileFolderDto> MapFolderDtoAsync(ManagedFileFolder f, CancellationToken ct)
@@ -1144,14 +1284,42 @@ public sealed class ManagedFileService(
         return new PresignedDownloadResponse(url, entity.FileName, entity.SizeBytes, entity.Sha256, (int)DownloadUrlTtl.TotalSeconds);
     }
 
-    public async Task<IReadOnlyList<FileAccessLogDto>> ListAccessLogsAsync(
+    public Task<IReadOnlyList<FileAccessLogDto>> ListAccessLogsAsync(
         string? eventType = null,
         int limit = 100,
+        Guid? managedFileId = null,
+        CancellationToken ct = default)
+        // Contrato antigo preservado: um unico eventType continua funcionando.
+        => ListAccessLogsAsync(
+            string.IsNullOrWhiteSpace(eventType) ? null : [eventType.Trim()],
+            limit,
+            managedFileId,
+            ct);
+
+    /// <summary>
+    /// Variante que aceita VARIOS tipos de evento (ex.: todas as acoes administrativas
+    /// de pasta/link). A lista vazia/null equivale a "todos".
+    /// O filtro por <paramref name="managedFileId"/> e aplicado NO SERVIDOR antes do
+    /// Take: sem isso, o corte por data podia devolver zero eventos de um arquivo que
+    /// TEM eventos (o modal de auditoria filtrava no cliente depois do limit).
+    /// </summary>
+    public async Task<IReadOnlyList<FileAccessLogDto>> ListAccessLogsAsync(
+        IReadOnlyCollection<string>? eventTypes,
+        int limit = 100,
+        Guid? managedFileId = null,
         CancellationToken ct = default)
     {
         var query = db.FileAccessLogs.AsNoTracking();
-        if (!string.IsNullOrWhiteSpace(eventType))
-            query = query.Where(l => l.EventType == eventType.Trim());
+        if (eventTypes is { Count: > 0 })
+        {
+            var types = eventTypes.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).Distinct().ToArray();
+            if (types.Length > 0)
+                query = query.Where(l => types.Contains(l.EventType));
+        }
+
+        // Filtro por arquivo: com um arquivo alvo, o limite deixa de truncar a trilha dele.
+        if (managedFileId.HasValue)
+            query = query.Where(l => l.ManagedFileId == managedFileId.Value);
 
         var rows = await query
             .OrderByDescending(l => l.CreatedAt)

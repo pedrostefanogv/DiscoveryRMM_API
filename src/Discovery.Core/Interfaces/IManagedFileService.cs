@@ -92,5 +92,33 @@ public interface IManagedFileService
     Task<IReadOnlyList<FileAccessLogDto>> ListAccessLogsAsync(
         string? eventType = null,
         int limit = 100,
+        Guid? managedFileId = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Recalcula UploadedFilesCount/UploadedTotalBytes dos links de upload a partir dos
+    /// arquivos VIVOS. Exposto para que TODO caminho que remove ManagedFile (inclusive a
+    /// limpeza automatica por TTL) possa manter o contador correto sem duplicar a query.
+    /// </summary>
+    Task RecalculateUploadLinkCountersAsync(
+        IReadOnlyCollection<Guid> linkIds,
+        CancellationToken ct = default);
+
+    /// <summary>Registra auditoria de operacao administrativa (ator vai em DetailsJson).</summary>
+    Task LogAccessAsync(
+        string eventType,
+        Guid? managedFileId = null,
+        Guid? shareLinkId = null,
+        Guid? uploadLinkId = null,
+        Guid? agentId = null,
+        string? userId = null,
+        object? details = null,
+        CancellationToken ct = default);
+
+    /// <summary>Variante que aceita varios tipos de evento (lista vazia/null = todos).</summary>
+    Task<IReadOnlyList<FileAccessLogDto>> ListAccessLogsAsync(
+        IReadOnlyCollection<string>? eventTypes,
+        int limit = 100,
+        Guid? managedFileId = null,
         CancellationToken ct = default);
 }

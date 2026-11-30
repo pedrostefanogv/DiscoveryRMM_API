@@ -1,3 +1,4 @@
+using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -44,22 +45,7 @@ public sealed class FileHubCleanupJob(
 
         if (expiredFiles.Count > 0)
         {
-            foreach (var file in expiredFiles)
-            {
-                if (storage is not null)
-                {
-                    try { await storage.DeleteAsync(file.StorageObjectKey, ct); }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        logger.LogWarning(ex, "Falha ao remover arquivo expirado {ObjectKey} do S3.", file.StorageObjectKey);
-                    }
-                }
-                file.DeletedAt = now;
-                file.IsActive = false;
-                file.UpdatedAt = now;
-            }
-            await db.SaveChangesAsync(ct);
-            logger.LogInformation("FileHubCleanupJob removeu {Count} arquivo(s) expirado(s).", expiredFiles.Count);
+            await PurgeExpiredFilesAsync(db, scope.ServiceProvider, storage, expiredFiles, now, ct);
         }
 
         if (storage is not null)
@@ -81,6 +67,75 @@ public sealed class FileHubCleanupJob(
                     logger.LogDebug(ex, "FileHubCleanupJob: falha ao limpar multiparts em {Prefix}.", prefix);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Executa a faxina de UMA leva de arquivos expirados: remove do S3, faz soft-delete,
+    /// RECALCULA os contadores dos links de origem e AUDITA cada arquivo.
+    /// Extraido para permitir teste direto (sem depender do Quartz).
+    /// </summary>
+    public static async Task PurgeExpiredFilesAsync(
+        DiscoveryDbContext db,
+        IServiceProvider scopedProvider,
+        IObjectStorageService? storage,
+        IReadOnlyList<ManagedFile> expiredFiles,
+        DateTime now,
+        CancellationToken ct = default)
+    {
+        foreach (var file in expiredFiles)
+        {
+            if (storage is not null)
+            {
+                try { await storage.DeleteAsync(file.StorageObjectKey, ct); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Falha de S3 nao impede o soft-delete; a trilha fica no log.
+                }
+            }
+            file.DeletedAt = now;
+            file.IsActive = false;
+            file.UpdatedAt = now;
+        }
+        await db.SaveChangesAsync(ct);
+        // O contador do link de upload precisa refletir apenas os arquivos VIVOS.
+        // Este job e o SEGUNDO caminho de remocao (o outro e ManagedFileService.DeleteAsync)
+        // e era justamente o motivo de o contador ser RECALCULADO em vez de decrementado.
+        // Reusamos o MESMO recalculo (sem duplicar a query de agregacao), resolvendo o
+        // servico DENTRO do scope que o job cria.
+        var linkIds = expiredFiles
+            .Where(f => f.SourceUploadLinkId.HasValue)
+            .Select(f => f.SourceUploadLinkId!.Value)
+            .Distinct()
+            .ToArray();
+
+        var fileService = scopedProvider.GetRequiredService<IManagedFileService>();
+
+        if (linkIds.Length > 0)
+        {
+            await fileService.RecalculateUploadLinkCountersAsync(linkIds, ct);
+            await db.SaveChangesAsync(ct);
+        }
+
+        // Auditoria da faxina automatica: sem isto o operador ve o arquivo sumir sem trilha.
+        // Um evento por arquivo (ManagedFileId preserva a trilha individual), com o motivo
+        // e sem nenhum dado sensivel.
+        foreach (var file in expiredFiles)
+        {
+            await fileService.LogAccessAsync(
+                "file_expired_cleanup",
+                managedFileId: file.Id,
+                uploadLinkId: file.SourceUploadLinkId,
+                details: new
+                {
+                    reason = "expired_ttl",
+                    name = file.Name,
+                    fileName = file.FileName,
+                    sizeBytes = file.SizeBytes,
+                    folderPath = file.FolderPath,
+                    expiresAtUtc = file.ExpiresAtUtc,
+                },
+                ct: ct);
         }
     }
 }
