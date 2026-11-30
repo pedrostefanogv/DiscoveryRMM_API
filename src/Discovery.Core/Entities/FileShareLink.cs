@@ -27,9 +27,18 @@ public class FileShareLink
     public int? MaxDownloads { get; set; }
     public int DownloadCount { get; set; }
 
+    /// <summary>Revogacao e TERMINAL (link excluido).</summary>
     public bool IsRevoked { get; set; }
     public DateTime? RevokedAtUtc { get; set; }
     public string? RevokedBy { get; set; }
+
+    /// <summary>
+    /// Desativacao TEMPORARIA e reversivel (diferente de IsRevoked, que e terminal).
+    /// Um link desativado nao pode ser acessado publicamente, mas pode ser reativado.
+    /// </summary>
+    public bool IsDisabled { get; set; }
+    public DateTime? DisabledAtUtc { get; set; }
+    public string? DisabledBy { get; set; }
 
     public string? CreatedBy { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

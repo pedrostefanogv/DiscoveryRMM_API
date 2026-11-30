@@ -1288,12 +1288,16 @@ public sealed class ManagedFileService(
         string? eventType = null,
         int limit = 100,
         Guid? managedFileId = null,
+        Guid? shareLinkId = null,
+        Guid? uploadLinkId = null,
         CancellationToken ct = default)
         // Contrato antigo preservado: um unico eventType continua funcionando.
         => ListAccessLogsAsync(
             string.IsNullOrWhiteSpace(eventType) ? null : [eventType.Trim()],
             limit,
             managedFileId,
+            shareLinkId,
+            uploadLinkId,
             ct);
 
     /// <summary>
@@ -1307,6 +1311,8 @@ public sealed class ManagedFileService(
         IReadOnlyCollection<string>? eventTypes,
         int limit = 100,
         Guid? managedFileId = null,
+        Guid? shareLinkId = null,
+        Guid? uploadLinkId = null,
         CancellationToken ct = default)
     {
         var query = db.FileAccessLogs.AsNoTracking();
@@ -1317,9 +1323,17 @@ public sealed class ManagedFileService(
                 query = query.Where(l => types.Contains(l.EventType));
         }
 
-        // Filtro por arquivo: com um arquivo alvo, o limite deixa de truncar a trilha dele.
+        // Filtros por ALVO, todos aplicados no servidor ANTES do Take. Sem isso, o corte
+        // por data podia esconder eventos de um alvo que TEM historico (mesma licao do
+        // managedFileId). Sao aditivos e combinaveis com eventType/eventTypes.
         if (managedFileId.HasValue)
             query = query.Where(l => l.ManagedFileId == managedFileId.Value);
+
+        if (shareLinkId.HasValue)
+            query = query.Where(l => l.ShareLinkId == shareLinkId.Value);
+
+        if (uploadLinkId.HasValue)
+            query = query.Where(l => l.UploadLinkId == uploadLinkId.Value);
 
         var rows = await query
             .OrderByDescending(l => l.CreatedAt)

@@ -334,6 +334,64 @@ public class ManagedFilesController(
         }
     }
 
+    [HttpPatch("share-links/{id:guid}")]
+    [RequirePermission(ResourceType.Files, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> UpdateShareLink(Guid id, [FromBody] UpdateShareLinkRequest request, CancellationToken ct)
+    {
+        if (!await CanManageShareLinkAsync(id, ct)) return Forbid();
+
+        try
+        {
+            return Ok(await linkService.UpdateShareLinkAsync(id, request, CurrentUser, ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Desativa/reativa (temporario, reversivel) um link de download. Diferente do DELETE,
+    /// que REVOGA em definitivo.
+    /// </summary>
+    [HttpPatch("share-links/{id:guid}/disable")]
+    [HttpPatch("share-links/{id:guid}/enable")]
+    [RequirePermission(ResourceType.Files, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetShareLinkDisabled(Guid id, CancellationToken ct)
+    {
+        if (!await CanManageShareLinkAsync(id, ct)) return Forbid();
+
+        // A propria rota diz se e desativar ou reativar. Usei dois endpoints (em vez de um
+        // campo no PATCH) porque a acao e idempotente e explicita: fica claro na URL e no log.
+        var disabled = Request.Path.Value?.EndsWith("/disable", StringComparison.OrdinalIgnoreCase) == true;
+
+        try
+        {
+            return Ok(await linkService.SetShareLinkDisabledAsync(id, disabled, CurrentUser, ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    private async Task<bool> CanManageShareLinkAsync(Guid id, CancellationToken ct)
+    {
+        var scope = await linkService.GetShareLinkScopeAsync(id, ct);
+        if (scope is null) return false;
+        if (scope.Value.ClientId.HasValue || scope.Value.SiteId.HasValue)
+            return await CanAccessScopeAsync(scope.Value.ClientId, scope.Value.SiteId, ActionType.Execute);
+        return (await scopeContext.GetAccessAsync(ResourceType.Files, ActionType.Execute)).HasGlobalAccess;
+    }
+
     // ── Upload Links (File Drop) ──
 
     [HttpGet("upload-links")]
@@ -401,12 +459,70 @@ public class ManagedFilesController(
         }
     }
 
+    [HttpPatch("upload-links/{id:guid}")]
+    [RequirePermission(ResourceType.Files, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> UpdateUploadLink(Guid id, [FromBody] UpdateUploadLinkRequest request, CancellationToken ct)
+    {
+        if (!await CanManageUploadLinkAsync(id, ct)) return Forbid();
+
+        try
+        {
+            return Ok(await linkService.UpdateUploadLinkAsync(id, request, CurrentUser, ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Desativa/reativa (temporario, reversivel) um link de upload. Diferente do DELETE,
+    /// que REVOGA em definitivo.
+    /// </summary>
+    [HttpPatch("upload-links/{id:guid}/disable")]
+    [HttpPatch("upload-links/{id:guid}/enable")]
+    [RequirePermission(ResourceType.Files, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetUploadLinkDisabled(Guid id, CancellationToken ct)
+    {
+        if (!await CanManageUploadLinkAsync(id, ct)) return Forbid();
+
+        var disabled = Request.Path.Value?.EndsWith("/disable", StringComparison.OrdinalIgnoreCase) == true;
+
+        try
+        {
+            return Ok(await linkService.SetUploadLinkDisabledAsync(id, disabled, CurrentUser, ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    private async Task<bool> CanManageUploadLinkAsync(Guid id, CancellationToken ct)
+    {
+        var scope = await linkService.GetUploadLinkScopeAsync(id, ct);
+        if (scope is null) return false;
+        if (scope.Value.ClientId.HasValue || scope.Value.SiteId.HasValue)
+            return await CanAccessScopeAsync(scope.Value.ClientId, scope.Value.SiteId, ActionType.Execute);
+        return (await scopeContext.GetAccessAsync(ResourceType.Files, ActionType.Execute)).HasGlobalAccess;
+    }
+
     [HttpGet("logs")]
     [RequirePermission(ResourceType.Files, ActionType.View, ScopeSource.Global)]
     public async Task<IActionResult> ListLogs(
         [FromQuery] string? eventType,
         [FromQuery] string[]? eventTypes,
         [FromQuery] Guid? managedFileId,
+        [FromQuery] Guid? shareLinkId,
+        [FromQuery] Guid? uploadLinkId,
         [FromQuery] int limit = 100,
         CancellationToken ct = default)
     {
@@ -417,9 +533,9 @@ public class ManagedFilesController(
         // corte por data podia devolver zero eventos de um arquivo que TEM eventos
         // (o modal filtrava no cliente, depois do limit).
         if (eventTypes is { Length: > 0 })
-            return Ok(await fileService.ListAccessLogsAsync(eventTypes, limit, managedFileId, ct));
+            return Ok(await fileService.ListAccessLogsAsync(eventTypes, limit, managedFileId, shareLinkId, uploadLinkId, ct));
 
-        return Ok(await fileService.ListAccessLogsAsync(eventType, limit, managedFileId, ct));
+        return Ok(await fileService.ListAccessLogsAsync(eventType, limit, managedFileId, shareLinkId, uploadLinkId, ct));
     }
 
     private async Task<bool> CanAccessFileAsync(ManagedFileDto file, ActionType action)

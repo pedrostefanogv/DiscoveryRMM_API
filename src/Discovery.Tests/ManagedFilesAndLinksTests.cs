@@ -1240,6 +1240,299 @@ public class ManagedFilesAndLinksTests
         });
     }
 
+    // ── task-31: editar / desativar links + auditoria por link ──
+
+    [Test]
+    public async Task UpdateUploadLink_PersistsEdits_AndKeepsIdentity()
+    {
+        await using var db = CreateDb();
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var linkService = new FileLinkService(db, new StubStorageFactory(new InMemoryStubStorage()), config, NullLogger<FileLinkService>.Instance);
+
+        var criado = await linkService.CreateUploadLinkAsync(new CreateUploadLinkRequest(
+            Title: "Original", Description: "d", ClientId: null, SiteId: null, TargetFolderPath: "/recebidos",
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(3), RequirePasscode: false, Passcode: null,
+            AllowMultiple: true, MaxFiles: 5, MaxFileSizeBytes: 1024, MaxTotalSizeBytes: 4096,
+            AllowedExtensions: null, AllowedMimeTypes: null, FileRetentionDays: null,
+            NotifyOnUpload: false, TicketId: null), "admin@empresa.com");
+
+        var novaValidade = DateTime.UtcNow.AddDays(10);
+        var editado = await linkService.UpdateUploadLinkAsync(criado.Id, new UpdateUploadLinkRequest(
+            Title: "Editado", MaxFiles: 42, MaxFileSizeBytes: 2048, ExpiresAtUtc: novaValidade),
+            "editor@empresa.com");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(editado.Title, Is.EqualTo("Editado"));
+            Assert.That(editado.MaxFiles, Is.EqualTo(42));
+            Assert.That(editado.MaxFileSizeBytes, Is.EqualTo(2048));
+            Assert.That(editado.ExpiresAtUtc, Is.EqualTo(novaValidade).Within(TimeSpan.FromSeconds(2)));
+            // Identidade/historico NAO podem mudar:
+            Assert.That(editado.ShortCode, Is.EqualTo(criado.ShortCode), "ShortCode e identidade");
+            Assert.That(editado.CreatedAt, Is.EqualTo(criado.CreatedAt), "CreatedAt e historico");
+            Assert.That(editado.CreatedBy, Is.EqualTo(criado.CreatedBy));
+            Assert.That(editado.UploadedFilesCount, Is.EqualTo(criado.UploadedFilesCount), "contador e derivado");
+            Assert.That(editado.UploadedTotalBytes, Is.EqualTo(criado.UploadedTotalBytes));
+        });
+
+        // Campos nao informados (null) permanecem intactos.
+        Assert.That(editado.Description, Is.EqualTo("d"));
+        Assert.That(editado.AllowMultiple, Is.True);
+    }
+
+    [Test]
+    public async Task UpdateShareLink_PersistsEdits_AndDisablingPasscodeClearsHash()
+    {
+        await using var db = CreateDb();
+        var arquivo = MakeFile("doc", FileScope.Global, null, null, FileVisibility.Public);
+        db.ManagedFiles.Add(arquivo);
+        await db.SaveChangesAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var linkService = new FileLinkService(db, new StubStorageFactory(new InMemoryStubStorage()), config, NullLogger<FileLinkService>.Instance);
+
+        var criado = await linkService.CreateShareLinkAsync(new CreateShareLinkRequest(
+            Title: "Doc", Message: "m", ClientId: null, SiteId: null, FileIds: new[] { arquivo.Id },
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(2), RequirePasscode: true, Passcode: "segredo",
+            MaxDownloads: 5), "admin@empresa.com");
+
+        var link = await db.FileShareLinks.FirstAsync(l => l.Id == criado.Id);
+        Assert.That(link.PasscodeHash, Is.Not.Null, "hash gravado na criacao");
+        var hashAntes = link.PasscodeHash;
+
+        // 1) editar titulo e limite
+        var editado = await linkService.UpdateShareLinkAsync(criado.Id,
+            new UpdateShareLinkRequest(Title: "Doc v2", MaxDownloads: 9), "editor@empresa.com");
+        Assert.Multiple(() =>
+        {
+            Assert.That(editado.Title, Is.EqualTo("Doc v2"));
+            Assert.That(editado.MaxDownloads, Is.EqualTo(9));
+            Assert.That(editado.ShortCode, Is.EqualTo(criado.ShortCode), "ShortCode intacto");
+            Assert.That(editado.CreatedAt, Is.EqualTo(criado.CreatedAt), "CreatedAt intacto");
+            Assert.That(editado.DownloadCount, Is.EqualTo(criado.DownloadCount), "contador intacto");
+        });
+
+        // 2) RequirePasscode true -> false deve LIMPAR o hash
+        await linkService.UpdateShareLinkAsync(criado.Id, new UpdateShareLinkRequest(RequirePasscode: false), "editor@empresa.com");
+        var depois = await db.FileShareLinks.AsNoTracking().FirstAsync(l => l.Id == criado.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(depois.RequirePasscode, Is.False);
+            Assert.That(depois.PasscodeHash, Is.Null, "desligar a senha invalida o hash antigo");
+            Assert.That(depois.PasscodeHash, Is.Not.EqualTo(hashAntes));
+        });
+
+        // 3) true sem senha e sem hash existente -> erro de validacao
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.UpdateShareLinkAsync(criado.Id, new UpdateShareLinkRequest(RequirePasscode: true), "e@e.com"));
+
+        // 4) validade no passado -> erro
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.UpdateShareLinkAsync(criado.Id, new UpdateShareLinkRequest(ExpiresAtUtc: DateTime.UtcNow.AddDays(-1)), "e@e.com"));
+    }
+
+    [Test]
+    public async Task DisabledLink_BlocksPublicAccess_AndReenableRestores()
+    {
+        await using var db = CreateDb();
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var storage = new InMemoryStubStorage();
+        var linkService = new FileLinkService(db, new StubStorageFactory(storage), config, NullLogger<FileLinkService>.Instance);
+
+        var criado = await linkService.CreateUploadLinkAsync(new CreateUploadLinkRequest(
+            Title: "Drop", Description: null, ClientId: null, SiteId: null, TargetFolderPath: "/recebidos",
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(3), RequirePasscode: false, Passcode: null,
+            AllowMultiple: true, MaxFiles: 5, MaxFileSizeBytes: 1024, MaxTotalSizeBytes: 4096,
+            AllowedExtensions: null, AllowedMimeTypes: null, FileRetentionDays: null,
+            NotifyOnUpload: false, TicketId: null), "admin@empresa.com");
+
+        // Antes de desativar: acesso publico permitido.
+        var infoAntes = await linkService.GetPublicUploadInfoAsync(criado.ShortCode, null);
+        Assert.That(infoAntes.IsDisabled, Is.False);
+        var uploadAntes = await linkService.InitiatePublicUploadAsync(criado.ShortCode,
+            new InitiatePublicUploadRequest("a.txt", "text/plain", 10), null);
+        Assert.That(uploadAntes.FileId, Is.Not.EqualTo(Guid.Empty), "upload publico funciona antes de desativar");
+
+        // DESATIVAR
+        var desativado = await linkService.SetUploadLinkDisabledAsync(criado.Id, true, "admin@empresa.com");
+        Assert.Multiple(() =>
+        {
+            Assert.That(desativado.IsDisabled, Is.True);
+            Assert.That(desativado.IsRevoked, Is.False, "desativar NAO revoga");
+        });
+
+        // PROVA: o acesso publico tem de ser BLOQUEADO.
+        var infoDepois = await linkService.GetPublicUploadInfoAsync(criado.ShortCode, null);
+        Assert.That(infoDepois.IsDisabled, Is.True);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.InitiatePublicUploadAsync(criado.ShortCode,
+                new InitiatePublicUploadRequest("b.txt", "text/plain", 10), null),
+            "link desativado nao pode iniciar upload publico");
+
+        var verify = await linkService.VerifyUploadPasscodeAsync(criado.ShortCode, "x", null, null);
+        Assert.That(verify.Valid, Is.False, "verificacao de contra-senha tambem bloqueia");
+
+        // REATIVAR volta a permitir.
+        var reativado = await linkService.SetUploadLinkDisabledAsync(criado.Id, false, "admin@empresa.com");
+        Assert.That(reativado.IsDisabled, Is.False);
+        var uploadDepois = await linkService.InitiatePublicUploadAsync(criado.ShortCode,
+            new InitiatePublicUploadRequest("c.txt", "text/plain", 10), null);
+        Assert.That(uploadDepois.FileId, Is.Not.EqualTo(Guid.Empty), "reativar volta a permitir");
+    }
+
+    [Test]
+    public async Task DisabledShareLink_BlocksPublicAccess()
+    {
+        await using var db = CreateDb();
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var arquivo = MakeFile("doc", FileScope.Global, null, null, FileVisibility.Public);
+        db.ManagedFiles.Add(arquivo);
+        await db.SaveChangesAsync();
+        var linkService = new FileLinkService(db, new StubStorageFactory(new InMemoryStubStorage()), config, NullLogger<FileLinkService>.Instance);
+
+        var criado = await linkService.CreateShareLinkAsync(new CreateShareLinkRequest(
+            Title: "Doc", Message: null, ClientId: null, SiteId: null, FileIds: new[] { arquivo.Id },
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(2), RequirePasscode: false, Passcode: null,
+            MaxDownloads: null), "admin@empresa.com");
+
+        await linkService.SetShareLinkDisabledAsync(criado.Id, true, "admin@empresa.com");
+
+        var verify = await linkService.VerifySharePasscodeAsync(criado.ShortCode, "x", null, null);
+        Assert.That(verify.Valid, Is.False, "verificacao bloqueia link desativado");
+
+        // Desativado nem expoe a lista de arquivos.
+        var infoDesativado = await linkService.GetPublicShareInfoAsync(criado.ShortCode, null);
+        Assert.That(infoDesativado.Files, Is.Empty, "link desativado nao expoe arquivos");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.DownloadShareFileAsync(criado.ShortCode, Guid.NewGuid(), null, null, null),
+            "download publico bloqueado quando desativado");
+
+        // Reativar volta a permitir: com o arquivo REAL do link o download funciona.
+        await linkService.SetShareLinkDisabledAsync(criado.Id, false, "admin@empresa.com");
+        var infoReativado = await linkService.GetPublicShareInfoAsync(criado.ShortCode, null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(infoReativado.IsDisabled, Is.False);
+            Assert.That(infoReativado.Files.Select(f => f.Id), Does.Contain(arquivo.Id),
+                "reativado volta a expor os arquivos");
+        });
+
+        var baixado = await linkService.DownloadShareFileAsync(criado.ShortCode, arquivo.Id, null, null, null);
+        Assert.That(baixado.DownloadUrl, Is.Not.Null.And.Not.Empty, "download publico volta a funcionar apos reativar");
+    }
+
+    [Test]
+    public async Task EditAndDisable_WriteAuditEvents_WithActor()
+    {
+        await using var db = CreateDb();
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var linkService = new FileLinkService(db, new StubStorageFactory(new InMemoryStubStorage()), config, NullLogger<FileLinkService>.Instance);
+
+        var up = await linkService.CreateUploadLinkAsync(new CreateUploadLinkRequest(
+            Title: "Drop", Description: null, ClientId: null, SiteId: null, TargetFolderPath: "/recebidos",
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(3), RequirePasscode: false, Passcode: null,
+            AllowMultiple: true, MaxFiles: 5, MaxFileSizeBytes: 1024, MaxTotalSizeBytes: 4096,
+            AllowedExtensions: null, AllowedMimeTypes: null, FileRetentionDays: null,
+            NotifyOnUpload: false, TicketId: null), "admin@empresa.com");
+
+        await linkService.UpdateUploadLinkAsync(up.Id, new UpdateUploadLinkRequest(Title: "Drop v2"), "editor@empresa.com");
+        await linkService.SetUploadLinkDisabledAsync(up.Id, true, "editor@empresa.com");
+        await linkService.SetUploadLinkDisabledAsync(up.Id, false, "editor@empresa.com");
+
+        var eventos = await db.FileAccessLogs.AsNoTracking()
+            .Where(l => l.EventType == "upload_link_updated"
+                        || l.EventType == "upload_link_disabled"
+                        || l.EventType == "upload_link_enabled")
+            .OrderBy(l => l.CreatedAt)
+            .ToListAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(eventos.Select(e => e.EventType),
+                Is.EqualTo(new[] { "upload_link_updated", "upload_link_disabled", "upload_link_enabled" }));
+            Assert.That(eventos.All(e => e.UploadLinkId == up.Id), Is.True, "apontam para o link");
+            Assert.That(eventos.All(e => e.DetailsJson!.Contains("editor@empresa.com")), Is.True, "ator registrado");
+            // Nunca registrar segredo.
+            // O nome do CAMPO "requirePasscode" pode aparecer; o que nunca pode aparecer e o
+            // VALOR sensivel (hash/senha).
+            Assert.That(eventos.Any(e => e.DetailsJson!.Contains("PasscodeHash", StringComparison.OrdinalIgnoreCase)), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task ListAccessLogs_FiltersByLinkId_BeforeTake()
+    {
+        await using var db = CreateDb();
+        var alvoShare = Guid.NewGuid();
+        var alvoUpload = Guid.NewGuid();
+        var outro = Guid.NewGuid();
+
+        // Muitos eventos de OUTROS links, mais recentes: sem filtro no servidor, o Take
+        // cortaria o evento do alvo e o historico do link apareceria vazio.
+        for (var i = 0; i < 150; i++)
+        {
+            db.FileAccessLogs.Add(new FileAccessLog
+            {
+                Id = Guid.NewGuid(), EventType = "share_download",
+                ShareLinkId = outro, CreatedAt = DateTime.UtcNow.AddMinutes(i),
+            });
+        }
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = Guid.NewGuid(), EventType = "share_download",
+            ShareLinkId = alvoShare, CreatedAt = DateTime.UtcNow.AddDays(-10),
+        });
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = Guid.NewGuid(), EventType = "upload_completed",
+            UploadLinkId = alvoUpload, CreatedAt = DateTime.UtcNow.AddDays(-20),
+        });
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+
+        var semFiltro = await service.ListAccessLogsAsync((string?)null, 100);
+        var porShare = await service.ListAccessLogsAsync((string?)null, 100, null, alvoShare, null);
+        var porUpload = await service.ListAccessLogsAsync((string?)null, 100, null, null, alvoUpload);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(semFiltro.Any(l => l.ShareLinkId == alvoShare), Is.False,
+                "sem filtro o Take corta o evento antigo (o bug que evitamos)");
+            Assert.That(porShare, Has.Count.EqualTo(1), "filtro por shareLinkId acha o alvo");
+            Assert.That(porShare.All(l => l.ShareLinkId == alvoShare), Is.True, "SO eventos daquele link");
+            Assert.That(porUpload, Has.Count.EqualTo(1), "filtro por uploadLinkId acha o alvo");
+            Assert.That(porUpload.All(l => l.UploadLinkId == alvoUpload), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task ListAccessLogs_LinkFilters_KeepOldContract()
+    {
+        await using var db = CreateDb();
+        var alvo = Guid.NewGuid();
+        db.FileAccessLogs.AddRange(
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "share_link_disabled", ShareLinkId = alvo, CreatedAt = DateTime.UtcNow },
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "share_link_enabled", ShareLinkId = alvo, CreatedAt = DateTime.UtcNow.AddSeconds(1) },
+            new FileAccessLog { Id = Guid.NewGuid(), EventType = "public_download", CreatedAt = DateTime.UtcNow.AddSeconds(2) });
+        await db.SaveChangesAsync();
+
+        var service = new ManagedFileService(db, new StubStorageFactory(new InMemoryStubStorage()), NullLogger<ManagedFileService>.Instance);
+
+        var tiposMultiplos = await service.ListAccessLogsAsync(
+            new[] { "share_link_disabled", "share_link_enabled" }, 100, null, alvo, null);
+        var tipoUnico = await service.ListAccessLogsAsync("share_link_disabled", 100, null, alvo, null);
+        var todos = await service.ListAccessLogsAsync((string?)null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(tiposMultiplos, Has.Count.EqualTo(2), "eventTypes + shareLinkId combinam");
+            Assert.That(tipoUnico, Has.Count.EqualTo(1), "eventType unico + shareLinkId combinam");
+            Assert.That(todos, Has.Count.EqualTo(3), "contrato antigo (sem filtro) intacto");
+        });
+    }
+
     private static ManagedFile MakeFile(string name, FileScope scope, Guid? clientId, Guid? siteId, FileVisibility vis) => new()
     {
         Id = Guid.NewGuid(),

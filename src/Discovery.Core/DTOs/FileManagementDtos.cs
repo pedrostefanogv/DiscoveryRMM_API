@@ -134,6 +134,39 @@ public sealed record CreateShareLinkRequest(
     string? FolderPath = null,
     FileScope? FolderScope = null);
 
+/// <summary>
+/// Edicao de link de download. TODO campo e nullable: null = nao alterar.
+/// Deliberadamente NAO expoe ShortCode, CreatedAt, CreatedBy nem DownloadCount
+/// (identidade e historico nao sao editaveis).
+/// </summary>
+public sealed record UpdateShareLinkRequest(
+    string? Title = null,
+    string? Message = null,
+    DateTime? ExpiresAtUtc = null,
+    int? MaxDownloads = null,
+    bool? RequirePasscode = null,
+    string? Passcode = null);
+
+/// <summary>
+/// Edicao de link de upload. TODO campo e nullable: null = nao alterar.
+/// NAO expoe ShortCode, CreatedAt, CreatedBy, UploadedFilesCount nem
+/// UploadedTotalBytes (esses sao derivados/historicos dos arquivos).
+/// </summary>
+public sealed record UpdateUploadLinkRequest(
+    string? Title = null,
+    string? Description = null,
+    DateTime? ExpiresAtUtc = null,
+    bool? AllowMultiple = null,
+    int? MaxFiles = null,
+    long? MaxFileSizeBytes = null,
+    long? MaxTotalSizeBytes = null,
+    string[]? AllowedExtensions = null,
+    string[]? AllowedMimeTypes = null,
+    int? FileRetentionDays = null,
+    bool? NotifyOnUpload = null,
+    bool? RequirePasscode = null,
+    string? Passcode = null);
+
 public sealed record FileShareLinkDto(
     Guid Id,
     string ShortCode,
@@ -152,7 +185,8 @@ public sealed record FileShareLinkDto(
     IReadOnlyList<ManagedFileSummaryDto> Files,
     string? CreatedBy,
     DateTime CreatedAt,
-    string? FolderPath = null);
+    string? FolderPath = null,
+    bool IsDisabled = false);
 
 public sealed record ManagedFileSummaryDto(
     Guid Id,
@@ -254,7 +288,8 @@ public sealed record FileUploadLinkDto(
     bool IsExpired,
     string? CreatedBy,
     DateTime CreatedAt,
-    Guid? TicketId = null);
+    Guid? TicketId = null,
+    bool IsDisabled = false);
 
 // ── Portal Público (/download) ──────────────────────────────────────────────
 
@@ -292,7 +327,8 @@ public sealed record PublicShareInfoDto(
     int? MaxDownloads,
     int DownloadCount,
     IReadOnlyList<ManagedFileSummaryDto> Files,
-    string? FolderPath = null);
+    string? FolderPath = null,
+    bool IsDisabled = false);
 
 public sealed record PublicUploadInfoDto(
     string ShortCode,
@@ -315,7 +351,8 @@ public sealed record PublicUploadInfoDto(
     long UploadedTotalBytes,
     long RemainingBytes,
     string[] AllowedExtensions,
-    string[] AllowedMimeTypes);
+    string[] AllowedMimeTypes,
+    bool IsDisabled = false);
 
 public sealed record VerifyPasscodeRequest(string Passcode);
 

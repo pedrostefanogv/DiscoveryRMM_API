@@ -78,7 +78,8 @@ public sealed class FileLinkService(
                 Files: files,
                 CreatedBy: l.CreatedBy,
                 CreatedAt: l.CreatedAt,
-                FolderPath: l.FolderPath));
+                FolderPath: l.FolderPath,
+                IsDisabled: l.IsDisabled));
         }
 
         return result;
@@ -197,6 +198,137 @@ public sealed class FileLinkService(
         await db.SaveChangesAsync(ct);
     }
 
+    public async Task<FileShareLinkDto> UpdateShareLinkAsync(
+        Guid id,
+        UpdateShareLinkRequest request,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        var link = await db.FileShareLinks.FirstOrDefaultAsync(l => l.Id == id, ct)
+            ?? throw new FileNotFoundException("Link de download não encontrado.");
+
+        // Null = nao alterar. ShortCode/CreatedAt/CreatedBy/DownloadCount sao
+        // identidade e historico: deliberadamente fora do DTO de edicao.
+        if (request.Title is not null)
+        {
+            if (string.IsNullOrWhiteSpace(request.Title))
+                throw new InvalidOperationException("Título do link é obrigatório.");
+            link.Title = request.Title.Trim();
+        }
+
+        if (request.Message is not null)
+            link.Message = string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim();
+
+        if (request.ExpiresAtUtc.HasValue)
+        {
+            if (request.ExpiresAtUtc.Value.ToUniversalTime() <= DateTime.UtcNow)
+                throw new InvalidOperationException("A data de validade deve ser futura.");
+            link.ExpiresAtUtc = request.ExpiresAtUtc.Value.ToUniversalTime();
+        }
+
+        if (request.MaxDownloads.HasValue)
+            link.MaxDownloads = request.MaxDownloads.Value > 0 ? request.MaxDownloads.Value : null;
+
+        if (request.RequirePasscode.HasValue)
+        {
+            link.RequirePasscode = request.RequirePasscode.Value;
+            if (!link.RequirePasscode)
+            {
+                // Desligar a exigencia invalida o hash antigo (e a tentativa em curso).
+                link.PasscodeHash = null;
+                link.FailedPasscodeAttempts = 0;
+                link.LockedUntilUtc = null;
+            }
+            else if (string.IsNullOrWhiteSpace(request.Passcode) && string.IsNullOrWhiteSpace(link.PasscodeHash))
+            {
+                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+            }
+        }
+
+        // Passcode so e regravado quando informado — evita apagar o hash sem querer.
+        if (!string.IsNullOrWhiteSpace(request.Passcode))
+        {
+            link.PasscodeHash = HashPasscode(request.Passcode);
+            link.FailedPasscodeAttempts = 0;
+            link.LockedUntilUtc = null;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        await LogLinkEventAsync("share_link_updated", shareLinkId: link.Id, uploadLinkId: null, actor,
+            new { title = link.Title, expiresAtUtc = link.ExpiresAtUtc, maxDownloads = link.MaxDownloads, requirePasscode = link.RequirePasscode }, ct);
+
+        return await MapShareLinkDtoAsync(link, ct);
+    }
+
+    public async Task<FileShareLinkDto> SetShareLinkDisabledAsync(
+        Guid id,
+        bool disabled,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        var link = await db.FileShareLinks.FirstOrDefaultAsync(l => l.Id == id, ct)
+            ?? throw new FileNotFoundException("Link de download não encontrado.");
+
+        if (link.IsRevoked)
+            throw new InvalidOperationException("Este link foi revogado e não pode ser desativado ou reativado.");
+
+        link.IsDisabled = disabled;
+        link.DisabledAtUtc = disabled ? DateTime.UtcNow : null;
+        link.DisabledBy = disabled ? actor : null;
+        await db.SaveChangesAsync(ct);
+
+        await LogLinkEventAsync(disabled ? "share_link_disabled" : "share_link_enabled",
+            shareLinkId: link.Id, uploadLinkId: null, actor, new { title = link.Title }, ct);
+
+        return await MapShareLinkDtoAsync(link, ct);
+    }
+
+    /// <summary>Auditoria de operacoes de link (nunca registra passcode/hash/token).</summary>
+    private async Task LogLinkEventAsync(
+        string eventType,
+        Guid? shareLinkId,
+        Guid? uploadLinkId,
+        string? actor,
+        object? details,
+        CancellationToken ct)
+    {
+        var payload = new Dictionary<string, object?>();
+        if (actor is not null) payload["actor"] = actor;
+        if (details is not null)
+        {
+            foreach (var prop in details.GetType().GetProperties())
+                payload[prop.Name] = prop.GetValue(details);
+        }
+
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = IdGenerator.NewId(),
+            EventType = eventType,
+            ShareLinkId = shareLinkId,
+            UploadLinkId = uploadLinkId,
+            DetailsJson = payload.Count > 0 ? JsonSerializer.Serialize(payload) : null,
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+    }
+
+    private async Task<FileShareLinkDto> MapShareLinkDtoAsync(FileShareLink link, CancellationToken ct)
+    {
+        var files = string.IsNullOrWhiteSpace(link.FolderPath)
+            ? await db.FileShareLinkItems.AsNoTracking()
+                .Where(i => i.ShareLinkId == link.Id && i.ManagedFile != null && i.ManagedFile.DeletedAt == null)
+                .Select(i => ManagedFileService.ToSummary(i.ManagedFile!))
+                .ToListAsync(ct)
+            : [];
+
+        return new FileShareLinkDto(
+            link.Id, link.ShortCode, link.Title, link.Message, link.ClientId, null, link.SiteId, null,
+            link.RequirePasscode, link.ExpiresAtUtc, link.MaxDownloads, link.DownloadCount,
+            link.IsRevoked, IsExpired: link.ExpiresAtUtc <= DateTime.UtcNow,
+            files, link.CreatedBy, link.CreatedAt, link.FolderPath, link.IsDisabled);
+    }
+
     public async Task<(Guid? ClientId, Guid? SiteId)?> GetShareLinkScopeAsync(Guid id, CancellationToken ct = default)
     {
         var row = await db.FileShareLinks.AsNoTracking()
@@ -234,7 +366,7 @@ public sealed class FileLinkService(
             ParseArray(l.AllowedMimeTypesJson),
             l.FileRetentionDays, l.NotifyOnUpload,
             l.IsRevoked, IsExpired: l.ExpiresAtUtc <= now,
-            l.CreatedBy, l.CreatedAt, l.TicketId)).ToArray();
+            l.CreatedBy, l.CreatedAt, l.TicketId, l.IsDisabled)).ToArray();
     }
 
     public async Task<FileUploadLinkDto> CreateUploadLinkAsync(
@@ -322,7 +454,7 @@ public sealed class FileLinkService(
             link.TargetFolderPath, link.RequirePasscode, link.ExpiresAtUtc, link.AllowMultiple,
             link.MaxFiles, link.UploadedFilesCount, link.MaxFileSizeBytes, link.MaxTotalSizeBytes,
             link.UploadedTotalBytes, extensions, mimes, link.FileRetentionDays, link.NotifyOnUpload,
-            link.IsRevoked, IsExpired: false, link.CreatedBy, link.CreatedAt, link.TicketId);
+            link.IsRevoked, IsExpired: false, link.CreatedBy, link.CreatedAt, link.TicketId, link.IsDisabled);
     }
 
     public async Task RevokeUploadLinkAsync(Guid id, string? actor, CancellationToken ct = default)
@@ -344,6 +476,147 @@ public sealed class FileLinkService(
             CreatedAt = DateTime.UtcNow
         });
         await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<FileUploadLinkDto> UpdateUploadLinkAsync(
+        Guid id,
+        UpdateUploadLinkRequest request,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        var link = await db.FileUploadLinks.FirstOrDefaultAsync(l => l.Id == id, ct)
+            ?? throw new FileNotFoundException("Link de upload não encontrado.");
+
+        // Null = nao alterar. ShortCode/CreatedAt/CreatedBy e os CONTADORES
+        // (UploadedFilesCount/UploadedTotalBytes) nao sao editaveis: os contadores
+        // sao derivados dos arquivos vivos.
+        if (request.Title is not null)
+        {
+            if (string.IsNullOrWhiteSpace(request.Title))
+                throw new InvalidOperationException("Título do link de upload é obrigatório.");
+            link.Title = request.Title.Trim();
+        }
+
+        if (request.Description is not null)
+            link.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
+
+        if (request.ExpiresAtUtc.HasValue)
+        {
+            if (request.ExpiresAtUtc.Value.ToUniversalTime() <= DateTime.UtcNow)
+                throw new InvalidOperationException("A data de validade deve ser futura.");
+            link.ExpiresAtUtc = request.ExpiresAtUtc.Value.ToUniversalTime();
+        }
+
+        if (request.AllowMultiple.HasValue)
+            link.AllowMultiple = request.AllowMultiple.Value;
+
+        if (request.MaxFiles.HasValue)
+            link.MaxFiles = link.AllowMultiple ? Math.Clamp(request.MaxFiles.Value, 1, 100) : 1;
+
+        if (request.MaxFileSizeBytes.HasValue)
+        {
+            if (request.MaxFileSizeBytes.Value <= 0)
+                throw new InvalidOperationException("Os limites de tamanho devem ser maiores que zero.");
+            link.MaxFileSizeBytes = request.MaxFileSizeBytes.Value;
+        }
+
+        if (request.MaxTotalSizeBytes.HasValue)
+        {
+            if (request.MaxTotalSizeBytes.Value <= 0)
+                throw new InvalidOperationException("Os limites de tamanho devem ser maiores que zero.");
+            link.MaxTotalSizeBytes = request.MaxTotalSizeBytes.Value;
+        }
+
+        // Mesma normalizacao usada na criacao (helper existente).
+        if (request.AllowedExtensions is not null)
+            link.AllowedExtensionsJson = JsonSerializer.Serialize(FileValidationHelper.NormalizeExtensions(request.AllowedExtensions));
+
+        if (request.AllowedMimeTypes is not null)
+        {
+            var mimes = request.AllowedMimeTypes
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Select(m => m.Trim().ToLowerInvariant())
+                .Distinct()
+                .ToArray();
+            link.AllowedMimeTypesJson = JsonSerializer.Serialize(mimes);
+        }
+
+        if (request.FileRetentionDays.HasValue)
+            link.FileRetentionDays = request.FileRetentionDays.Value > 0 ? request.FileRetentionDays.Value : null;
+
+        if (request.NotifyOnUpload.HasValue)
+            link.NotifyOnUpload = request.NotifyOnUpload.Value;
+
+        if (request.RequirePasscode.HasValue)
+        {
+            link.RequirePasscode = request.RequirePasscode.Value;
+            if (!link.RequirePasscode)
+            {
+                link.PasscodeHash = null;
+                link.FailedPasscodeAttempts = 0;
+                link.LockedUntilUtc = null;
+            }
+            else if (string.IsNullOrWhiteSpace(request.Passcode) && string.IsNullOrWhiteSpace(link.PasscodeHash))
+            {
+                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Passcode))
+        {
+            link.PasscodeHash = HashPasscode(request.Passcode);
+            link.FailedPasscodeAttempts = 0;
+            link.LockedUntilUtc = null;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        await LogLinkEventAsync("upload_link_updated", shareLinkId: null, uploadLinkId: link.Id, actor,
+            new
+            {
+                title = link.Title,
+                expiresAtUtc = link.ExpiresAtUtc,
+                maxFiles = link.MaxFiles,
+                allowMultiple = link.AllowMultiple,
+                requirePasscode = link.RequirePasscode,
+            }, ct);
+
+        return await MapUploadLinkDtoAsync(link, ct);
+    }
+
+    public async Task<FileUploadLinkDto> SetUploadLinkDisabledAsync(
+        Guid id,
+        bool disabled,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        var link = await db.FileUploadLinks.FirstOrDefaultAsync(l => l.Id == id, ct)
+            ?? throw new FileNotFoundException("Link de upload não encontrado.");
+
+        if (link.IsRevoked)
+            throw new InvalidOperationException("Este link foi revogado e não pode ser desativado ou reativado.");
+
+        link.IsDisabled = disabled;
+        link.DisabledAtUtc = disabled ? DateTime.UtcNow : null;
+        link.DisabledBy = disabled ? actor : null;
+        await db.SaveChangesAsync(ct);
+
+        await LogLinkEventAsync(disabled ? "upload_link_disabled" : "upload_link_enabled",
+            shareLinkId: null, uploadLinkId: link.Id, actor, new { title = link.Title }, ct);
+
+        return await MapUploadLinkDtoAsync(link, ct);
+    }
+
+    private async Task<FileUploadLinkDto> MapUploadLinkDtoAsync(FileUploadLink link, CancellationToken ct)
+    {
+        return await Task.FromResult(new FileUploadLinkDto(
+            link.Id, link.ShortCode, link.Title, link.Description, link.ClientId, null, link.SiteId, null,
+            link.TargetFolderPath, link.RequirePasscode, link.ExpiresAtUtc, link.AllowMultiple,
+            link.MaxFiles, link.UploadedFilesCount, link.MaxFileSizeBytes, link.MaxTotalSizeBytes,
+            link.UploadedTotalBytes, ParseArray(link.AllowedExtensionsJson), ParseArray(link.AllowedMimeTypesJson),
+            link.FileRetentionDays, link.NotifyOnUpload, link.IsRevoked,
+            IsExpired: link.ExpiresAtUtc <= DateTime.UtcNow, link.CreatedBy, link.CreatedAt, link.TicketId,
+            link.IsDisabled));
     }
 
     public async Task<(Guid? ClientId, Guid? SiteId)?> GetUploadLinkScopeAsync(Guid id, CancellationToken ct = default)
@@ -375,7 +648,7 @@ public sealed class FileLinkService(
         var isLocked = link.LockedUntilUtc.HasValue && link.LockedUntilUtc.Value > now;
         var unlocked = !link.RequirePasscode || ValidateSessionToken(sessionToken, "share", link.ShortCode);
 
-        var files = unlocked && !link.IsRevoked && !isExpired && !isLimitReached
+        var files = unlocked && !link.IsRevoked && !link.IsDisabled && !isExpired && !isLimitReached
             ? (!string.IsNullOrWhiteSpace(link.FolderPath)
                 ? await ResolveDynamicFolderFilesAsync(link, ct)
                 : link.Items
@@ -387,7 +660,7 @@ public sealed class FileLinkService(
         return new PublicShareInfoDto(
             link.ShortCode, link.Title, link.Message, link.RequirePasscode, unlocked,
             isExpired, link.IsRevoked, isLimitReached, isLocked, link.LockedUntilUtc,
-            link.ExpiresAtUtc, link.MaxDownloads, link.DownloadCount, files, link.FolderPath);
+            link.ExpiresAtUtc, link.MaxDownloads, link.DownloadCount, files, link.FolderPath, link.IsDisabled);
     }
 
     public async Task<VerifyPasscodeResponse> VerifySharePasscodeAsync(
@@ -401,8 +674,8 @@ public sealed class FileLinkService(
             ?? throw new FileNotFoundException("Link de compartilhamento não encontrado.");
 
         var now = DateTime.UtcNow;
-        if (link.IsRevoked || link.ExpiresAtUtc <= now)
-            return new VerifyPasscodeResponse(false, null, null, "Este link expirou ou foi revogado.");
+        if (link.IsRevoked || link.IsDisabled || link.ExpiresAtUtc <= now)
+            return new VerifyPasscodeResponse(false, null, null, "Este link expirou, foi revogado ou está desativado.");
 
         if (link.LockedUntilUtc.HasValue && link.LockedUntilUtc.Value > now)
             return new VerifyPasscodeResponse(false, null, null, "Muitas tentativas inválidas. Tente novamente mais tarde.");
@@ -459,6 +732,8 @@ public sealed class FileLinkService(
         var now = DateTime.UtcNow;
         if (link.IsRevoked)
             throw new InvalidOperationException("Este link foi revogado.");
+        if (link.IsDisabled)
+            throw new InvalidOperationException("Este link está desativado.");
         if (link.ExpiresAtUtc <= now)
             throw new InvalidOperationException("Este link expirou.");
         if (link.MaxDownloads.HasValue && link.DownloadCount >= link.MaxDownloads.Value)
@@ -569,7 +844,8 @@ public sealed class FileLinkService(
             remainingFiles, link.MaxFileSizeBytes, link.MaxTotalSizeBytes,
             link.UploadedTotalBytes, remainingBytes,
             ParseArray(link.AllowedExtensionsJson),
-            ParseArray(link.AllowedMimeTypesJson));
+            ParseArray(link.AllowedMimeTypesJson),
+            link.IsDisabled);
     }
 
     public async Task<VerifyPasscodeResponse> VerifyUploadPasscodeAsync(
@@ -583,8 +859,8 @@ public sealed class FileLinkService(
             ?? throw new FileNotFoundException("Link de upload não encontrado.");
 
         var now = DateTime.UtcNow;
-        if (link.IsRevoked || link.ExpiresAtUtc <= now)
-            return new VerifyPasscodeResponse(false, null, null, "Este link expirou ou foi revogado.");
+        if (link.IsRevoked || link.IsDisabled || link.ExpiresAtUtc <= now)
+            return new VerifyPasscodeResponse(false, null, null, "Este link expirou, foi revogado ou está desativado.");
 
         if (link.LockedUntilUtc.HasValue && link.LockedUntilUtc.Value > now)
             return new VerifyPasscodeResponse(false, null, null, "Muitas tentativas inválidas. Tente novamente mais tarde.");
@@ -877,6 +1153,8 @@ public sealed class FileLinkService(
         var now = DateTime.UtcNow;
         if (link.IsRevoked)
             throw new InvalidOperationException("Este link de upload foi revogado.");
+        if (link.IsDisabled)
+            throw new InvalidOperationException("Este link de upload está desativado.");
         if (link.ExpiresAtUtc <= now)
             throw new InvalidOperationException("Este link de upload expirou.");
         if (link.RequirePasscode && !ValidateSessionToken(sessionToken, "upload", link.ShortCode))

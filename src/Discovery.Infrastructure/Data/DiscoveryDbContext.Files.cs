@@ -90,6 +90,9 @@ public partial class DiscoveryDbContext
             entity.Property(l => l.IsRevoked).HasColumnName("is_revoked");
             entity.Property(l => l.RevokedAtUtc).HasColumnName("revoked_at_utc");
             entity.Property(l => l.RevokedBy).HasColumnName("revoked_by").HasMaxLength(255);
+            entity.Property(l => l.IsDisabled).HasColumnName("is_disabled");
+            entity.Property(l => l.DisabledAtUtc).HasColumnName("disabled_at_utc");
+            entity.Property(l => l.DisabledBy).HasColumnName("disabled_by").HasMaxLength(255);
             entity.Property(l => l.CreatedBy).HasColumnName("created_by").HasMaxLength(255);
             entity.Property(l => l.CreatedAt).HasColumnName("created_at");
 
@@ -146,6 +149,9 @@ public partial class DiscoveryDbContext
             entity.Property(l => l.IsRevoked).HasColumnName("is_revoked");
             entity.Property(l => l.RevokedAtUtc).HasColumnName("revoked_at_utc");
             entity.Property(l => l.RevokedBy).HasColumnName("revoked_by").HasMaxLength(255);
+            entity.Property(l => l.IsDisabled).HasColumnName("is_disabled");
+            entity.Property(l => l.DisabledAtUtc).HasColumnName("disabled_at_utc");
+            entity.Property(l => l.DisabledBy).HasColumnName("disabled_by").HasMaxLength(255);
             entity.Property(l => l.CreatedBy).HasColumnName("created_by").HasMaxLength(255);
             entity.Property(l => l.CreatedAt).HasColumnName("created_at");
 

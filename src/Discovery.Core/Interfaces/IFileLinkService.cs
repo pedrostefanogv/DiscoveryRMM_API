@@ -17,6 +17,20 @@ public interface IFileLinkService
 
     Task RevokeShareLinkAsync(Guid id, string? actor, CancellationToken ct = default);
 
+    /// <summary>Edita campos do link. Null = nao alterar. Nao toca em ShortCode/CreatedAt/contadores.</summary>
+    Task<FileShareLinkDto> UpdateShareLinkAsync(
+        Guid id,
+        UpdateShareLinkRequest request,
+        string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>Desativa (temporario, reversivel). Link desativado NAO e acessivel publicamente.</summary>
+    Task<FileShareLinkDto> SetShareLinkDisabledAsync(
+        Guid id,
+        bool disabled,
+        string? actor,
+        CancellationToken ct = default);
+
     Task<(Guid? ClientId, Guid? SiteId)?> GetShareLinkScopeAsync(Guid id, CancellationToken ct = default);
 
     // ── Admin: Upload Links (File Drop) ──
@@ -32,6 +46,20 @@ public interface IFileLinkService
         CancellationToken ct = default);
 
     Task RevokeUploadLinkAsync(Guid id, string? actor, CancellationToken ct = default);
+
+    /// <summary>Edita campos do link. Null = nao alterar. Nao toca em ShortCode/CreatedAt/contadores.</summary>
+    Task<FileUploadLinkDto> UpdateUploadLinkAsync(
+        Guid id,
+        UpdateUploadLinkRequest request,
+        string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>Desativa (temporario, reversivel). Link desativado NAO e acessivel publicamente.</summary>
+    Task<FileUploadLinkDto> SetUploadLinkDisabledAsync(
+        Guid id,
+        bool disabled,
+        string? actor,
+        CancellationToken ct = default);
 
     Task<(Guid? ClientId, Guid? SiteId)?> GetUploadLinkScopeAsync(Guid id, CancellationToken ct = default);
 

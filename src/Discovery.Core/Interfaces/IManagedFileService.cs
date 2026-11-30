@@ -93,6 +93,8 @@ public interface IManagedFileService
         string? eventType = null,
         int limit = 100,
         Guid? managedFileId = null,
+        Guid? shareLinkId = null,
+        Guid? uploadLinkId = null,
         CancellationToken ct = default);
 
     /// <summary>
@@ -120,5 +122,7 @@ public interface IManagedFileService
         IReadOnlyCollection<string>? eventTypes,
         int limit = 100,
         Guid? managedFileId = null,
+        Guid? shareLinkId = null,
+        Guid? uploadLinkId = null,
         CancellationToken ct = default);
 }
