@@ -29,7 +29,23 @@ public sealed record CancelAutomationExecutionCommand(
     Guid ExecutionId,
     string? CorrelationId = null) : ICommand<Result<AutomationExecutionDto>>;
 
-public sealed record RefreshAgentDataCommand(Guid AgentId, bool ListeningPorts = false, bool OpenConnections = false, bool Software = false, bool Printers = false, bool Hardware = false, bool StartupItems = false, bool ScheduledTasks = false, bool WindowsUpdates = false) : ICommand<Result<VoidResult>>;
+/// <summary>
+/// Desfecho do dispatch de uma recoleta de inventário.
+///
+/// Fica em Core (e não junto do handler) porque o <see cref="RefreshAgentDataCommand"/>
+/// é declarado aqui e precisa do tipo como parâmetro genérico. `Sent`/`Queued`
+/// permitem à UI distinguir "já está no fio" de "só ficou na fila".
+/// </summary>
+public sealed record RefreshAgentDataDispatchResult(Guid CommandId, bool Sent, bool Queued);
+
+/// <summary>
+/// Recoleta sob demanda de dados do agente ("refresh-on-demand").
+///
+/// Pelo menos UMA flag precisa ser `true`: todas `false` não significa "coletar
+/// tudo" — o handler rejeita o pedido e o agente, se recebesse o payload, faria
+/// default apenas para portas + conexões. Para "tudo" use as oito flags.
+/// </summary>
+public sealed record RefreshAgentDataCommand(Guid AgentId, bool ListeningPorts = false, bool OpenConnections = false, bool Software = false, bool Printers = false, bool Hardware = false, bool StartupItems = false, bool ScheduledTasks = false, bool WindowsUpdates = false) : ICommand<Result<RefreshAgentDataDispatchResult>>;
 
 /// <summary>
 /// Execução de automação/operação de software. Os campos extras alimentam a

@@ -567,11 +567,25 @@ public class AgentsController : ControllerBase
         );
         var result = await _mediator.Send(cmd, ct);
         return result.Match<IActionResult>(
-            success: _ => Ok(new { success = true }),
+            // `sent`/`queued` informam o DESFECHO do dispatch: queued significa que o
+            // agente estava offline (ou o transporte caiu) e o comando só será
+            // entregue na reentrega. Sem isso a UI não distingue "enviado agora" de
+            // "entrou na fila" — e prometeria uma coleta que ainda não começou.
+            // O `success` continua sendo devolvido para não quebrar os chamadores
+            // atuais, que só leem esse campo.
+            success: r => Ok(new
+            {
+                success = true,
+                commandId = r.CommandId,
+                sent = r.Sent,
+                queued = r.Queued,
+                status = r.Sent ? "Sent" : "Pending"
+            }),
             failure: errors => errors[0].Code switch
             {
                 "NotFound" => NotFound(),
                 "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                // "Validation" (nenhuma flag informada) e demais erros de entrada.
                 _ => BadRequest(new { error = errors[0].Message })
             });
     }

@@ -294,17 +294,39 @@ public sealed class RefreshAgentDataCommandHandler(
     IAgentCommandDispatcher dispatcher,
     ISiteRepository siteRepo,
     IScopeContext scopeContext
-) : IRequestHandler<RefreshAgentDataCommand, Result<VoidResult>>
+) : IRequestHandler<RefreshAgentDataCommand, Result<RefreshAgentDataDispatchResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RefreshAgentDataCommand cmd, CancellationToken ct)
+    /// <summary>
+    /// Flags de coleta aceitas pelo endpoint. Todas `false` NÃO significa "tudo".
+    /// </summary>
+    private static bool HasAnyFlag(RefreshAgentDataCommand cmd)
+        => cmd.ListeningPorts || cmd.OpenConnections || cmd.Software || cmd.Printers
+            || cmd.Hardware || cmd.StartupItems || cmd.ScheduledTasks || cmd.WindowsUpdates;
+
+    public async Task<Result<RefreshAgentDataDispatchResult>> Handle(RefreshAgentDataCommand cmd, CancellationToken ct)
     {
+        // Guard restaurado: a validação original ("at least one data type must be
+        // requested") existia antes da migração para CQRS e foi removida junto.
+        // Sem ela, um corpo vazio virava 200 e o agente fazia default apenas para
+        // portas + conexões — o operador pedia "tudo" e recebia "rede" sem aviso.
+        //
+        // Fica no HANDLER (e não só no controller) porque o IRequestHandler tem
+        // outros chamadores além do HTTP.
+        //
+        // ATENÇÃO: o guard antigo cobria 5 flags. As 8 são obrigatórias aqui —
+        // StartupItems/ScheduledTasks/WindowsUpdates foram adicionados depois, e
+        // uma checagem de 5 rejeitaria chamadas legítimas como { startupItems: true }.
+        if (!HasAnyFlag(cmd))
+            return Result<RefreshAgentDataDispatchResult>.Failure(
+                Error.Validation("request", "Informe ao menos um tipo de dado para recoletar."));
+
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
-        if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
+        if (agent is null) return Result<RefreshAgentDataDispatchResult>.Failure(Error.NotFound("Agent not found."));
 
         var site = await siteRepo.GetByIdAsync(agent.SiteId);
         var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Execute);
         if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, agent.SiteId))
-            return Result<VoidResult>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
+            return Result<RefreshAgentDataDispatchResult>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
 
         var payload = JsonSerializer.Serialize(new
         {
@@ -321,7 +343,16 @@ public sealed class RefreshAgentDataCommandHandler(
         });
 
         var command = new AgentCommand { AgentId = cmd.AgentId, CommandType = CommandType.SystemInfo, Payload = payload };
-        await dispatcher.DispatchAsync(command, ct);
-        return Result<VoidResult>.Success(VoidResult.Value);
+
+        // DispatchWithOutcomeAsync (e não DispatchAsync): o desfecho Sent/Queued é
+        // o que permite a UI distinguir "enviado agora" de "entrou na fila" em vez
+        // de inferir pelo status do agente. DispatchAsync descartaria essa informação.
+        var dispatch = await dispatcher.DispatchWithOutcomeAsync(command, ct);
+
+        return Result<RefreshAgentDataDispatchResult>.Success(
+            new RefreshAgentDataDispatchResult(
+                dispatch.Command.Id,
+                Sent: dispatch.Outcome == CommandDispatchOutcome.Sent,
+                Queued: dispatch.Outcome == CommandDispatchOutcome.Queued));
     }
 }
