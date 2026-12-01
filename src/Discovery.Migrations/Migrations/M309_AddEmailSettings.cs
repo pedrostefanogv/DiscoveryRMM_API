@@ -72,7 +72,7 @@ public class M309_AddEmailSettings : Migration
         // jsonb e não text: permite consultar/validar o blob no banco e segue o
         // padrão das demais colunas de configuração em JSON.
         if (!Schema.Table(table).Column("email_settings_json").Exists())
-            Alter.Table(table).AddColumn("email_settings_json").AsCustom("jsonb").NotNullable().WithDefaultValue("'{}'");
+            Alter.Table(table).AddColumn("email_settings_json").AsCustom("jsonb").NotNullable().WithDefaultValue("{}");
 
         // Nasce LIGADO de propósito (decisão de produto): com o modo de teste
         // ligado, nenhum e-mail sai para um cliente real até alguém desligá-lo
