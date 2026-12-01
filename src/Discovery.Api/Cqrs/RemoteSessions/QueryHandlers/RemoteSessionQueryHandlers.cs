@@ -52,9 +52,10 @@ public sealed class GetSessionCredentialsQueryHandler(
         // Normaliza garantindo barra final no path: navegadores NAO seguem
         // redirect (nginx 308 "/nats" -> "/nats/") no handshake de WebSocket,
         // e o viewer do browser e o unico cliente que usa o path da URL.
-        var natsWsUrl = !string.IsNullOrWhiteSpace(serverConfig.NatsWebSocketExternalUrl)
-            ? Services.NatsWebSocketUrlNormalizer.Normalize(serverConfig.NatsWebSocketExternalUrl)
-            : null;
+        var natsWsUrl = Services.NatsWebSocketUrlNormalizer.Resolve(
+            serverConfig.NatsWebSocketExternalUrl,
+            serverConfig.NatsServerHostExternal,
+            serverConfig.NatsUseWssExternal);
 
         if (string.IsNullOrWhiteSpace(session.NatsSubject))
             return Result<SessionCredentialsDto>.Failure(Error.Validation("NatsSubject", "Session has no NATS subject configured."));

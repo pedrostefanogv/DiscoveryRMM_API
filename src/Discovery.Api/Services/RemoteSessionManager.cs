@@ -165,6 +165,9 @@ public sealed class RemoteSessionManager : IRemoteSessionManager
         return updated;
     }
 
+    public Task TouchActivityAsync(Guid sessionId, CancellationToken ct = default)
+        => _repo.TouchActivityAsync(sessionId, DateTime.UtcNow, ct);
+
     public async Task<RemoteSession> CloseSessionAsync(Guid sessionId, string reason, Guid? actorUserId = null, CancellationToken ct = default)
     {
         var session = await _repo.GetByIdAsync(sessionId, ct)

@@ -53,23 +53,21 @@ public sealed class StartRemoteSessionCommandHandler(
         // O gate e na CRIACAO da sessao de proposito: sessoes ja em andamento
         // continuam funcionando e o encerramento nunca e bloqueado (negar o stop
         // deixaria a sessao aberta para sempre).
+        var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
+        if (agent is not null)
         {
-            var agentForGate = await agentRepo.GetByIdAsync(cmd.AgentId);
-            if (agentForGate is not null)
-            {
-                var effective = await configurationResolver.GetEffectiveValueAsync<bool>(
-                    "Site", nameof(ServerConfiguration.RemoteAccessEnabled), agentForGate.SiteId);
+            var effective = await configurationResolver.GetEffectiveValueAsync<bool>(
+                "Site", nameof(ServerConfiguration.RemoteAccessEnabled), agent.SiteId);
 
-                // Sem valor resolvido (configuracao ausente) mantem o comportamento
-                // atual: o gate do appsettings acima ja decidiu.
-                if (effective is false)
-                {
-                    logger.LogWarning(
-                        "Sessão remota negada: RemoteAccessEnabled=false no escopo do site {SiteId}.",
-                        agentForGate.SiteId);
-                    return Result<RemoteSessionResponseDto>.Failure(
-                        Error.Forbidden("Remote access is disabled for this scope."));
-                }
+            // Sem valor resolvido (configuracao ausente) mantem o comportamento
+            // atual: o gate do appsettings acima ja decidiu.
+            if (effective is false)
+            {
+                logger.LogWarning(
+                    "Sessão remota negada: RemoteAccessEnabled=false no escopo do site {SiteId}.",
+                    agent.SiteId);
+                return Result<RemoteSessionResponseDto>.Failure(
+                    Error.Forbidden("Remote access is disabled for this scope."));
             }
         }
 
@@ -91,7 +89,6 @@ public sealed class StartRemoteSessionCommandHandler(
             return Result<RemoteSessionResponseDto>.Failure(Error.Validation("codec",
                 $"Codec {cmd.Codec} is not supported with transport {cmd.Transport}. Use JPEG or WebP."));
 
-        var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<RemoteSessionResponseDto>.Failure(Error.NotFound("Agent not found."));
 
         var site = await siteRepo.GetByIdAsync(agent.SiteId);
@@ -302,6 +299,7 @@ public sealed class StartRemoteSessionCommandHandler(
             // agent interpretava start como MODO MANUAL com o override do
             // perfil (unlimited = 75%) e o card nunca saía de 75%.
             auto = true,
+            bandwidth = BuildBandwidthPayload(options.Value.Quality.Bandwidth),
             // Política de túnel PROXY (kind proxy/all): o agent abre os listeners
             // TCP locais e faz a ponte com os subjects .proxy.req/.proxy.resp/.tunnel.*.
             //
@@ -413,6 +411,10 @@ public sealed class StartRemoteSessionCommandHandler(
                     $"session:{session.Id:N}",
                     ct);
                 viewerCredentials = new SessionCredentialsDto(jwt, nkeySeed, expiresAt, natsWsUrl);
+                // Marca atividade inicial > StartedAt para que o sweeper de
+                // sessões órfãs não mate sessões ativas em T+120s quando o
+                // viewer usa as credenciais embutidas sem chamar /nats-credentials.
+                await sessionManager.TouchActivityAsync(session.Id, ct);
             }
             catch (Exception ex)
             {
@@ -630,6 +632,7 @@ public sealed class StartRemoteSessionCommandHandler(
     /// </summary>
     private async Task<RemoteAccessWebRtcPolicy> ResolveWebRtcPolicyAsync(Agent agent, CancellationToken ct)
     {
+        bool? enabledFlag = null;
         try
         {
             var json = await configurationResolver.GetEffectiveValueAsync<string>(
@@ -638,7 +641,7 @@ public sealed class StartRemoteSessionCommandHandler(
             // Kill switch SEPARADO do blob: desligar num site não apaga a
             // configuração de STUN/TURN que ele já tinha, e o efetivo exige os
             // dois ligados.
-            var enabledFlag = await configurationResolver.GetEffectiveValueAsync<bool>(
+            enabledFlag = await configurationResolver.GetEffectiveValueAsync<bool>(
                 "Site", nameof(ServerConfiguration.RemoteAccessWebRtcEnabled), agent.SiteId);
 
             // Presente mas com kill switch explicitamente desligado ⇒ desligado,
@@ -668,10 +671,55 @@ public sealed class StartRemoteSessionCommandHandler(
             return RemoteAccessWebRtcPolicy.Disabled();
         }
 
-        // Bootstrap: appsettings (comportamento anterior à UI). Só chega aqui
-        // quando nenhum escopo definiu política. Os defaults de STUN são os
-        // públicos gratuitos, já preenchidos no próprio value object.
+        // Bootstrap: appsettings / env vars (RemoteAccess__WebRtc__*, gravado pelo
+        // deploy.sh) quando o banco ainda está "{}" e o kill switch não foi
+        // explicitamente desligado.
+        var bootstrap = options.Value.WebRtc;
+        if (enabledFlag is not false && bootstrap.Enabled)
+        {
+            var defaultIce = new WebRtcIceOptions();
+            var stunUrls = bootstrap.StunUrls.Length > 0
+                ? [.. bootstrap.StunUrls]
+                : defaultIce.StunUrls;
+            return new RemoteAccessWebRtcPolicy
+            {
+                Enabled = true,
+                Kinds = [.. new RemoteAccessWebRtcPolicy().EffectiveKinds],
+                FallbackToNats = true,
+                Ice = new WebRtcIceOptions
+                {
+                    StunUrls = stunUrls,
+                    TurnUrls = [.. bootstrap.TurnUrls],
+                    TurnUsername = bootstrap.TurnUsername ?? string.Empty,
+                    TurnCredential = bootstrap.TurnCredential ?? string.Empty,
+                    TurnCredentialTtlMinutes = bootstrap.TurnCredentialTtlMinutes > 0 ? bootstrap.TurnCredentialTtlMinutes : 60,
+                    FailedTimeoutSeconds = bootstrap.IceTimeoutSeconds > 0 ? bootstrap.IceTimeoutSeconds : 15
+                }
+            };
+        }
+
         return RemoteAccessWebRtcPolicy.Disabled();
+    }
+
+    private static object? BuildBandwidthPayload(RemoteAccessBandwidthOptions? bandwidth)
+    {
+        if (bandwidth is null) return null;
+        var mode = (bandwidth.DefaultMode ?? "auto").Trim().ToLowerInvariant();
+        int ceilingKbps = mode switch
+        {
+            "hd" => 0,
+            "manual" => bandwidth.ManualDefaultKbps,
+            _ => bandwidth.AutoStartKbps
+        };
+        return new
+        {
+            mode = bandwidth.DefaultMode,
+            ceilingKbps,
+            autoMinKbps = bandwidth.AutoMinKbps,
+            autoMaxKbps = bandwidth.AutoMaxKbps,
+            autoStepKbps = bandwidth.AutoStepKbps,
+            serverMaxKbps = bandwidth.ServerMaxKbps
+        };
     }
 
     /// <summary>
@@ -832,8 +880,6 @@ public sealed class StopRemoteSessionCommandHandler(
         };
         await dispatcher.DispatchAsync(command, ct);
 
-        await sessionManager.CloseSessionAsync(cmd.SessionId, "stopped-by-user", cmd.UserId, ct);
-
         logger.LogInformation("Remote session {SessionId} stopped by user {UserId}", cmd.SessionId, cmd.UserId);
 
         return Result<VoidResult>.Success(VoidResult.Value);
@@ -842,7 +888,9 @@ public sealed class StopRemoteSessionCommandHandler(
 
 public sealed class RenewRemoteSessionCommandHandler(
     IRemoteSessionManager sessionManager,
-    IOptions<RemoteAccessOptions> options
+    IOptions<RemoteAccessOptions> options,
+    IConfigurationService? configurationService = null,
+    INatsCredentialsService? credentialsService = null
 ) : IRequestHandler<RenewRemoteSessionCommand, Result<RemoteSessionResponseDto>>
 {
     public async Task<Result<RemoteSessionResponseDto>> Handle(RenewRemoteSessionCommand cmd, CancellationToken ct)
@@ -855,6 +903,35 @@ public sealed class RenewRemoteSessionCommandHandler(
             // estado para o viewer exibir o placeholder em vez de insistir.
             var isActive = string.Equals(session.Status, "active", StringComparison.OrdinalIgnoreCase);
             var maxExpiresAt = SessionLivenessPolicy.ResolveMaxExpiresAt(session.StartedAt, options.Value.MaxSessionDurationMinutes);
+
+            SessionCredentialsDto? refreshedCredentials = null;
+            if (isActive && credentialsService is not null && !string.IsNullOrWhiteSpace(session.NatsSubject))
+            {
+                try
+                {
+                    string? natsWsUrl = null;
+                    if (configurationService is not null)
+                    {
+                        var serverConfig = await configurationService.GetServerConfigAsync();
+                        natsWsUrl = Services.NatsWebSocketUrlNormalizer.Resolve(
+                            serverConfig.NatsWebSocketExternalUrl,
+                            serverConfig.NatsServerHostExternal,
+                            serverConfig.NatsUseWssExternal);
+                    }
+                    var (pubSubjects, subSubjects) = RemoteSessionViewerPermissions.Build(session.NatsSubject, session.Rights, session.Kind);
+                    var (jwt, nkeySeed, expiresAt) = await credentialsService.IssueSessionCredentialsAsync(
+                        pubSubjects,
+                        subSubjects,
+                        RemoteSessionViewerPermissions.TtlMinutes(session.ExpiresAt),
+                        $"session:{session.Id:N}",
+                        ct);
+                    refreshedCredentials = new SessionCredentialsDto(jwt, nkeySeed, expiresAt, natsWsUrl);
+                }
+                catch
+                {
+                    // Falha ao renovar credencial não invalida a renovação da sessão.
+                }
+            }
 
             return Result<RemoteSessionResponseDto>.Success(new RemoteSessionResponseDto(
                 session.Id,
@@ -873,7 +950,8 @@ public sealed class RenewRemoteSessionCommandHandler(
                     options.Value.Liveness.MissedPingsBeforeClose,
                     options.Value.Liveness.InitialGraceSeconds),
                 SessionActive: isActive,
-                EndReason: isActive ? null : session.Status));
+                EndReason: isActive ? null : session.Status,
+                ViewerCredentials: refreshedCredentials));
         }
         catch (InvalidOperationException ex)
         {

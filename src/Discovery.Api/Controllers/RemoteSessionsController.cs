@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Net.WebSockets;
 using System.Text;
+using System.Threading.Channels;
 using Discovery.Api.Filters;
 using Discovery.Api.Services;
 using Discovery.Core.Configuration;
@@ -504,6 +506,7 @@ public class RemoteSessionsController : ControllerBase
         if (_tunnelTickets is null)
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "Tunnel ticket service is not configured." });
 
+        await _sessionManager.TouchActivityAsync(session.Id, ct);
         var issued = await _tunnelTickets.IssueAsync(userId, agentId, sessionId, ct);
         return Ok(new TunnelTicketResponseDto(issued.Ticket, issued.ExpiresInSeconds, issued.ExpiresAtUtc));
     }
@@ -544,43 +547,67 @@ public class RemoteSessionsController : ControllerBase
         // Sessões RDP falam RDCleanPath (WebRDP no navegador); as demais usam o
         // túnel multiplexado do proxy LAN. Ver o comentário do endpoint.
         var subjects = TunnelSubjects.For(session.Kind);
+        var isRdpTunnel = session.Kind == Discovery.Core.Enums.RemoteSessionKind.Rdp;
+
+        await _sessionManager.TouchActivityAsync(session.Id, ct);
 
         // Assina ANTES de aceitar o upgrade — e com SubscribeCoreAsync, que só
-        // retorna quando o SUB foi efetivamente registrado no servidor. O
-        // SubscribeAsync comum devolve um IAsyncEnumerable PREGUIÇOSO: o SUB só
-        // sai quando a iteração começa, então um frame publicado pelo agent
-        // nesse intervalo era PERDIDO (o viewer ficava esperando o primeiro
-        // frame até o timeout).
+        // retorna quando o SUB foi efetivamente registrado no servidor.
+        // Capacity=4096 com Wait evita descarte silencioso de chunks TCP/RDP.
+        var subOpts = new NatsSubOpts
+        {
+            ChannelOpts = new NatsSubChannelOpts
+            {
+                Capacity = 4096,
+                FullMode = BoundedChannelFullMode.Wait
+            }
+        };
         var consumer = await _natsConnection.SubscribeCoreAsync<byte[]>(
             $"{session.NatsSubject}.{subjects.Out}",
             null,
             NatsDefaultSerializer<byte[]>.Default,
-            null,
+            subOpts,
             ct);
 
         var webSocket = await HttpContext.WebSockets.AcceptWebSocketAsync();
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var wsWriteLock = new SemaphoreSlim(1, 1);
 
         // Pump NATS -> WebSocket.
         var pumpTask = Task.Run(async () =>
         {
             try
             {
-                await foreach (var msg in consumer.Msgs.ReadAllAsync(ct))
+                await foreach (var msg in consumer.Msgs.ReadAllAsync(linkedCts.Token))
                 {
                     if (webSocket.State != WebSocketState.Open)
                         break;
 
                     var data = msg.Data ?? [];
-                    await webSocket.SendAsync(
-                        data,
-                        data.Length > 0 && data[0] == (byte)'{' ? WebSocketMessageType.Text : WebSocketMessageType.Binary,
-                        endOfMessage: true,
-                        ct);
+                    var msgType = !isRdpTunnel && data.Length > 0 && data[0] == (byte)'{'
+                        ? WebSocketMessageType.Text
+                        : WebSocketMessageType.Binary;
+
+                    await wsWriteLock.WaitAsync(linkedCts.Token);
+                    try
+                    {
+                        if (webSocket.State != WebSocketState.Open)
+                            break;
+                        await webSocket.SendAsync(data, msgType, endOfMessage: true, linkedCts.Token);
+                    }
+                    finally
+                    {
+                        wsWriteLock.Release();
+                    }
                 }
             }
             catch (OperationCanceledException) { }
             catch (WebSocketException) { }
-        }, ct);
+            finally
+            {
+                try { linkedCts.Cancel(); } catch { }
+            }
+        }, linkedCts.Token);
 
         var closedWithError = false;
         try
@@ -591,16 +618,29 @@ public class RemoteSessionsController : ControllerBase
                 webSocket,
                 _options.Nats.MaxPayloadBytes,
                 (frame, token) => _natsConnection.PublishAsync($"{session.NatsSubject}.{subjects.In}", frame, cancellationToken: token),
-                ct);
+                linkedCts.Token);
         }
         catch (OperationCanceledException) { }
         catch (WebSocketException) { }
         finally
         {
+            try { linkedCts.Cancel(); } catch { }
             try { await consumer.DisposeAsync(); } catch { }
             if (!closedWithError && webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
-                try { await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "tunnel closed", CancellationToken.None); } catch { }
+                await wsWriteLock.WaitAsync(CancellationToken.None);
+                try
+                {
+                    if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    {
+                        await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "tunnel closed", CancellationToken.None);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    wsWriteLock.Release();
+                }
             }
         }
 
@@ -623,62 +663,68 @@ public class RemoteSessionsController : ControllerBase
         CancellationToken ct)
     {
         var effectiveMax = maxPayloadBytes > 0 ? maxPayloadBytes : 2 * 1024 * 1024;
-        var buffer = new byte[64 * 1024];
+        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         using var accumulator = new MemoryStream();
-
-        while (webSocket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        try
         {
-            accumulator.SetLength(0);
-            WebSocketReceiveResult result;
-            WebSocketMessageType? messageType = null;
-
-            do
+            while (webSocket.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
-                result = await webSocket.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
-                if (result.MessageType == WebSocketMessageType.Close)
-                    return false;
+                accumulator.SetLength(0);
+                WebSocketReceiveResult result;
+                WebSocketMessageType? messageType = null;
 
-                messageType ??= result.MessageType;
-
-                if (result.Count > 0)
+                do
                 {
-                    if (accumulator.Length + result.Count > effectiveMax)
+                    result = await webSocket.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                        return false;
+
+                    messageType ??= result.MessageType;
+
+                    if (result.Count > 0)
                     {
-                        try
+                        if (accumulator.Length + result.Count > effectiveMax)
                         {
-                            if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                            try
                             {
-                                await webSocket.CloseAsync(
-                                    WebSocketCloseStatus.MessageTooBig,
-                                    $"Tunnel message exceeds max payload size ({effectiveMax} bytes).",
-                                    CancellationToken.None);
+                                if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                                {
+                                    await webSocket.CloseAsync(
+                                        WebSocketCloseStatus.MessageTooBig,
+                                        $"Tunnel message exceeds max payload size ({effectiveMax} bytes).",
+                                        CancellationToken.None);
+                                }
                             }
+                            catch (OperationCanceledException) { }
+                            catch (WebSocketException) { }
+                            return true;
                         }
-                        catch (OperationCanceledException) { }
-                        catch (WebSocketException) { }
-                        return true;
-                    }
 
-                    if (result.EndOfMessage && accumulator.Length == 0)
-                    {
-                        var singleFrame = buffer.AsSpan(0, result.Count).ToArray();
-                        await publishAsync(singleFrame, ct);
-                        break;
-                    }
+                        if (result.EndOfMessage && accumulator.Length == 0)
+                        {
+                            var singleFrame = buffer.AsSpan(0, result.Count).ToArray();
+                            await publishAsync(singleFrame, ct);
+                            break;
+                        }
 
-                    accumulator.Write(buffer, 0, result.Count);
+                        accumulator.Write(buffer, 0, result.Count);
+                    }
+                }
+                while (!result.EndOfMessage && webSocket.State == WebSocketState.Open && !ct.IsCancellationRequested);
+
+                if (result.EndOfMessage && accumulator.Length > 0)
+                {
+                    var fullFrame = accumulator.ToArray();
+                    await publishAsync(fullFrame, ct);
                 }
             }
-            while (!result.EndOfMessage && webSocket.State == WebSocketState.Open && !ct.IsCancellationRequested);
 
-            if (result.EndOfMessage && accumulator.Length > 0)
-            {
-                var fullFrame = accumulator.ToArray();
-                await publishAsync(fullFrame, ct);
-            }
+            return false;
         }
-
-        return false;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private Guid GetUserId()

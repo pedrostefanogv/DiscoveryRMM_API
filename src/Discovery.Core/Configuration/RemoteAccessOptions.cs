@@ -33,9 +33,25 @@ public class RemoteAccessOptions
     public RemoteAccessProxyOptions Proxy { get; set; } = new();
     public RemoteAccessQualityOptions Quality { get; set; } = new();
     public RemoteAccessRecordingOptions Recording { get; set; } = new();
+    public RemoteAccessWebRtcBootstrapOptions WebRtc { get; set; } = new();
 
     /// <summary>Autorização do usuário do endpoint para sessões de desktop.</summary>
     public RemoteAccessConsentOptions Consent { get; set; } = new();
+}
+
+/// <summary>
+/// Bootstrap de WebRTC via appsettings/env vars (ex.: RemoteAccess__WebRtc__* gravado
+/// pelo deploy.sh), usado quando a configuração herdável no banco ainda está "{ }".
+/// </summary>
+public class RemoteAccessWebRtcBootstrapOptions
+{
+    public bool Enabled { get; set; } = false;
+    public string[] StunUrls { get; set; } = [];
+    public string[] TurnUrls { get; set; } = [];
+    public string? TurnUsername { get; set; }
+    public string? TurnCredential { get; set; }
+    public int TurnCredentialTtlMinutes { get; set; } = 60;
+    public int IceTimeoutSeconds { get; set; } = 15;
 }
 
 /// <summary>

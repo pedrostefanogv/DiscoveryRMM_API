@@ -29,6 +29,9 @@ public interface IRemoteSessionManager
     /// <summary>Renova o TTL da sessão.</summary>
     Task<RemoteSession> RenewSessionAsync(Guid sessionId, Guid userId, CancellationToken ct = default);
 
+    /// <summary>Atualiza LastActivityAt para evitar fechamento prematuro pelo sweeper de órfãs.</summary>
+    Task TouchActivityAsync(Guid sessionId, CancellationToken ct = default) => Task.CompletedTask;
+
     /// <summary>Encerra uma sessão com motivo.</summary>
     Task<RemoteSession> CloseSessionAsync(Guid sessionId, string reason, Guid? actorUserId = null, CancellationToken ct = default);
 
