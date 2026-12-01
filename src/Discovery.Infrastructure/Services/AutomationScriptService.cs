@@ -81,6 +81,7 @@ public class AutomationScriptService : IAutomationScriptService
         _ = cancellationToken;
 
         ValidateRequest(request.Name, request.Summary, request.Content);
+        var parametersJson = ScriptParameterValidator.SerializeDefinitions(request.Parameters);
 
         var script = new AutomationScriptDefinition
         {
@@ -90,6 +91,9 @@ public class AutomationScriptService : IAutomationScriptService
             ScriptType = request.ScriptType,
             Version = string.IsNullOrWhiteSpace(request.Version) ? "1.0.0" : request.Version.Trim(),
             Content = request.Content,
+            ParametersJson = parametersJson,
+            LogOutputToAgent = request.LogOutputToAgent,
+            WriteOutputToNote = request.WriteOutputToNote,
             IsActive = request.IsActive
         };
 
@@ -135,6 +139,7 @@ public class AutomationScriptService : IAutomationScriptService
         _ = cancellationToken;
 
         ValidateRequest(request.Name, request.Summary, request.Content);
+        var parametersJson = ScriptParameterValidator.SerializeDefinitions(request.Parameters);
 
         var existing = await _scriptRepository.GetByIdAsync(id, includeInactive: true);
         if (existing is null)
@@ -148,6 +153,9 @@ public class AutomationScriptService : IAutomationScriptService
         existing.ScriptType = request.ScriptType;
         existing.Version = string.IsNullOrWhiteSpace(request.Version) ? existing.Version : request.Version.Trim();
         existing.Content = request.Content;
+        existing.ParametersJson = parametersJson;
+        existing.LogOutputToAgent = request.LogOutputToAgent;
+        existing.WriteOutputToNote = request.WriteOutputToNote;
         existing.IsActive = request.IsActive;
 
         await _scriptRepository.UpdateAsync(existing);
@@ -272,7 +280,10 @@ public class AutomationScriptService : IAutomationScriptService
             Summary = script.Summary,
             LastUpdatedAt = script.LastUpdatedAt,
             Content = script.Content,
-            ContentHashSha256 = ComputeHash(script.Content)
+            ContentHashSha256 = ComputeHash(script.Content),
+            Parameters = ScriptParameterValidator.ParseDefinitions(script.ParametersJson),
+            LogOutputToAgent = script.LogOutputToAgent,
+            WriteOutputToNote = script.WriteOutputToNote
         };
 
         await _auditRepository.CreateAsync(new AutomationScriptAudit
@@ -337,6 +348,7 @@ public class AutomationScriptService : IAutomationScriptService
 
     private static AutomationScriptSummaryDto ToSummaryDto(AutomationScriptDefinition script)
     {
+        var parameters = ScriptParameterValidator.ParseDefinitions(script.ParametersJson);
         return new AutomationScriptSummaryDto
         {
             Id = script.Id,
@@ -346,6 +358,9 @@ public class AutomationScriptService : IAutomationScriptService
             ScriptType = script.ScriptType,
             Version = script.Version,
             IsActive = script.IsActive,
+            ParameterCount = parameters.Count,
+            LogOutputToAgent = script.LogOutputToAgent,
+            WriteOutputToNote = script.WriteOutputToNote,
             LastUpdatedAt = script.LastUpdatedAt,
             CreatedAt = script.CreatedAt
         };
@@ -353,6 +368,7 @@ public class AutomationScriptService : IAutomationScriptService
 
     private static AutomationScriptDetailDto ToDetailDto(AutomationScriptDefinition script)
     {
+        var parameters = ScriptParameterValidator.ParseDefinitions(script.ParametersJson);
         return new AutomationScriptDetailDto
         {
             Id = script.Id,
@@ -362,16 +378,35 @@ public class AutomationScriptService : IAutomationScriptService
             ScriptType = script.ScriptType,
             Version = script.Version,
             IsActive = script.IsActive,
+            ParameterCount = parameters.Count,
+            LogOutputToAgent = script.LogOutputToAgent,
+            WriteOutputToNote = script.WriteOutputToNote,
             LastUpdatedAt = script.LastUpdatedAt,
             CreatedAt = script.CreatedAt,
             Content = script.Content,
             ContentHashSha256 = ComputeHash(script.Content),
+            Parameters = parameters,
             UpdatedAt = script.UpdatedAt
         };
     }
 
     private static object BuildAuditSnapshot(AutomationScriptDefinition script)
     {
+        var parameters = ScriptParameterValidator.ParseDefinitions(script.ParametersJson)
+            .Select(p => new
+            {
+                p.Name,
+                p.Label,
+                p.Type,
+                p.Required,
+                DefaultValue = string.Equals(p.Type, "secret", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(p.DefaultValue)
+                    ? "***"
+                    : p.DefaultValue,
+                p.Description,
+                p.Options
+            })
+            .ToList();
+
         return new
         {
             script.Id,
@@ -381,6 +416,9 @@ public class AutomationScriptService : IAutomationScriptService
             script.ScriptType,
             script.Version,
             script.IsActive,
+            script.LogOutputToAgent,
+            script.WriteOutputToNote,
+            Parameters = parameters,
             script.LastUpdatedAt,
             script.CreatedAt,
             script.UpdatedAt,

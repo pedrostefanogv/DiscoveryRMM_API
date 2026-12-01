@@ -19,11 +19,16 @@ public sealed class FileLinkService(
     IObjectStorageProviderFactory storageFactory,
     IConfiguration configuration,
     ILogger<FileLinkService> logger,
-    INotificationService? notificationService = null) : IFileLinkService
+    INotificationService? notificationService = null,
+    IEmailSender? emailSender = null,
+    IEmailSettingsResolver? emailSettingsResolver = null,
+    IEmailTemplateRenderer? emailTemplateRenderer = null) : IFileLinkService
 {
     private const int MaxFailedPasscodeAttempts = 10;
     private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan PasscodeSessionTtl = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan OtpTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan OtpResendCooldown = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan DownloadUrlTtl = TimeSpan.FromMinutes(15);
     private const long MultipartThresholdBytes = 10L * 1024 * 1024;
     private const long PartSizeBytes = 10L * 1024 * 1024;
@@ -79,7 +84,9 @@ public sealed class FileLinkService(
                 CreatedBy: l.CreatedBy,
                 CreatedAt: l.CreatedAt,
                 FolderPath: l.FolderPath,
-                IsDisabled: l.IsDisabled));
+                IsDisabled: l.IsDisabled,
+                RecipientEmail: l.RecipientEmail,
+                PasscodeMode: l.PasscodeMode));
         }
 
         return result;
@@ -88,14 +95,31 @@ public sealed class FileLinkService(
     public async Task<FileShareLinkDto> CreateShareLinkAsync(
         CreateShareLinkRequest request,
         string? actor,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? publicBaseUrl = null)
     {
         if (string.IsNullOrWhiteSpace(request.Title))
             throw new InvalidOperationException("Título do link é obrigatório.");
         if (request.ExpiresAtUtc.ToUniversalTime() <= DateTime.UtcNow)
             throw new InvalidOperationException("A data de validade deve ser futura.");
-        if (request.RequirePasscode && string.IsNullOrWhiteSpace(request.Passcode))
-            throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+
+        var recipientEmail = NormalizeAndValidateRecipientEmail(request.RecipientEmail);
+        if (request.NotifyByEmail && string.IsNullOrWhiteSpace(recipientEmail))
+            throw new InvalidOperationException("Informe o e-mail do destinatário para enviar a notificação.");
+
+        var passcodeMode = request.RequirePasscode ? request.PasscodeMode : FileLinkPasscodeMode.StaticPasscode;
+        if (request.RequirePasscode)
+        {
+            if (passcodeMode == FileLinkPasscodeMode.EmailOtp)
+            {
+                if (string.IsNullOrWhiteSpace(recipientEmail))
+                    throw new InvalidOperationException("Informe o e-mail do destinatário para usar código temporário (OTP) por e-mail.");
+            }
+            else if (string.IsNullOrWhiteSpace(request.Passcode))
+            {
+                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+            }
+        }
 
         string? normalizedFolder = null;
         FileScope? folderScope = null;
@@ -136,7 +160,12 @@ public sealed class FileLinkService(
             FolderPath = normalizedFolder,
             FolderScope = folderScope,
             RequirePasscode = request.RequirePasscode,
-            PasscodeHash = request.RequirePasscode ? HashPasscode(request.Passcode!.Trim()) : null,
+            PasscodeMode = passcodeMode,
+            PasscodeHash = request.RequirePasscode && passcodeMode == FileLinkPasscodeMode.StaticPasscode
+                ? HashPasscode(request.Passcode!.Trim())
+                : null,
+            RecipientEmail = recipientEmail,
+            NotifyRecipientOnCreate = request.NotifyByEmail,
             ExpiresAtUtc = request.ExpiresAtUtc.ToUniversalTime(),
             MaxDownloads = request.MaxDownloads is > 0 ? request.MaxDownloads : null,
             CreatedBy = actor,
@@ -169,12 +198,34 @@ public sealed class FileLinkService(
             ? await ResolveDynamicFolderFilesAsync(link, ct)
             : staticFiles.Select(ManagedFileService.ToSummary).ToArray();
 
+        bool? emailSent = null;
+        string? emailMsg = null;
+        if (request.NotifyByEmail && !string.IsNullOrWhiteSpace(recipientEmail))
+        {
+            (emailSent, emailMsg) = await SendLinkCreatedEmailAsync(
+                isUpload: false,
+                shortCode: link.ShortCode,
+                title: link.Title,
+                description: link.Message,
+                recipientEmail: recipientEmail,
+                requirePasscode: link.RequirePasscode,
+                passcodeMode: link.PasscodeMode,
+                expiresAtUtc: link.ExpiresAtUtc,
+                clientId: link.ClientId,
+                siteId: link.SiteId,
+                shareLinkId: link.Id,
+                uploadLinkId: null,
+                publicBaseUrl: publicBaseUrl,
+                ct: ct);
+        }
+
         return new FileShareLinkDto(
             link.Id, link.ShortCode, link.Title, link.Message, link.ClientId, null, link.SiteId, null,
             link.RequirePasscode, link.ExpiresAtUtc, link.MaxDownloads, link.DownloadCount,
             link.IsRevoked, IsExpired: false,
             summaryFiles,
-            link.CreatedBy, link.CreatedAt, link.FolderPath);
+            link.CreatedBy, link.CreatedAt, link.FolderPath, link.IsDisabled,
+            link.RecipientEmail, link.PasscodeMode, emailSent, emailMsg);
     }
 
     public async Task RevokeShareLinkAsync(Guid id, string? actor, CancellationToken ct = default)
@@ -229,6 +280,16 @@ public sealed class FileLinkService(
         if (request.MaxDownloads.HasValue)
             link.MaxDownloads = request.MaxDownloads.Value > 0 ? request.MaxDownloads.Value : null;
 
+        if (request.RecipientEmail is not null)
+        {
+            link.RecipientEmail = NormalizeAndValidateRecipientEmail(request.RecipientEmail);
+            link.OtpCodeHash = null;
+            link.OtpExpiresAtUtc = null;
+        }
+
+        if (request.PasscodeMode.HasValue)
+            link.PasscodeMode = request.PasscodeMode.Value;
+
         if (request.RequirePasscode.HasValue)
         {
             link.RequirePasscode = request.RequirePasscode.Value;
@@ -236,12 +297,10 @@ public sealed class FileLinkService(
             {
                 // Desligar a exigencia invalida o hash antigo (e a tentativa em curso).
                 link.PasscodeHash = null;
+                link.OtpCodeHash = null;
+                link.OtpExpiresAtUtc = null;
                 link.FailedPasscodeAttempts = 0;
                 link.LockedUntilUtc = null;
-            }
-            else if (string.IsNullOrWhiteSpace(request.Passcode) && string.IsNullOrWhiteSpace(link.PasscodeHash))
-            {
-                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
             }
         }
 
@@ -251,6 +310,19 @@ public sealed class FileLinkService(
             link.PasscodeHash = HashPasscode(request.Passcode);
             link.FailedPasscodeAttempts = 0;
             link.LockedUntilUtc = null;
+        }
+
+        if (link.RequirePasscode)
+        {
+            if (link.PasscodeMode == FileLinkPasscodeMode.EmailOtp)
+            {
+                if (string.IsNullOrWhiteSpace(link.RecipientEmail))
+                    throw new InvalidOperationException("Informe o e-mail do destinatário para usar código temporário (OTP) por e-mail.");
+            }
+            else if (string.IsNullOrWhiteSpace(link.PasscodeHash))
+            {
+                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+            }
         }
 
         await db.SaveChangesAsync(ct);
@@ -326,7 +398,8 @@ public sealed class FileLinkService(
             link.Id, link.ShortCode, link.Title, link.Message, link.ClientId, null, link.SiteId, null,
             link.RequirePasscode, link.ExpiresAtUtc, link.MaxDownloads, link.DownloadCount,
             link.IsRevoked, IsExpired: link.ExpiresAtUtc <= DateTime.UtcNow,
-            files, link.CreatedBy, link.CreatedAt, link.FolderPath, link.IsDisabled);
+            files, link.CreatedBy, link.CreatedAt, link.FolderPath, link.IsDisabled,
+            link.RecipientEmail, link.PasscodeMode);
     }
 
     public async Task<(Guid? ClientId, Guid? SiteId)?> GetShareLinkScopeAsync(Guid id, CancellationToken ct = default)
@@ -366,20 +439,38 @@ public sealed class FileLinkService(
             ParseArray(l.AllowedMimeTypesJson),
             l.FileRetentionDays, l.NotifyOnUpload,
             l.IsRevoked, IsExpired: l.ExpiresAtUtc <= now,
-            l.CreatedBy, l.CreatedAt, l.TicketId, l.IsDisabled)).ToArray();
+            l.CreatedBy, l.CreatedAt, l.TicketId, l.IsDisabled,
+            l.RecipientEmail, l.PasscodeMode)).ToArray();
     }
 
     public async Task<FileUploadLinkDto> CreateUploadLinkAsync(
         CreateUploadLinkRequest request,
         string? actor,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? publicBaseUrl = null)
     {
         if (string.IsNullOrWhiteSpace(request.Title))
             throw new InvalidOperationException("Título do link de upload é obrigatório.");
         if (request.ExpiresAtUtc.ToUniversalTime() <= DateTime.UtcNow)
             throw new InvalidOperationException("A data de validade deve ser futura.");
-        if (request.RequirePasscode && string.IsNullOrWhiteSpace(request.Passcode))
-            throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+
+        var recipientEmail = NormalizeAndValidateRecipientEmail(request.RecipientEmail);
+        if (request.NotifyByEmail && string.IsNullOrWhiteSpace(recipientEmail))
+            throw new InvalidOperationException("Informe o e-mail do destinatário para enviar a notificação.");
+
+        var passcodeMode = request.RequirePasscode ? request.PasscodeMode : FileLinkPasscodeMode.StaticPasscode;
+        if (request.RequirePasscode)
+        {
+            if (passcodeMode == FileLinkPasscodeMode.EmailOtp)
+            {
+                if (string.IsNullOrWhiteSpace(recipientEmail))
+                    throw new InvalidOperationException("Informe o e-mail do destinatário para usar código temporário (OTP) por e-mail.");
+            }
+            else if (string.IsNullOrWhiteSpace(request.Passcode))
+            {
+                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+            }
+        }
         if (request.MaxFileSizeBytes <= 0 || request.MaxTotalSizeBytes <= 0)
             throw new InvalidOperationException("Os limites de tamanho devem ser maiores que zero.");
 
@@ -422,7 +513,12 @@ public sealed class FileLinkService(
             TicketId = request.TicketId,
             TargetFolderPath = targetFolderPath,
             RequirePasscode = request.RequirePasscode,
-            PasscodeHash = request.RequirePasscode ? HashPasscode(request.Passcode!.Trim()) : null,
+            PasscodeMode = passcodeMode,
+            PasscodeHash = request.RequirePasscode && passcodeMode == FileLinkPasscodeMode.StaticPasscode
+                ? HashPasscode(request.Passcode!.Trim())
+                : null,
+            RecipientEmail = recipientEmail,
+            NotifyRecipientOnCreate = request.NotifyByEmail,
             ExpiresAtUtc = request.ExpiresAtUtc.ToUniversalTime(),
             AllowMultiple = request.AllowMultiple,
             MaxFiles = maxFiles,
@@ -449,12 +545,34 @@ public sealed class FileLinkService(
         });
         await db.SaveChangesAsync(ct);
 
+        bool? emailSent = null;
+        string? emailMsg = null;
+        if (request.NotifyByEmail && !string.IsNullOrWhiteSpace(recipientEmail))
+        {
+            (emailSent, emailMsg) = await SendLinkCreatedEmailAsync(
+                isUpload: true,
+                shortCode: link.ShortCode,
+                title: link.Title,
+                description: link.Description,
+                recipientEmail: recipientEmail,
+                requirePasscode: link.RequirePasscode,
+                passcodeMode: link.PasscodeMode,
+                expiresAtUtc: link.ExpiresAtUtc,
+                clientId: link.ClientId,
+                siteId: link.SiteId,
+                shareLinkId: null,
+                uploadLinkId: link.Id,
+                publicBaseUrl: publicBaseUrl,
+                ct: ct);
+        }
+
         return new FileUploadLinkDto(
             link.Id, link.ShortCode, link.Title, link.Description, link.ClientId, null, link.SiteId, null,
             link.TargetFolderPath, link.RequirePasscode, link.ExpiresAtUtc, link.AllowMultiple,
             link.MaxFiles, link.UploadedFilesCount, link.MaxFileSizeBytes, link.MaxTotalSizeBytes,
             link.UploadedTotalBytes, extensions, mimes, link.FileRetentionDays, link.NotifyOnUpload,
-            link.IsRevoked, IsExpired: false, link.CreatedBy, link.CreatedAt, link.TicketId, link.IsDisabled);
+            link.IsRevoked, IsExpired: false, link.CreatedBy, link.CreatedAt, link.TicketId, link.IsDisabled,
+            link.RecipientEmail, link.PasscodeMode, emailSent, emailMsg);
     }
 
     public async Task RevokeUploadLinkAsync(Guid id, string? actor, CancellationToken ct = default)
@@ -547,18 +665,26 @@ public sealed class FileLinkService(
         if (request.NotifyOnUpload.HasValue)
             link.NotifyOnUpload = request.NotifyOnUpload.Value;
 
+        if (request.RecipientEmail is not null)
+        {
+            link.RecipientEmail = NormalizeAndValidateRecipientEmail(request.RecipientEmail);
+            link.OtpCodeHash = null;
+            link.OtpExpiresAtUtc = null;
+        }
+
+        if (request.PasscodeMode.HasValue)
+            link.PasscodeMode = request.PasscodeMode.Value;
+
         if (request.RequirePasscode.HasValue)
         {
             link.RequirePasscode = request.RequirePasscode.Value;
             if (!link.RequirePasscode)
             {
                 link.PasscodeHash = null;
+                link.OtpCodeHash = null;
+                link.OtpExpiresAtUtc = null;
                 link.FailedPasscodeAttempts = 0;
                 link.LockedUntilUtc = null;
-            }
-            else if (string.IsNullOrWhiteSpace(request.Passcode) && string.IsNullOrWhiteSpace(link.PasscodeHash))
-            {
-                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
             }
         }
 
@@ -567,6 +693,19 @@ public sealed class FileLinkService(
             link.PasscodeHash = HashPasscode(request.Passcode);
             link.FailedPasscodeAttempts = 0;
             link.LockedUntilUtc = null;
+        }
+
+        if (link.RequirePasscode)
+        {
+            if (link.PasscodeMode == FileLinkPasscodeMode.EmailOtp)
+            {
+                if (string.IsNullOrWhiteSpace(link.RecipientEmail))
+                    throw new InvalidOperationException("Informe o e-mail do destinatário para usar código temporário (OTP) por e-mail.");
+            }
+            else if (string.IsNullOrWhiteSpace(link.PasscodeHash))
+            {
+                throw new InvalidOperationException("Informe a contra-senha quando a proteção por senha estiver habilitada.");
+            }
         }
 
         await db.SaveChangesAsync(ct);
@@ -616,7 +755,7 @@ public sealed class FileLinkService(
             link.UploadedTotalBytes, ParseArray(link.AllowedExtensionsJson), ParseArray(link.AllowedMimeTypesJson),
             link.FileRetentionDays, link.NotifyOnUpload, link.IsRevoked,
             IsExpired: link.ExpiresAtUtc <= DateTime.UtcNow, link.CreatedBy, link.CreatedAt, link.TicketId,
-            link.IsDisabled));
+            link.IsDisabled, link.RecipientEmail, link.PasscodeMode));
     }
 
     public async Task<(Guid? ClientId, Guid? SiteId)?> GetUploadLinkScopeAsync(Guid id, CancellationToken ct = default)
@@ -660,7 +799,95 @@ public sealed class FileLinkService(
         return new PublicShareInfoDto(
             link.ShortCode, link.Title, link.Message, link.RequirePasscode, unlocked,
             isExpired, link.IsRevoked, isLimitReached, isLocked, link.LockedUntilUtc,
-            link.ExpiresAtUtc, link.MaxDownloads, link.DownloadCount, files, link.FolderPath, link.IsDisabled);
+            link.ExpiresAtUtc, link.MaxDownloads, link.DownloadCount, files, link.FolderPath, link.IsDisabled,
+            link.PasscodeMode, !string.IsNullOrWhiteSpace(link.RecipientEmail));
+    }
+
+    public async Task<RequestLinkOtpResponse> RequestShareOtpAsync(
+        string shortCode,
+        string email,
+        string? ip,
+        string? userAgent,
+        CancellationToken ct = default)
+    {
+        var link = await db.FileShareLinks.FirstOrDefaultAsync(l => l.ShortCode == shortCode, ct)
+            ?? throw new FileNotFoundException("Link de compartilhamento não encontrado.");
+
+        var now = DateTime.UtcNow;
+        if (link.IsRevoked || link.IsDisabled || link.ExpiresAtUtc <= now)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Este link expirou, foi revogado ou está desativado.");
+        if (link.LockedUntilUtc.HasValue && link.LockedUntilUtc.Value > now)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Muitas tentativas inválidas. Tente novamente mais tarde.");
+        if (!link.RequirePasscode || link.PasscodeMode != FileLinkPasscodeMode.EmailOtp)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Este link não utiliza verificação por código via e-mail.");
+
+        var normalizedEmail = NormalizeEmailForOtpCheck(email);
+        if (normalizedEmail is null)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Informe um e-mail válido.");
+
+        if (string.IsNullOrWhiteSpace(link.RecipientEmail)
+            || !string.Equals(normalizedEmail, link.RecipientEmail, StringComparison.OrdinalIgnoreCase))
+        {
+            db.FileAccessLogs.Add(new FileAccessLog
+            {
+                Id = IdGenerator.NewId(),
+                EventType = "share_otp_email_mismatch",
+                ShareLinkId = link.Id,
+                ClientIp = ip,
+                UserAgent = userAgent,
+                CreatedAt = now
+            });
+            await db.SaveChangesAsync(ct);
+            return new RequestLinkOtpResponse(
+                true,
+                (int)OtpTtl.TotalSeconds,
+                (int)OtpResendCooldown.TotalSeconds,
+                "Se o e-mail informado estiver autorizado para este link, enviamos um código de verificação válido por 5 minutos.");
+        }
+
+        if (link.OtpLastSentAtUtc.HasValue && now - link.OtpLastSentAtUtc.Value < OtpResendCooldown)
+        {
+            var remaining = (int)Math.Ceiling((OtpResendCooldown - (now - link.OtpLastSentAtUtc.Value)).TotalSeconds);
+            return new RequestLinkOtpResponse(false, 0, remaining, null, $"Aguarde {remaining}s para solicitar um novo código.");
+        }
+
+        var code = GenerateOtpCode();
+        var (sent, error) = await SendOtpEmailAsync(
+            isUpload: false,
+            title: link.Title,
+            recipientEmail: link.RecipientEmail,
+            code: code,
+            clientId: link.ClientId,
+            siteId: link.SiteId,
+            ct: ct);
+
+        if (sent)
+        {
+            link.OtpCodeHash = HashPasscode(code);
+            link.OtpExpiresAtUtc = now.Add(OtpTtl);
+            link.OtpLastSentAtUtc = now;
+        }
+
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = IdGenerator.NewId(),
+            EventType = sent ? "share_otp_sent" : "share_otp_send_failed",
+            ShareLinkId = link.Id,
+            ClientIp = ip,
+            UserAgent = userAgent,
+            DetailsJson = error is null ? null : JsonSerializer.Serialize(new { error }),
+            CreatedAt = now
+        });
+        await db.SaveChangesAsync(ct);
+
+        if (!sent)
+            return new RequestLinkOtpResponse(false, 0, 0, null, error ?? "Não foi possível enviar o código por e-mail.");
+
+        return new RequestLinkOtpResponse(
+            true,
+            (int)OtpTtl.TotalSeconds,
+            (int)OtpResendCooldown.TotalSeconds,
+            "Se o e-mail informado estiver autorizado para este link, enviamos um código de verificação válido por 5 minutos.");
     }
 
     public async Task<VerifyPasscodeResponse> VerifySharePasscodeAsync(
@@ -668,7 +895,8 @@ public sealed class FileLinkService(
         string passcode,
         string? ip,
         string? userAgent,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? email = null)
     {
         var link = await db.FileShareLinks.FirstOrDefaultAsync(l => l.ShortCode == shortCode, ct)
             ?? throw new FileNotFoundException("Link de compartilhamento não encontrado.");
@@ -686,7 +914,17 @@ public sealed class FileLinkService(
             return new VerifyPasscodeResponse(true, CreateSessionToken("share", link.ShortCode, exp), exp, null);
         }
 
-        if (!VerifyPasscodeHash(passcode, link.PasscodeHash))
+        string? errorMsg;
+        if (link.PasscodeMode == FileLinkPasscodeMode.EmailOtp)
+        {
+            errorMsg = ValidateEmailOtpAttempt(email, passcode, link.RecipientEmail, link.OtpCodeHash, link.OtpExpiresAtUtc, now);
+        }
+        else
+        {
+            errorMsg = VerifyPasscodeHash(passcode, link.PasscodeHash) ? null : "Contra-senha inválida.";
+        }
+
+        if (errorMsg is not null)
         {
             link.FailedPasscodeAttempts++;
             if (link.FailedPasscodeAttempts >= MaxFailedPasscodeAttempts)
@@ -704,11 +942,16 @@ public sealed class FileLinkService(
                 CreatedAt = now
             });
             await db.SaveChangesAsync(ct);
-            return new VerifyPasscodeResponse(false, null, null, "Contra-senha inválida.");
+            return new VerifyPasscodeResponse(false, null, null, errorMsg);
         }
 
         link.FailedPasscodeAttempts = 0;
         link.LockedUntilUtc = null;
+        if (link.PasscodeMode == FileLinkPasscodeMode.EmailOtp)
+        {
+            link.OtpCodeHash = null;
+            link.OtpExpiresAtUtc = null;
+        }
         await db.SaveChangesAsync(ct);
 
         var expiresAt = now.Add(PasscodeSessionTtl);
@@ -845,7 +1088,96 @@ public sealed class FileLinkService(
             link.UploadedTotalBytes, remainingBytes,
             ParseArray(link.AllowedExtensionsJson),
             ParseArray(link.AllowedMimeTypesJson),
-            link.IsDisabled);
+            link.IsDisabled,
+            link.PasscodeMode,
+            !string.IsNullOrWhiteSpace(link.RecipientEmail));
+    }
+
+    public async Task<RequestLinkOtpResponse> RequestUploadOtpAsync(
+        string shortCode,
+        string email,
+        string? ip,
+        string? userAgent,
+        CancellationToken ct = default)
+    {
+        var link = await db.FileUploadLinks.FirstOrDefaultAsync(l => l.ShortCode == shortCode, ct)
+            ?? throw new FileNotFoundException("Link de upload não encontrado.");
+
+        var now = DateTime.UtcNow;
+        if (link.IsRevoked || link.IsDisabled || link.ExpiresAtUtc <= now)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Este link expirou, foi revogado ou está desativado.");
+        if (link.LockedUntilUtc.HasValue && link.LockedUntilUtc.Value > now)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Muitas tentativas inválidas. Tente novamente mais tarde.");
+        if (!link.RequirePasscode || link.PasscodeMode != FileLinkPasscodeMode.EmailOtp)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Este link não utiliza verificação por código via e-mail.");
+
+        var normalizedEmail = NormalizeEmailForOtpCheck(email);
+        if (normalizedEmail is null)
+            return new RequestLinkOtpResponse(false, 0, 0, null, "Informe um e-mail válido.");
+
+        if (string.IsNullOrWhiteSpace(link.RecipientEmail)
+            || !string.Equals(normalizedEmail, link.RecipientEmail, StringComparison.OrdinalIgnoreCase))
+        {
+            db.FileAccessLogs.Add(new FileAccessLog
+            {
+                Id = IdGenerator.NewId(),
+                EventType = "upload_otp_email_mismatch",
+                UploadLinkId = link.Id,
+                ClientIp = ip,
+                UserAgent = userAgent,
+                CreatedAt = now
+            });
+            await db.SaveChangesAsync(ct);
+            return new RequestLinkOtpResponse(
+                true,
+                (int)OtpTtl.TotalSeconds,
+                (int)OtpResendCooldown.TotalSeconds,
+                "Se o e-mail informado estiver autorizado para este link, enviamos um código de verificação válido por 5 minutos.");
+        }
+
+        if (link.OtpLastSentAtUtc.HasValue && now - link.OtpLastSentAtUtc.Value < OtpResendCooldown)
+        {
+            var remaining = (int)Math.Ceiling((OtpResendCooldown - (now - link.OtpLastSentAtUtc.Value)).TotalSeconds);
+            return new RequestLinkOtpResponse(false, 0, remaining, null, $"Aguarde {remaining}s para solicitar um novo código.");
+        }
+
+        var code = GenerateOtpCode();
+        var (sent, error) = await SendOtpEmailAsync(
+            isUpload: true,
+            title: link.Title,
+            recipientEmail: link.RecipientEmail,
+            code: code,
+            clientId: link.ClientId,
+            siteId: link.SiteId,
+            ct: ct);
+
+        if (sent)
+        {
+            link.OtpCodeHash = HashPasscode(code);
+            link.OtpExpiresAtUtc = now.Add(OtpTtl);
+            link.OtpLastSentAtUtc = now;
+        }
+
+        db.FileAccessLogs.Add(new FileAccessLog
+        {
+            Id = IdGenerator.NewId(),
+            EventType = sent ? "upload_otp_sent" : "upload_otp_send_failed",
+            UploadLinkId = link.Id,
+            ClientIp = ip,
+            UserAgent = userAgent,
+            DetailsJson = error is null ? null : JsonSerializer.Serialize(new { error }),
+            CreatedAt = now
+        });
+        await db.SaveChangesAsync(ct);
+
+        if (!sent)
+            return new RequestLinkOtpResponse(false, 0, 0, null, error ?? "Não foi possível enviar o código por e-mail.");
+
+        return new RequestLinkOtpResponse(
+            true,
+            (int)OtpTtl.TotalSeconds,
+            (int)OtpResendCooldown.TotalSeconds,
+            "Se o e-mail informado estiver autorizado para este link, enviamos um código de verificação válido por 5 minutos.");
     }
 
     public async Task<VerifyPasscodeResponse> VerifyUploadPasscodeAsync(
@@ -853,7 +1185,8 @@ public sealed class FileLinkService(
         string passcode,
         string? ip,
         string? userAgent,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? email = null)
     {
         var link = await db.FileUploadLinks.FirstOrDefaultAsync(l => l.ShortCode == shortCode, ct)
             ?? throw new FileNotFoundException("Link de upload não encontrado.");
@@ -871,7 +1204,17 @@ public sealed class FileLinkService(
             return new VerifyPasscodeResponse(true, CreateSessionToken("upload", link.ShortCode, exp), exp, null);
         }
 
-        if (!VerifyPasscodeHash(passcode, link.PasscodeHash))
+        string? errorMsg;
+        if (link.PasscodeMode == FileLinkPasscodeMode.EmailOtp)
+        {
+            errorMsg = ValidateEmailOtpAttempt(email, passcode, link.RecipientEmail, link.OtpCodeHash, link.OtpExpiresAtUtc, now);
+        }
+        else
+        {
+            errorMsg = VerifyPasscodeHash(passcode, link.PasscodeHash) ? null : "Contra-senha inválida.";
+        }
+
+        if (errorMsg is not null)
         {
             link.FailedPasscodeAttempts++;
             if (link.FailedPasscodeAttempts >= MaxFailedPasscodeAttempts)
@@ -889,11 +1232,16 @@ public sealed class FileLinkService(
                 CreatedAt = now
             });
             await db.SaveChangesAsync(ct);
-            return new VerifyPasscodeResponse(false, null, null, "Contra-senha inválida.");
+            return new VerifyPasscodeResponse(false, null, null, errorMsg);
         }
 
         link.FailedPasscodeAttempts = 0;
         link.LockedUntilUtc = null;
+        if (link.PasscodeMode == FileLinkPasscodeMode.EmailOtp)
+        {
+            link.OtpCodeHash = null;
+            link.OtpExpiresAtUtc = null;
+        }
         await db.SaveChangesAsync(ct);
 
         var expiresAt = now.Add(PasscodeSessionTtl);
@@ -1406,5 +1754,251 @@ public sealed class FileLinkService(
         double mb = kb / 1024.0;
         if (mb < 1024) return $"{mb:F1} MB";
         return $"{mb / 1024.0:F2} GB";
+    }
+
+    private static string? NormalizeAndValidateRecipientEmail(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var trimmed = raw.Trim();
+        if (!EmailSettingsCatalog.IsValidAddress(trimmed))
+            throw new InvalidOperationException("E-mail do destinatário inválido.");
+
+        return trimmed.ToLowerInvariant();
+    }
+
+    private static string? NormalizeEmailForOtpCheck(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var trimmed = raw.Trim();
+        return EmailSettingsCatalog.IsValidAddress(trimmed) ? trimmed.ToLowerInvariant() : null;
+    }
+
+    private static string GenerateOtpCode()
+        => RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
+
+    private static string? ValidateEmailOtpAttempt(
+        string? email,
+        string passcode,
+        string? recipientEmail,
+        string? otpCodeHash,
+        DateTime? otpExpiresAtUtc,
+        DateTime now)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+            return "Informe o e-mail vinculado ao link.";
+        if (string.IsNullOrWhiteSpace(recipientEmail)
+            || !string.Equals(email.Trim(), recipientEmail, StringComparison.OrdinalIgnoreCase))
+        {
+            return "E-mail ou código inválido.";
+        }
+        if (string.IsNullOrWhiteSpace(otpCodeHash) || !otpExpiresAtUtc.HasValue || otpExpiresAtUtc.Value <= now)
+            return "Código expirado ou não solicitado. Solicite um novo código.";
+        if (string.IsNullOrWhiteSpace(passcode) || !VerifyPasscodeHash(passcode, otpCodeHash))
+            return "Código de verificação inválido.";
+
+        return null;
+    }
+
+    private async Task<EmailSettings> ResolveEmailSettingsForScopeAsync(
+        Guid? clientId,
+        Guid? siteId,
+        CancellationToken ct)
+    {
+        if (emailSettingsResolver is null)
+            return EmailSettings.Default;
+        if (siteId.HasValue)
+            return await emailSettingsResolver.ResolveForSiteAsync(siteId.Value, ct);
+        if (clientId.HasValue)
+            return await emailSettingsResolver.ResolveForClientAsync(clientId.Value, ct);
+        return await emailSettingsResolver.ResolveServerAsync(ct);
+    }
+
+    private async Task<(bool Sent, string Message)> SendLinkCreatedEmailAsync(
+        bool isUpload,
+        string shortCode,
+        string title,
+        string? description,
+        string recipientEmail,
+        bool requirePasscode,
+        FileLinkPasscodeMode passcodeMode,
+        DateTime expiresAtUtc,
+        Guid? clientId,
+        Guid? siteId,
+        Guid? shareLinkId,
+        Guid? uploadLinkId,
+        string? publicBaseUrl,
+        CancellationToken ct)
+    {
+        if (emailSender is null || emailSettingsResolver is null)
+            return (false, "Serviço de envio de e-mail indisponível nesta instância.");
+
+        try
+        {
+            var settings = await ResolveEmailSettingsForScopeAsync(clientId, siteId, ct);
+            var route = isUpload ? $"/download/upload/{shortCode}" : $"/download/share/{shortCode}";
+            var baseClean = string.IsNullOrWhiteSpace(publicBaseUrl) ? string.Empty : publicBaseUrl.TrimEnd('/');
+            var linkUrl = string.IsNullOrEmpty(baseClean) ? route : $"{baseClean}{route}";
+
+            var actionLabel = isUpload ? "enviar arquivos" : "baixar os arquivos";
+            var subject = isUpload
+                ? $"Solicitação de envio de arquivos: {title}"
+                : $"Arquivos compartilhados com você: {title}";
+
+            var securityNote = !requirePasscode
+                ? "Este link não exige contra-senha."
+                : passcodeMode == FileLinkPasscodeMode.EmailOtp
+                    ? "Ao acessar o link, informe seu e-mail para receber um código temporário de verificação (validade de 5 minutos)."
+                    : "Este link é protegido por contra-senha informada pelo administrador.";
+
+            var htmlTemplate = """
+                <p>Olá,</p>
+                <p>Foi criado um link seguro para você <strong>{{actionLabel}}</strong>.</p>
+                <p><strong>Título:</strong> {{title}}</p>
+                <p>{{description}}</p>
+                <p><a href="{{linkUrl}}" style="display:inline-block;padding:10px 18px;background:#1f6feb;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">Acessar link</a></p>
+                <p style="font-size:12px;color:#59636e;">Ou copie e cole no navegador: {{linkUrl}}</p>
+                <p style="font-size:12px;color:#59636e;"><strong>Válido até:</strong> {{expiresAt}} (UTC)</p>
+                <p style="font-size:12px;color:#59636e;">{{securityNote}}</p>
+                """;
+
+            var textTemplate = """
+                Olá,
+                Foi criado um link seguro para você {{actionLabel}}.
+
+                Título: {{title}}
+                {{description}}
+                Acesse: {{linkUrl}}
+                Válido até: {{expiresAt}} (UTC)
+                {{securityNote}}
+                """;
+
+            var data = new Dictionary<string, object?>
+            {
+                ["actionLabel"] = actionLabel,
+                ["title"] = title,
+                ["description"] = description ?? string.Empty,
+                ["linkUrl"] = linkUrl,
+                ["expiresAt"] = expiresAtUtc.ToString("dd/MM/yyyy HH:mm"),
+                ["securityNote"] = securityNote,
+            };
+
+            var (html, text) = emailTemplateRenderer is not null
+                ? emailTemplateRenderer.RenderAsync(new EmailTemplate(subject, htmlTemplate, textTemplate), data, ct)
+                : (string.Empty, $"{title}\n{linkUrl}\n{securityNote}");
+
+            var result = await emailSender.SendAsync(
+                new EmailMessage(
+                    To: recipientEmail,
+                    Subject: subject,
+                    HtmlBody: string.IsNullOrWhiteSpace(html) ? null : html,
+                    TextBody: text,
+                    FromAddress: settings.FromAddress,
+                    FromName: settings.FromName,
+                    ReplyTo: settings.ReplyTo),
+                settings,
+                ct);
+
+            db.FileAccessLogs.Add(new FileAccessLog
+            {
+                Id = IdGenerator.NewId(),
+                EventType = result.Sent
+                    ? (isUpload ? "upload_link_email_sent" : "share_link_email_sent")
+                    : (isUpload ? "upload_link_email_failed" : "share_link_email_failed"),
+                ShareLinkId = shareLinkId,
+                UploadLinkId = uploadLinkId,
+                DetailsJson = JsonSerializer.Serialize(new
+                {
+                    recipientEmail,
+                    transport = result.Transport,
+                    error = result.Error,
+                }),
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync(ct);
+
+            if (result.Sent)
+            {
+                var isFileDrop = string.Equals(result.Transport, "file-drop", StringComparison.OrdinalIgnoreCase);
+                return (true, isFileDrop
+                    ? "E-mail gravado na caixa de saída (modo arquivo/teste)."
+                    : $"E-mail enviado para {recipientEmail}.");
+            }
+
+            return (false, result.Error ?? "Falha ao enviar notificação por e-mail.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Falha ao enviar e-mail de criação de link para {RecipientEmail}.", recipientEmail);
+            return (false, "Não foi possível enviar a notificação por e-mail.");
+        }
+    }
+
+    private async Task<(bool Sent, string? Error)> SendOtpEmailAsync(
+        bool isUpload,
+        string title,
+        string recipientEmail,
+        string code,
+        Guid? clientId,
+        Guid? siteId,
+        CancellationToken ct)
+    {
+        if (emailSender is null || emailSettingsResolver is null)
+            return (false, "Serviço de envio de e-mail indisponível nesta instância.");
+
+        try
+        {
+            var settings = await ResolveEmailSettingsForScopeAsync(clientId, siteId, ct);
+            var subject = $"Código de verificação: {title}";
+
+            var htmlTemplate = """
+                <p>Olá,</p>
+                <p>Use o código abaixo para validar seu acesso ao link <strong>{{title}}</strong> ({{kindLabel}}):</p>
+                <p style="font-size:28px;font-weight:700;letter-spacing:6px;padding:12px 16px;background:#f6f8fa;border:1px solid #d1d9e0;border-radius:8px;display:inline-block;margin:8px 0;">{{code}}</p>
+                <p style="font-size:12px;color:#59636e;">Este código é válido por <strong>5 minutos</strong> e pode ser usado apenas uma vez.</p>
+                """;
+
+            var textTemplate = """
+                Olá,
+                Use o código abaixo para validar seu acesso ao link "{{title}}" ({{kindLabel}}):
+
+                Código: {{code}}
+
+                Este código é válido por 5 minutos e pode ser usado apenas uma vez.
+                """;
+
+            var data = new Dictionary<string, object?>
+            {
+                ["title"] = title,
+                ["kindLabel"] = isUpload ? "Envio de arquivos" : "Download de arquivos",
+                ["code"] = code,
+            };
+
+            var (html, text) = emailTemplateRenderer is not null
+                ? emailTemplateRenderer.RenderAsync(new EmailTemplate(subject, htmlTemplate, textTemplate), data, ct)
+                : (string.Empty, $"Código de verificação ({title}): {code} (válido por 5 minutos)");
+
+            var result = await emailSender.SendAsync(
+                new EmailMessage(
+                    To: recipientEmail,
+                    Subject: subject,
+                    HtmlBody: string.IsNullOrWhiteSpace(html) ? null : html,
+                    TextBody: text,
+                    FromAddress: settings.FromAddress,
+                    FromName: settings.FromName,
+                    ReplyTo: settings.ReplyTo),
+                settings,
+                ct);
+
+            return (result.Sent, result.Error);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Falha ao enviar código OTP para {RecipientEmail}.", recipientEmail);
+            return (false, "Não foi possível enviar o código por e-mail.");
+        }
     }
 }

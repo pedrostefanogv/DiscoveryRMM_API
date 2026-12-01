@@ -697,11 +697,20 @@ public class AutomationTaskService : IAutomationTaskService
         foreach (var task in applicable)
         {
             AgentAutomationScriptRefDto? scriptRef = null;
+            var scriptWriteOutputToNote = false;
             if (task.ActionType == AutomationTaskActionType.RunScript && task.ScriptId.HasValue)
             {
                 scriptsById.TryGetValue(task.ScriptId.Value, out var script);
                 if (script is not null)
                 {
+                    scriptWriteOutputToNote = script.WriteOutputToNote;
+                    var defs = ScriptParameterValidator.ParseDefinitions(script.ParametersJson);
+                    var resolved = defs.Count > 0
+                        ? ScriptParameterValidator.ResolveExecutionParameters(
+                            defs.Where(d => !d.Required || !string.IsNullOrEmpty(d.DefaultValue)).ToList(),
+                            null).Values
+                        : null;
+
                     scriptRef = new AgentAutomationScriptRefDto
                     {
                         ScriptId = script.Id,
@@ -711,7 +720,9 @@ public class AutomationTaskService : IAutomationTaskService
                         ScriptType = script.ScriptType,
                         LastUpdatedAt = script.LastUpdatedAt,
                         ContentHashSha256 = ComputeHash(script.Content),
-                        Content = includeScriptContent ? script.Content : null
+                        Content = includeScriptContent ? script.Content : null,
+                        Parameters = resolved is { Count: > 0 } ? resolved : null,
+                        LogOutputToAgent = script.LogOutputToAgent
                     };
                 }
             }
@@ -734,7 +745,7 @@ public class AutomationTaskService : IAutomationTaskService
                 NotificationMode = task.NotificationMode,
                 ToastTiming = task.ToastTiming,
                 CollectorFieldDefinitionId = task.CollectorFieldDefinitionId,
-                WriteOutputToNote = task.WriteOutputToNote,
+                WriteOutputToNote = task.WriteOutputToNote || scriptWriteOutputToNote,
                 TaskRespectMaintenanceWindow = task.TaskRespectMaintenanceWindow,
                 ExecutionOrder = task.ExecutionOrder,
                 TriggerImmediate = task.TriggerImmediate,

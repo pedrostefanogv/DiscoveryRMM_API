@@ -518,9 +518,13 @@ public class AgentsController : ControllerBase
 
     [HttpPost("{id:guid}/automation/scripts/{scriptId:guid}/run-now")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
-    public async Task<IActionResult> RunAutomationScriptNow(Guid id, Guid scriptId, CancellationToken ct = default)
+    public async Task<IActionResult> RunAutomationScriptNow(
+        Guid id,
+        Guid scriptId,
+        [FromBody] Discovery.Core.DTOs.RunAutomationScriptRequest? request = null,
+        CancellationToken ct = default)
     {
-        var result = await _mediator.Send(new RunAutomationScriptCommand(id, scriptId, RequestCorrelationId()), ct);
+        var result = await _mediator.Send(new RunAutomationScriptCommand(id, scriptId, RequestCorrelationId(), request?.Parameters), ct);
         return result.Match<IActionResult>(
             success: dto => CreatedAtAction(nameof(GetCommands), new { id }, dto),
             failure: errors => errors[0].Code switch

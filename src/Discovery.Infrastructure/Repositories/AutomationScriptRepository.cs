@@ -151,6 +151,9 @@ public class AutomationScriptRepository : IAutomationScriptRepository
         existing.ScriptType = script.ScriptType;
         existing.Version = script.Version;
         existing.Content = script.Content;
+        existing.ParametersJson = script.ParametersJson;
+        existing.LogOutputToAgent = script.LogOutputToAgent;
+        existing.WriteOutputToNote = script.WriteOutputToNote;
         existing.IsActive = script.IsActive;
         existing.LastUpdatedAt = DateTime.UtcNow;
         existing.UpdatedAt = DateTime.UtcNow;

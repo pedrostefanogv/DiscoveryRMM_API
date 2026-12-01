@@ -12,6 +12,9 @@ public sealed record CreateAutomationScriptCommand(
     string Content,
     bool IsActive,
     Guid? ClientId = null,
+    IReadOnlyList<ScriptParameterDefinitionDto>? Parameters = null,
+    bool LogOutputToAgent = false,
+    bool WriteOutputToNote = false,
     string? ChangedBy = null,
     string? IpAddress = null,
     string? CorrelationId = null
@@ -25,6 +28,9 @@ public sealed record UpdateAutomationScriptCommand(
     string Version,
     string Content,
     bool IsActive,
+    IReadOnlyList<ScriptParameterDefinitionDto>? Parameters = null,
+    bool LogOutputToAgent = false,
+    bool WriteOutputToNote = false,
     string? Reason = null,
     string? ChangedBy = null,
     string? IpAddress = null,
@@ -38,3 +44,15 @@ public sealed record DeleteAutomationScriptCommand(
     string? IpAddress = null,
     string? CorrelationId = null
 ) : ICommand<Result<VoidResult>>;
+
+public sealed record TestAutomationScriptCommand(
+    Guid AgentId,
+    Guid? ScriptId,
+    string? Name,
+    AutomationScriptType ScriptType,
+    string Content,
+    IReadOnlyList<ScriptParameterDefinitionDto>? ParameterDefinitions,
+    Dictionary<string, object?>? Parameters,
+    bool DryRun = true,
+    int? TimeoutSeconds = 120
+) : ICommand<Result<TestAutomationScriptDispatchDto>>;

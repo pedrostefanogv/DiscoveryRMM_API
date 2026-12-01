@@ -1,5 +1,7 @@
 using Discovery.Core.Configuration;
 using Discovery.Core.Enums;
+using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
 
 namespace Discovery.Core.Entities;
 
@@ -219,4 +221,62 @@ public class SiteConfiguration
     /// permanece apenas para histórico; uma migração futura pode removê-la.
     /// </summary>
     public string? McpToolPolicyJson { get; set; } = string.Empty;
+
+    // ============ Envio de e-mail (SMTP) — herda do cliente/servidor ============
+
+    /// <summary>Kill switch do envio de e-mail neste nível (null = herda).</summary>
+    public bool? EmailEnabled { get; set; }
+
+    /// <summary>
+    /// BLOB de configuração SMTP deste nível (JSON, ver
+    /// <see cref="Discovery.Core.ValueObjects.EmailSettingsOverride"/>).
+    /// null/vazio = herda integralmente; preenchido = sobrescreve apenas os
+    /// campos presentes (merge campo a campo). NUNCA contém senha/token — os
+    /// segredos ficam nas colunas cifradas e o blob é gravado por
+    /// <c>EmailSettingsCatalog.ToPersistedJson</c>.
+    /// </summary>
+    public string? EmailSettingsJson { get; set; }
+
+    /// <summary>Modo de teste do envio neste nível (null = herda; o default global nasce true).</summary>
+    public bool? EmailTestModeEnabled { get; set; }
+
+    /// <summary>Destinatários do modo de teste (CSV) neste nível (null = herda).</summary>
+    public string? EmailTestRecipients { get; set; }
+
+    /// <summary>Remetente padrão deste nível (null = herda).</summary>
+    public string? EmailDefaultFromAddress { get; set; }
+
+    /// <summary>Teto de envios por minuto neste nível (null = herda; 0 = sem limite).</summary>
+    public int? EmailRateLimitPerMinute { get; set; }
+
+    /// <summary>Liberação de transporte sem TLS neste nível (null = herda).</summary>
+    public bool? EmailAllowInsecureTransport { get; set; }
+
+    /// <summary>
+    /// Usuário SMTP cifrado em repouso deste nível (ISecretProtector, "enc:v1:").
+    /// [JsonIgnore] porque a entidade é projetada inteira para o browser e
+    /// copiada no export/import.
+    /// </summary>
+    [JsonIgnore]
+    public string? EmailUsernameEncrypted { get; set; }
+
+    /// <summary>Senha SMTP cifrada em repouso deste nível. Write-only.</summary>
+    [JsonIgnore]
+    public string? EmailPasswordEncrypted { get; set; }
+
+    /// <summary>Token de API/OAuth2 cifrado em repouso deste nível. Write-only.</summary>
+    [JsonIgnore]
+    public string? EmailApiTokenEncrypted { get; set; }
+
+    /// <summary>Somente leitura: há usuário SMTP configurado neste nível. Não persistido.</summary>
+    [NotMapped]
+    public bool EmailUsernameConfigured { get; set; }
+
+    /// <summary>Somente leitura: há senha SMTP configurada neste nível. Não persistido.</summary>
+    [NotMapped]
+    public bool EmailPasswordConfigured { get; set; }
+
+    /// <summary>Somente leitura: há token de API de e-mail configurado neste nível. Não persistido.</summary>
+    [NotMapped]
+    public bool EmailApiTokenConfigured { get; set; }
 }

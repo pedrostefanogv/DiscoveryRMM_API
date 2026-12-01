@@ -1533,6 +1533,219 @@ public class ManagedFilesAndLinksTests
         });
     }
 
+    [Test]
+    public async Task FileLinkService_EmailBoundLink_SendsNotificationAndEnforcesFiveMinuteOtp()
+    {
+        await using var db = CreateDb();
+        var file = MakeFile("manual-seguro", FileScope.Global, null, null, FileVisibility.Private);
+        db.ManagedFiles.Add(file);
+        await db.SaveChangesAsync();
+
+        var storage = new InMemoryStubStorage();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Jwt:Secret"] = "test-secret-key-for-otp-tests-123456789"
+        }).Build();
+        var emailSender = new StubEmailSender();
+        var emailResolver = new StubEmailSettingsResolver();
+        var templateRenderer = new Discovery.Infrastructure.Services.Email.EmailTemplateRenderer();
+
+        var linkService = new FileLinkService(
+            db,
+            new StubStorageFactory(storage),
+            config,
+            NullLogger<FileLinkService>.Instance,
+            notificationService: null,
+            emailSender: emailSender,
+            emailSettingsResolver: emailResolver,
+            emailTemplateRenderer: templateRenderer);
+
+        // 1. Share Link com notificação e OTP por e-mail
+        var share = await linkService.CreateShareLinkAsync(new CreateShareLinkRequest(
+            Title: "Relatório Confidencial",
+            Message: "Acesse os arquivos.",
+            ClientId: null,
+            SiteId: null,
+            FileIds: [file.Id],
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(1),
+            RequirePasscode: true,
+            Passcode: null,
+            MaxDownloads: null,
+            RecipientEmail: "cliente@empresa.com.br",
+            NotifyByEmail: true,
+            PasscodeMode: FileLinkPasscodeMode.EmailOtp), "admin", publicBaseUrl: "https://rmm.empresa.com.br");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(share.RecipientEmail, Is.EqualTo("cliente@empresa.com.br"));
+            Assert.That(share.PasscodeMode, Is.EqualTo(FileLinkPasscodeMode.EmailOtp));
+            Assert.That(share.EmailNotificationSent, Is.True);
+            Assert.That(emailSender.SentMessages, Has.Count.EqualTo(1));
+            Assert.That(emailSender.SentMessages[0].To, Is.EqualTo("cliente@empresa.com.br"));
+            Assert.That(emailSender.SentMessages[0].TextBody, Does.Contain($"/download/share/{share.ShortCode}"));
+        });
+
+        // 2. E-mail errado não dispara OTP (anti-enumeração)
+        var mismatchOtp = await linkService.RequestShareOtpAsync(share.ShortCode, "invasor@outro.com", "1.1.1.1", "ua");
+        Assert.Multiple(() =>
+        {
+            Assert.That(mismatchOtp.Sent, Is.True);
+            Assert.That(emailSender.SentMessages, Has.Count.EqualTo(1), "não deve enviar e-mail para endereço diferente");
+        });
+
+        // 3. E-mail correto dispara código de 6 dígitos
+        var okOtp = await linkService.RequestShareOtpAsync(share.ShortCode, "cliente@empresa.com.br", "1.1.1.1", "ua");
+        Assert.Multiple(() =>
+        {
+            Assert.That(okOtp.Sent, Is.True);
+            Assert.That(okOtp.ExpiresInSeconds, Is.EqualTo(300));
+            Assert.That(emailSender.SentMessages, Has.Count.EqualTo(2));
+        });
+
+        var otpBody = emailSender.SentMessages[1].TextBody ?? "";
+        var match = System.Text.RegularExpressions.Regex.Match(otpBody, @"\b(\d{6})\b");
+        Assert.That(match.Success, Is.True, "o e-mail de OTP deve conter código de 6 dígitos");
+        var code = match.Groups[1].Value;
+
+        // 4. Cooldown de 60s impede reenvio imediato
+        var cooldownResp = await linkService.RequestShareOtpAsync(share.ShortCode, "cliente@empresa.com.br", "1.1.1.1", "ua");
+        Assert.That(cooldownResp.Sent, Is.False);
+        Assert.That(cooldownResp.ResendAfterSeconds, Is.GreaterThan(0));
+
+        // 5. Código correto + e-mail correto libera sessão e invalida o OTP (uso único)
+        var verifyOk = await linkService.VerifySharePasscodeAsync(share.ShortCode, code, "1.1.1.1", "ua", email: "cliente@empresa.com.br");
+        Assert.That(verifyOk.Valid, Is.True);
+        Assert.That(verifyOk.SessionToken, Is.Not.Null.And.Not.Empty);
+
+        var verifyReuse = await linkService.VerifySharePasscodeAsync(share.ShortCode, code, "1.1.1.1", "ua", email: "cliente@empresa.com.br");
+        Assert.That(verifyReuse.Valid, Is.False, "OTP não pode ser reutilizado");
+
+        // 6. Upload Link com OTP expirado (> 5 min) deve falhar
+        var upload = await linkService.CreateUploadLinkAsync(new CreateUploadLinkRequest(
+            Title: "Envio Seguro",
+            Description: null,
+            ClientId: null,
+            SiteId: null,
+            TargetFolderPath: "/recebidos",
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(1),
+            RequirePasscode: true,
+            Passcode: null,
+            AllowMultiple: true,
+            MaxFiles: 5,
+            MaxFileSizeBytes: 10_000_000,
+            MaxTotalSizeBytes: 50_000_000,
+            AllowedExtensions: null,
+            AllowedMimeTypes: null,
+            FileRetentionDays: 30,
+            NotifyOnUpload: true,
+            RecipientEmail: "fornecedor@empresa.com.br",
+            NotifyByEmail: false,
+            PasscodeMode: FileLinkPasscodeMode.EmailOtp), "admin");
+
+        var uploadOtp = await linkService.RequestUploadOtpAsync(upload.ShortCode, "fornecedor@empresa.com.br", "2.2.2.2", "ua");
+        Assert.That(uploadOtp.Sent, Is.True);
+        var uploadCodeMatch = System.Text.RegularExpressions.Regex.Match(emailSender.SentMessages[2].TextBody ?? "", @"\b(\d{6})\b");
+        Assert.That(uploadCodeMatch.Success, Is.True);
+
+        var entity = await db.FileUploadLinks.FirstAsync(l => l.Id == upload.Id);
+        entity.OtpExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+
+        var expiredVerify = await linkService.VerifyUploadPasscodeAsync(
+            upload.ShortCode, uploadCodeMatch.Groups[1].Value, "2.2.2.2", "ua", email: "fornecedor@empresa.com.br");
+        Assert.That(expiredVerify.Valid, Is.False);
+        Assert.That(expiredVerify.Error, Does.Contain("expirado"));
+    }
+
+    [Test]
+    public async Task FileLinkService_OtpSendFailure_DoesNotTriggerCooldown_AndUpdateEnforcesPasscodeConsistency()
+    {
+        await using var db = CreateDb();
+        var file = MakeFile("contrato", FileScope.Global, null, null, FileVisibility.Private);
+        db.ManagedFiles.Add(file);
+        await db.SaveChangesAsync();
+
+        var storage = new InMemoryStubStorage();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Jwt:Secret"] = "test-secret-key-for-otp-failure-tests-12345"
+        }).Build();
+        var emailSender = new StubEmailSender { ShouldFail = true };
+        var emailResolver = new StubEmailSettingsResolver();
+        var templateRenderer = new Discovery.Infrastructure.Services.Email.EmailTemplateRenderer();
+
+        var linkService = new FileLinkService(
+            db,
+            new StubStorageFactory(storage),
+            config,
+            NullLogger<FileLinkService>.Instance,
+            notificationService: null,
+            emailSender: emailSender,
+            emailSettingsResolver: emailResolver,
+            emailTemplateRenderer: templateRenderer);
+
+        var share = await linkService.CreateShareLinkAsync(new CreateShareLinkRequest(
+            Title: "Contrato OTP",
+            Message: null,
+            ClientId: null,
+            SiteId: null,
+            FileIds: [file.Id],
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(1),
+            RequirePasscode: true,
+            Passcode: null,
+            MaxDownloads: null,
+            RecipientEmail: "cliente@empresa.com.br",
+            NotifyByEmail: false,
+            PasscodeMode: FileLinkPasscodeMode.EmailOtp), "admin");
+
+        // 1. Falha no envio SMTP não deve acionar cooldown de 60s
+        var firstAttempt = await linkService.RequestShareOtpAsync(share.ShortCode, "cliente@empresa.com.br", "1.1.1.1", "ua");
+        Assert.That(firstAttempt.Sent, Is.False);
+        Assert.That(firstAttempt.ResendAfterSeconds, Is.Zero);
+
+        // 2. Recuperado o SMTP, nova tentativa imediata deve funcionar
+        emailSender.ShouldFail = false;
+        var secondAttempt = await linkService.RequestShareOtpAsync(share.ShortCode, "cliente@empresa.com.br", "1.1.1.1", "ua");
+        Assert.That(secondAttempt.Sent, Is.True);
+
+        // 3. Mudar de EmailOtp para StaticPasscode sem informar Passcode deve falhar
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.UpdateShareLinkAsync(
+                share.Id,
+                new UpdateShareLinkRequest(PasscodeMode: FileLinkPasscodeMode.StaticPasscode),
+                "admin"));
+    }
+
+    private sealed class StubEmailSender : IEmailSender
+    {
+        public bool ShouldFail { get; set; }
+        public List<EmailMessage> SentMessages { get; } = [];
+
+        public Task<EmailSendResult> SendAsync(EmailMessage message, EmailSettings settings, CancellationToken ct = default)
+        {
+            if (ShouldFail)
+                return Task.FromResult(new EmailSendResult(false, "smtp", null, "SMTP indisponível", true));
+
+            SentMessages.Add(message);
+            return Task.FromResult(new EmailSendResult(true, "smtp", "<test@local>", null, false));
+        }
+    }
+
+    private sealed class StubEmailSettingsResolver : IEmailSettingsResolver
+    {
+        private static readonly EmailSettings Active = EmailSettings.Default with
+        {
+            Enabled = true,
+            Host = "smtp.local",
+            Port = 587,
+            FromAddress = "no-reply@local.test"
+        };
+
+        public Task<EmailSettings> ResolveServerAsync(CancellationToken ct = default) => Task.FromResult(Active);
+        public Task<EmailSettings> ResolveForClientAsync(Guid clientId, CancellationToken ct = default) => Task.FromResult(Active);
+        public Task<EmailSettings> ResolveForSiteAsync(Guid siteId, CancellationToken ct = default) => Task.FromResult(Active);
+    }
+
     private static ManagedFile MakeFile(string name, FileScope scope, Guid? clientId, Guid? siteId, FileVisibility vis) => new()
     {
         Id = Guid.NewGuid(),

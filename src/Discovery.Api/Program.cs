@@ -227,6 +227,83 @@ builder.Services.AddHttpClient("AiModelCatalog", client =>
 // Generic HttpClient for other services
 builder.Services.AddHttpClient();
 
+// ── Envio de e-mail (SMTP) ─────────────────────────────────────────────────
+// A descoberta automática (Thunderbird autoconfig / Microsoft Autodiscover) fala
+// com servidores de TERCEIROS, muitos deles lentos ou sem resposta: um timeout
+// curto e um cliente próprio isolam esse tráfego do HttpClient genérico (que tem
+// 100 s de timeout e é compartilhado com o resto da API).
+//
+// AllowAutoRedirect=false é OBRIGATÓRIO: o M3 segue os redirects à mão para
+// revalidar o HOST de destino. Deixar o handler seguir sozinho abriria a porta
+// para um domínio malicioso redirecionar a descoberta para um host arbitrário
+// (e o certificado validado seria o do host errado).
+builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailAutoconfigService, Discovery.Infrastructure.Services.Email.EmailAutoconfigService>();
+builder.Services.AddHttpClient(Discovery.Infrastructure.Services.Email.EmailAutoconfigService.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(4);
+    // Sem cookies e sem credencial implícita: a descoberta consulta informação
+    // pública e não mantém sessão com o provedor.
+    client.DefaultRequestHeaders.Add("User-Agent", "DiscoveryRMM-EmailAutoconfig/1.0");
+})
+.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+{
+    // O M3 segue os redirects À MÃO para revalidar o HOST de destino. Deixar o
+    // handler seguir sozinho abriria a porta para um domínio malicioso
+    // redirecionar a descoberta para um host arbitrário — e o certificado
+    // validado acabaria sendo o do host errado.
+    AllowAutoRedirect = false,
+    UseCookies = false,
+});
+
+// Envio: o IEmailSender registrado é o ROTEADOR, que decide entre SMTP e caixa de
+// saída em arquivo (e aplica test-mode + rate limit). Os senders concretos ficam
+// registrados para quem precisa deles explicitamente.
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.SmtpEmailSender>();
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.FileDropEmailSender>();
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.EmailTemplateRenderer>();
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.EmailRateLimiter>();
+builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailTemplateRenderer>(sp =>
+    sp.GetRequiredService<Discovery.Infrastructure.Services.Email.EmailTemplateRenderer>());
+builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailSender>(sp =>
+    sp.GetRequiredService<Discovery.Infrastructure.Services.Email.EmailSenderRouter>());
+
+// Política de entrega (test-mode/rate-limit/allowlist) do ESCOPO SERVIDOR.
+//
+// A interface é SÍNCRONA (o roteador lê TestModeEnabled/TestRecipients como
+// propriedade, e ele precisa poder rodar sem banco nos testes), mas a leitura da
+// configuração é ASSÍNCRONA (EF Core/Redis). Duas armadilhas foram evitadas aqui:
+//
+//  1) GetAwaiter().GetResult() no thread do request: deadlock em qualquer host
+//     com SynchronizationContext.
+//  2) Task.Run(...).GetAwaiter().GetResult(): NÃO resolve o problema e cria um
+//     pior. A lambda captura o provedor SCOPED (sp) e resolve o repositório
+//     DENTRO do Task.Run, ou seja, o DbContext (não thread-safe, scoped) passa a
+//     ser criado/usado num thread do pool enquanto o resto do request continua no
+//     thread original — uso concorrente do MESMO DbContext, que é exatamente o
+//     que o EF Core proíbe (origem clássica de "A second operation was started
+//     on this context").
+//
+// A solução é não bloquear: a fábrica só MONTA um resolvedor preguiçoso, e quem
+// espera por await é o caminho ASSÍNCRONO do roteador (EnsureResolvedAsync, antes
+// de decidir o transporte). Enquanto ninguém pediu a política, nenhum I/O ocorre.
+builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailDeliveryPolicy>(sp =>
+    new Discovery.Infrastructure.Services.Email.EmailDeliveryPolicyResolver(
+        () => sp.GetRequiredService<Discovery.Core.Interfaces.IServerConfigurationRepository>()
+            .GetOrCreateDefaultAsync()));
+
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.EmailSenderRouter>();
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.EmailSecretCodec>();
+
+// Opções de processo do subsistema de e-mail. O ContentRoot precisa vir do host:
+// sem ele o diretório da caixa de saída (caminho relativo no appsettings) cairia
+// no diretório ATUAL do processo — funciona por acaso no host ASP.NET Core e
+// quebra em qualquer outro host (teste, worker, serviço).
+builder.Services.Configure<Discovery.Core.Configuration.EmailOptions>(options =>
+{
+    builder.Configuration.GetSection(Discovery.Core.Configuration.EmailOptions.SectionName).Bind(options);
+    options.ContentRoot = builder.Environment.ContentRootPath;
+});
+
 // Web Push: o HttpClient padrao tem timeout de 100s, alto demais para um envio
 // best-effort contra FCM/Mozilla/Apple/WNS.
 builder.Services.AddHttpClient(WebPushSender.WebPushHttpClientName, client =>

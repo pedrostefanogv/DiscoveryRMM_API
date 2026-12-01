@@ -13,7 +13,7 @@ namespace Discovery.Infrastructure.Services;
 /// Valores null em Client/Site são preenchidos pelo nível superior.
 /// Usa Redis com TTL curto para performance no hot path dos agents.
 /// </summary>
-public class ConfigurationResolver : IConfigurationResolver
+public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResolver
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private const string ResolvedSiteCachePrefix = "config:resolved:site:";
@@ -297,6 +297,65 @@ public class ConfigurationResolver : IConfigurationResolver
         var backgroundSource = ResolveObjectSource(
             "BackgroundProcessingSettingsJson", blocked, null, client?.BackgroundProcessingSettingsJson);
 
+        // Envio de e-mail (servidor → cliente → site). Duas peças SEPARADAS, de
+        // propósito:
+        //   1) o BLOB (EmailSettingsJson) é mesclado CAMPO A CAMPO — um site que
+        //      só quer trocar a porta não precisa redeclarar host/usuário/from;
+        //   2) os escalares herdáveis (kill switch, test-mode, rate limit,
+        //      allow-insecure, from padrão) seguem a herança dura do produto
+        //      (site ?? cliente ?? servidor), como qualquer outro booleano.
+        //
+        // O kill switch é resolvido à parte do blob porque são fontes diferentes:
+        // desligar o e-mail num site não deve apagar a configuração de SMTP que ele
+        // já tinha (a UI de locks/herança já exibe os dois).
+        var emailBlob = ResolveEmailBlob(
+            site?.EmailSettingsJson, client?.EmailSettingsJson, server.EmailSettingsJson);
+        var emailBlobSource = ResolveObjectSource("EmailSettingsJson", blocked, site?.EmailSettingsJson, client?.EmailSettingsJson);
+        var emailEnabledFlag = ResolveValue(
+            "EmailEnabled", blocked, site?.EmailEnabled, client?.EmailEnabled, server.EmailEnabled);
+        var emailTestMode = ResolveValue(
+            "EmailTestModeEnabled", blocked, site?.EmailTestModeEnabled, client?.EmailTestModeEnabled, server.EmailTestModeEnabled);
+        var emailTestRecipients = ResolveStringValue(
+            "EmailTestRecipients", blocked, site?.EmailTestRecipients, client?.EmailTestRecipients, server.EmailTestRecipients);
+        var emailDefaultFrom = ResolveStringValue(
+            "EmailDefaultFromAddress", blocked, site?.EmailDefaultFromAddress, client?.EmailDefaultFromAddress, server.EmailDefaultFromAddress);
+        var emailRateLimit = ResolveValue(
+            "EmailRateLimitPerMinute", blocked,
+            site?.EmailRateLimitPerMinute, client?.EmailRateLimitPerMinute, server.EmailRateLimitPerMinute);
+        var emailAllowInsecure = ResolveValue(
+            "EmailAllowInsecureTransport", blocked,
+            site?.EmailAllowInsecureTransport, client?.EmailAllowInsecureTransport, server.EmailAllowInsecureTransport);
+
+        // Segredos: cada nível tem os seus; o mais específico que TIVER valor vence
+        // (não é merge campo a campo — a credencial é uma unidade, como no WebRTC).
+        var emailSecrets = ResolveEmailSecrets(site, client, server);
+
+        // FromAddress padrão do escopo entra como fallback SÓ quando o blob não
+        // define um: é o "from" que o operador preencheu no campo simples da tela.
+        var email = emailBlob with
+        {
+            // A COLUNA herdável (EmailEnabled) é a fonte de verdade do kill switch.
+            // O "enabled" dentro do JSONB é detalhe do blob e NÃO entra em AND com
+            // ela: quem liga/desliga na tela mexe na coluna, e AND-ar com um blob
+            // que nunca declarou "enabled" deixaria o envio eternamente desligado —
+            // o operador ligaria, salvaria e nada mudaria. Mesmo padrão já adotado
+            // para ChatAIEnabled/KnowledgeBaseEnabled vs. o JSON de IA (incidente
+            // 28/11/2026): a coluna é a verdade, o JSON carrega o resto.
+            Enabled = emailEnabledFlag.Value,
+            AllowInsecureTransport = emailAllowInsecure.Value || emailBlob.AllowInsecureTransport,
+            Username = string.IsNullOrWhiteSpace(emailSecrets.Username) ? emailBlob.Username : emailSecrets.Username,
+            Password = emailSecrets.Password ?? emailBlob.Password,
+            ApiToken = emailSecrets.ApiToken ?? emailBlob.ApiToken,
+            FromAddress = string.IsNullOrWhiteSpace(emailBlob.FromAddress) && !string.IsNullOrWhiteSpace(emailDefaultFrom.Value)
+                ? emailDefaultFrom.Value.ToLowerInvariant()
+                : emailBlob.FromAddress,
+        };
+        // O BLOB guardado não traz segredo (contrato: coluna própria, cifrada) —
+        // se trouxer, é lixo de import legado e o valor da coluna é a verdade.
+        var emailSource = emailEnabledFlag.Source != ConfigurationPriorityType.Global || emailBlobSource != ConfigurationPriorityType.Global
+            ? (emailEnabledFlag.Source == ConfigurationPriorityType.Block ? ConfigurationPriorityType.Block : emailBlobSource)
+            : ConfigurationPriorityType.Global;
+
         var resolved = new ResolvedConfiguration
         {
             SiteId = siteId,
@@ -342,6 +401,8 @@ public class ConfigurationResolver : IConfigurationResolver
             AgentUpdate = agentUpdate,
             AIIntegration = ai,
             BackgroundProcessing = backgroundProcessing,
+            Email = email,
+            EmailEnabled = email.Enabled,
             BlockedFields = blocked.OrderBy(x => x).ToArray(),
         };
 
@@ -386,9 +447,94 @@ public class ConfigurationResolver : IConfigurationResolver
         resolved.Inheritance["AgentUpdate"] = (int)agentUpdateSource;
         resolved.Inheritance["AIIntegration"] = (int)aiSource;
         resolved.Inheritance["BackgroundProcessing"] = (int)backgroundSource;
+        // Origem do bloco de e-mail: o mais específico que DEFINIU o blob vence.
+        // O kill switch tem a própria entrada logo abaixo porque é coluna
+        // separada do blob — é comum um site desligar o envio sem tocar no SMTP.
+        resolved.Inheritance["EmailSettings"] = (int)emailSource;
+        resolved.Inheritance["EmailSettingsJson"] = (int)emailBlobSource;
+        resolved.Inheritance["EmailEnabled"] = (int)emailEnabledFlag.Source;
+        resolved.Inheritance["EmailTestModeEnabled"] = (int)emailTestMode.Source;
+        resolved.Inheritance["EmailTestRecipients"] = (int)emailTestRecipients.Source;
+        resolved.Inheritance["EmailDefaultFromAddress"] = (int)emailDefaultFrom.Source;
+        resolved.Inheritance["EmailRateLimitPerMinute"] = (int)emailRateLimit.Source;
+        resolved.Inheritance["EmailAllowInsecureTransport"] = (int)emailAllowInsecure.Source;
 
         return resolved;
     }
+
+    /// <summary>
+    /// Resolve o BLOB de e-mail por MERGE CAMPO A CAMPO (servidor → cliente → site).
+    ///
+    /// Diferente da allowlist de proxy e da política de WebRTC — que são
+    /// substituídas por INTEIRO porque são unidades de política impossíveis de
+    /// auditar em pedaços — aqui o merge é o comportamento esperado: um site que
+    /// quer só trocar a porta do SMTP não deveria precisar redeclarar host,
+    /// usuário e remetente (e, ao redeclarar, ficaria congelado se o servidor
+    /// mudasse o host depois).
+    ///
+    /// Os segredos NÃO participam do merge: o JSONB nunca os contém (moram em
+    /// coluna cifrada própria), então o merge deles é feito em separado por
+    /// <see cref="ResolveEmailSecrets"/>.
+    /// </summary>
+    private static EmailSettings ResolveEmailBlob(string? siteJson, string? clientJson, string serverJson)
+    {
+        // Base = servidor (blob completo, campos não informados ficam nulos).
+        var merged = EmailSettingsMerger.Merge(
+            EmailSettingsCatalog.FromPersistedJson(serverJson), (EmailSettingsOverride?)null);
+
+        // Cada override é mesclado sobre o resultado do nível anterior, para que
+        // um campo definido só no cliente continue valendo quando o site declara
+        // um override parcial.
+        var clientOverride = EmailSettingsCatalog.OverrideFromPersistedJson(clientJson);
+        if (clientOverride is not null)
+            merged = EmailSettingsMerger.Merge(merged, clientOverride);
+
+        var siteOverride = EmailSettingsCatalog.OverrideFromPersistedJson(siteJson);
+        if (siteOverride is not null)
+            merged = EmailSettingsMerger.Merge(merged, siteOverride);
+
+        return merged;
+    }
+
+    /// <summary>
+    /// Resolve os SEGREDOS de e-mail do escopo mais específico que os TIVER.
+    ///
+    /// Regra "do mais específico para o mais genérico", por campo: um site que
+    /// definiu senha própria usa a dele; se não, cai na do cliente; se não, na do
+    /// servidor. É a mesma semântica da credencial de TURN — a credencial é uma
+    /// unidade, e ninguém espera que a senha venha de um nível e o usuário de
+    /// outro (isso produziria AUTH recusado sem pista do motivo).
+    ///
+    /// Devolve os valores JÁ DESCRIPTOGRAFADOS: quem consome isto é o envio.
+    /// </summary>
+    private EmailSecrets ResolveEmailSecrets(
+        SiteConfiguration? site, ClientConfiguration? client, ServerConfiguration server)
+    {
+        // Primeiro nível (site → cliente → servidor) que tem a senha ou o token
+        // decide o PAR usuário+senha; o usuário acompanha para não desalinhar.
+        foreach (var candidate in new[]
+        {
+            (Username: site?.EmailUsernameEncrypted, Password: site?.EmailPasswordEncrypted, Token: site?.EmailApiTokenEncrypted),
+            (Username: client?.EmailUsernameEncrypted, Password: client?.EmailPasswordEncrypted, Token: client?.EmailApiTokenEncrypted),
+            (Username: server.EmailUsernameEncrypted, Password: server.EmailPasswordEncrypted, Token: server.EmailApiTokenEncrypted),
+        })
+        {
+            var password = _secretProtector.UnprotectOrSelf(candidate.Password);
+            var token = _secretProtector.UnprotectOrSelf(candidate.Token);
+            if (string.IsNullOrWhiteSpace(password) && string.IsNullOrWhiteSpace(token))
+                continue;
+
+            return new EmailSecrets(_secretProtector.UnprotectOrSelf(candidate.Username), password, token);
+        }
+
+        // Nenhum nível tem senha/token: ainda assim devolvemos o usuário, porque
+        // servidores internos podem autenticar por IP/rede sem credencial.
+        var fallbackUser = _secretProtector.UnprotectOrSelf(server.EmailUsernameEncrypted);
+        return new EmailSecrets(fallbackUser, null, null);
+    }
+
+    /// <summary>Segredos de e-mail já descriptografados (nunca serializar/logar).</summary>
+    private sealed record EmailSecrets(string? Username, string? Password, string? ApiToken);
 
     /// <summary>
     /// Sanitiza o teto global herdável de chamadas de tools MCP
@@ -443,6 +589,104 @@ public class ConfigurationResolver : IConfigurationResolver
         var client = await _clientRepo.GetByClientIdAsync(clientId.Value);
         return ResolveBackgroundProcessing(client?.BackgroundProcessingSettingsJson, server.BackgroundProcessingSettingsJson);
     }
+
+    // ============ IEmailSettingsResolver (consumidores não-HTTP) ============
+
+    /// <summary>
+    /// Configuração EFETIVA de e-mail no escopo do servidor, com segredos já
+    /// descriptografados. É a base da herança dos outros dois métodos.
+    /// </summary>
+    public async Task<EmailSettings> ResolveServerAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var server = await _serverRepo.GetOrCreateDefaultAsync();
+        return BuildEmailForScope(server, null, null);
+    }
+
+    /// <summary>
+    /// Configuração EFETIVA de e-mail de um cliente (servidor → cliente). Cliente
+    /// sem configuração ou inexistente herda o servidor integralmente.
+    /// </summary>
+    public async Task<EmailSettings> ResolveForClientAsync(Guid clientId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var server = await _serverRepo.GetOrCreateDefaultAsync();
+        var client = await _clientRepo.GetByClientIdAsync(clientId);
+        return BuildEmailForScope(server, client, null);
+    }
+
+    /// <summary>
+    /// Configuração EFETIVA de e-mail de um site (servidor → cliente → site).
+    /// O cliente é descoberto a partir do próprio site: o chamador só tem o id do
+    /// site (é o que o agent conhece) e não deveria precisar de uma segunda
+    /// consulta para saber de qual cliente ele herda.
+    /// </summary>
+    public async Task<EmailSettings> ResolveForSiteAsync(Guid siteId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var server = await _serverRepo.GetOrCreateDefaultAsync();
+        var site = await _siteRepo.GetBySiteIdAsync(siteId);
+
+        ClientConfiguration? client = null;
+        var clientId = site?.ClientId;
+        if (site is null)
+        {
+            // Site sem configuração própria ainda pode ter cliente (e o site pode
+            // não existir mais): resolve o cliente pela entidade do site.
+            var siteEntity = await _siteRepository.GetByIdAsync(siteId);
+            clientId = siteEntity?.ClientId;
+        }
+
+        if (clientId.HasValue)
+            client = await _clientRepo.GetByClientIdAsync(clientId.Value);
+
+        return BuildEmailForScope(server, client, site);
+    }
+
+    /// <summary>
+    /// Monta o <see cref="EmailSettings"/> efetivo de um escopo combinando as duas
+    /// metades: o BLOB mesclado (herança campo a campo) e os escalares herdáveis
+    /// (kill switch, test-mode, rate limit, allow-insecure, from padrão), mais os
+    /// segredos do nível mais específico que os tiver.
+    ///
+    /// É o MESMO cálculo feito dentro de <see cref="BuildResolved"/> — duplicado
+    /// de propósito, e não extraído: BuildResolved roda no hot path do agent com o
+    /// cache de 5 min, enquanto este caminho atende jobs e serviços de background
+    /// que precisam do valor FRESCO (ex.: enviar um e-mail logo após o operador
+    /// salvar a configuração). Compartilhar o método criaria acoplamento entre os
+    /// dois tempos de vida do cache.
+    /// </summary>
+    private EmailSettings BuildEmailForScope(
+        ServerConfiguration server, ClientConfiguration? client, SiteConfiguration? site)
+    {
+        var blob = ResolveEmailBlob(site?.EmailSettingsJson, client?.EmailSettingsJson, server.EmailSettingsJson);
+        var secrets = ResolveEmailSecrets(site, client, server);
+
+        var enabled = site?.EmailEnabled ?? client?.EmailEnabled ?? server.EmailEnabled;
+        var allowInsecure = site?.EmailAllowInsecureTransport
+            ?? client?.EmailAllowInsecureTransport
+            ?? server.EmailAllowInsecureTransport;
+        var defaultFrom = FirstNonEmpty(
+            site?.EmailDefaultFromAddress, client?.EmailDefaultFromAddress, server.EmailDefaultFromAddress);
+
+        return blob with
+        {
+            // Mesma regra do BuildResolved: a coluna herdável manda no kill switch
+            // (mais específico que a definiu vence; o blob não participa).
+            Enabled = enabled,
+            AllowInsecureTransport = allowInsecure || blob.AllowInsecureTransport,
+            Username = string.IsNullOrWhiteSpace(secrets.Username) ? blob.Username : secrets.Username,
+            Password = secrets.Password ?? blob.Password,
+            ApiToken = secrets.ApiToken ?? blob.ApiToken,
+            FromAddress = string.IsNullOrWhiteSpace(blob.FromAddress) && !string.IsNullOrWhiteSpace(defaultFrom)
+                ? defaultFrom!.Trim().ToLowerInvariant()
+                : blob.FromAddress,
+        };
+    }
+
+    /// <summary>Primeiro valor não-vazio da cadeia (site → cliente → servidor).</summary>
+    private static string? FirstNonEmpty(params string?[] values) =>
+        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 
     /// <summary>
     /// Resolve a allowlist de proxy (site ?? cliente ?? servidor), substituindo

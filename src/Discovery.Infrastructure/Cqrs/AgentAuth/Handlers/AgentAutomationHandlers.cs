@@ -147,7 +147,11 @@ public sealed class AckAutomationExecutionHandler(
 }
 
 public sealed class CompleteAutomationExecutionHandler(
-    IAutomationExecutionReportRepository reportRepo
+    IAutomationExecutionReportRepository reportRepo,
+    IAutomationScriptService? scriptService = null,
+    ILoggingService? loggingService = null,
+    IAgentRepository? agentRepo = null,
+    ISiteRepository? siteRepo = null
 ) : IRequestHandler<CompleteAutomationExecutionCommand, Result<VoidResult>>
 {
     public async Task<Result<VoidResult>> Handle(CompleteAutomationExecutionCommand cmd, CancellationToken ct)
@@ -174,6 +178,24 @@ public sealed class CompleteAutomationExecutionHandler(
             payload.MetadataJson,
             DateTime.UtcNow,
             cmd.CorrelationId);
+
+        if (payload.ScriptId.HasValue)
+        {
+            await Discovery.Infrastructure.Services.ScriptExecutionLogHelper.TryLogAgentExecutionAsync(
+                cmd.AgentId,
+                payload.ScriptId,
+                cmd.CommandId,
+                executionId: null,
+                payload.Success,
+                payload.ExitCode,
+                payload.MetadataJson,
+                payload.ErrorMessage,
+                scriptService,
+                loggingService,
+                agentRepo,
+                siteRepo,
+                ct);
+        }
 
         return Result<VoidResult>.Success(VoidResult.Value);
     }

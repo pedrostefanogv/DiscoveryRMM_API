@@ -12,6 +12,9 @@ public class AutomationScriptDefinition
     public string Language => ScriptType.ToString();
     public string Version { get; set; } = "1.0.0";
     public string Content { get; set; } = string.Empty;
+    public string? ParametersJson { get; set; }
+    public bool LogOutputToAgent { get; set; }
+    public bool WriteOutputToNote { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTime? DeletedAt { get; set; }
     public DateTime LastUpdatedAt { get; set; } = DateTime.UtcNow;

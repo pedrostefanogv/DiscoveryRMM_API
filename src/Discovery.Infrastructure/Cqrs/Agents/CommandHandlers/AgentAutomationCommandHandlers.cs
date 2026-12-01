@@ -64,7 +64,25 @@ public sealed class RunAutomationTaskCommandHandler(
         if (!task.ScriptId.HasValue) throw new InvalidOperationException("Automation task has no ScriptId.");
         var script = await scriptService.GetByIdAsync(task.ScriptId.Value, includeInactive: false);
         if (script is null) throw new InvalidOperationException("Referenced automation script not found or inactive.");
-        return new AgentCommand { AgentId = agentId, CommandType = CommandType.Script, Payload = script.Content };
+
+        var resolved = ScriptParameterValidator.ResolveExecutionParameters(
+            script.Parameters.Where(p => !p.Required || !string.IsNullOrEmpty(p.DefaultValue)).ToList(),
+            null);
+
+        var payload = ScriptCommandPayloadBuilder.Build(
+            script.Id,
+            script.Name,
+            script.ScriptType,
+            script.Content,
+            script.ContentHashSha256,
+            resolved.Values,
+            resolved.SecretParameterNames,
+            task.WriteOutputToNote || script.WriteOutputToNote,
+            script.LogOutputToAgent,
+            dryRun: false,
+            structuredResult: false);
+
+        return new AgentCommand { AgentId = agentId, CommandType = CommandType.Script, Payload = payload };
     }
 
     /// <summary>
@@ -215,10 +233,39 @@ public sealed class RunAutomationScriptCommandHandler(
         var script = await scriptService.GetByIdAsync(cmd.ScriptId, includeInactive: false, ct);
         if (script is null) return Result<AutomationExecutionDto>.Failure(Error.NotFound("Automation script not found or inactive."));
 
-        var command = new AgentCommand { AgentId = cmd.AgentId, CommandType = CommandType.Script, Payload = script.Content };
+        ResolvedScriptParameters resolved;
+        try
+        {
+            resolved = ScriptParameterValidator.ResolveExecutionParameters(script.Parameters, cmd.Parameters);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Result<AutomationExecutionDto>.Failure(Error.Validation("parameters", ex.Message));
+        }
+
+        var payload = ScriptCommandPayloadBuilder.Build(
+            script.Id,
+            script.Name,
+            script.ScriptType,
+            script.Content,
+            script.ContentHashSha256,
+            resolved.Values,
+            resolved.SecretParameterNames,
+            script.WriteOutputToNote,
+            script.LogOutputToAgent,
+            dryRun: false,
+            structuredResult: false);
+
+        var command = new AgentCommand { AgentId = cmd.AgentId, CommandType = CommandType.Script, Payload = payload };
         var created = await dispatcher.DispatchAsync(command, ct);
         await RunAutomationTaskCommandHandler.CreateReportAsync(reportRepo, created, null, script.Id, AutomationExecutionSourceType.RunNow,
-            new { mode = "script-run-now", version = script.Version, contentHash = script.ContentHashSha256 }, cmd.CorrelationId);
+            new
+            {
+                mode = "script-run-now",
+                version = script.Version,
+                contentHash = script.ContentHashSha256,
+                parameterNames = resolved.Values.Keys.ToArray()
+            }, cmd.CorrelationId);
 
         return Result<AutomationExecutionDto>.Success(new AutomationExecutionDto(created.Id, created.Status.ToString(), created.CreatedAt));
     }

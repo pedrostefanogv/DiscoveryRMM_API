@@ -132,7 +132,10 @@ public sealed record CreateShareLinkRequest(
     string? Passcode,
     int? MaxDownloads,
     string? FolderPath = null,
-    FileScope? FolderScope = null);
+    FileScope? FolderScope = null,
+    string? RecipientEmail = null,
+    bool NotifyByEmail = false,
+    FileLinkPasscodeMode PasscodeMode = FileLinkPasscodeMode.StaticPasscode);
 
 /// <summary>
 /// Edicao de link de download. TODO campo e nullable: null = nao alterar.
@@ -145,7 +148,9 @@ public sealed record UpdateShareLinkRequest(
     DateTime? ExpiresAtUtc = null,
     int? MaxDownloads = null,
     bool? RequirePasscode = null,
-    string? Passcode = null);
+    string? Passcode = null,
+    string? RecipientEmail = null,
+    FileLinkPasscodeMode? PasscodeMode = null);
 
 /// <summary>
 /// Edicao de link de upload. TODO campo e nullable: null = nao alterar.
@@ -165,7 +170,9 @@ public sealed record UpdateUploadLinkRequest(
     int? FileRetentionDays = null,
     bool? NotifyOnUpload = null,
     bool? RequirePasscode = null,
-    string? Passcode = null);
+    string? Passcode = null,
+    string? RecipientEmail = null,
+    FileLinkPasscodeMode? PasscodeMode = null);
 
 public sealed record FileShareLinkDto(
     Guid Id,
@@ -186,7 +193,11 @@ public sealed record FileShareLinkDto(
     string? CreatedBy,
     DateTime CreatedAt,
     string? FolderPath = null,
-    bool IsDisabled = false);
+    bool IsDisabled = false,
+    string? RecipientEmail = null,
+    FileLinkPasscodeMode PasscodeMode = FileLinkPasscodeMode.StaticPasscode,
+    bool? EmailNotificationSent = null,
+    string? EmailNotificationMessage = null);
 
 public sealed record ManagedFileSummaryDto(
     Guid Id,
@@ -260,7 +271,10 @@ public sealed record CreateUploadLinkRequest(
     string[]? AllowedMimeTypes,
     int? FileRetentionDays,
     bool NotifyOnUpload,
-    Guid? TicketId = null);
+    Guid? TicketId = null,
+    string? RecipientEmail = null,
+    bool NotifyByEmail = false,
+    FileLinkPasscodeMode PasscodeMode = FileLinkPasscodeMode.StaticPasscode);
 
 public sealed record FileUploadLinkDto(
     Guid Id,
@@ -289,7 +303,11 @@ public sealed record FileUploadLinkDto(
     string? CreatedBy,
     DateTime CreatedAt,
     Guid? TicketId = null,
-    bool IsDisabled = false);
+    bool IsDisabled = false,
+    string? RecipientEmail = null,
+    FileLinkPasscodeMode PasscodeMode = FileLinkPasscodeMode.StaticPasscode,
+    bool? EmailNotificationSent = null,
+    string? EmailNotificationMessage = null);
 
 // ── Portal Público (/download) ──────────────────────────────────────────────
 
@@ -328,7 +346,9 @@ public sealed record PublicShareInfoDto(
     int DownloadCount,
     IReadOnlyList<ManagedFileSummaryDto> Files,
     string? FolderPath = null,
-    bool IsDisabled = false);
+    bool IsDisabled = false,
+    FileLinkPasscodeMode PasscodeMode = FileLinkPasscodeMode.StaticPasscode,
+    bool HasRecipientEmail = false);
 
 public sealed record PublicUploadInfoDto(
     string ShortCode,
@@ -352,11 +372,22 @@ public sealed record PublicUploadInfoDto(
     long RemainingBytes,
     string[] AllowedExtensions,
     string[] AllowedMimeTypes,
-    bool IsDisabled = false);
+    bool IsDisabled = false,
+    FileLinkPasscodeMode PasscodeMode = FileLinkPasscodeMode.StaticPasscode,
+    bool HasRecipientEmail = false);
 
-public sealed record VerifyPasscodeRequest(string Passcode);
+public sealed record VerifyPasscodeRequest(string Passcode, string? Email = null);
 
 public sealed record VerifyPasscodeResponse(bool Valid, string? SessionToken, DateTime? ExpiresAtUtc, string? Error);
+
+public sealed record RequestLinkOtpRequest(string Email);
+
+public sealed record RequestLinkOtpResponse(
+    bool Sent,
+    int ExpiresInSeconds,
+    int ResendAfterSeconds,
+    string? Message,
+    string? Error = null);
 
 public sealed record InitiatePublicUploadRequest(
     string FileName,

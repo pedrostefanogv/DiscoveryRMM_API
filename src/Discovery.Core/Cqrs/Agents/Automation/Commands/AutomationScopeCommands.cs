@@ -27,7 +27,8 @@ public sealed record RunAutomationScriptForScopeCommand(
     Guid ScriptId,
     Guid? ClientId,
     Guid? SiteId,
-    string? CorrelationId = null) : ICommand<Result<AutomationScopeDispatchResultDto>>;
+    string? CorrelationId = null,
+    Dictionary<string, object?>? Parameters = null) : ICommand<Result<AutomationScopeDispatchResultDto>>;
 
 public sealed record ForceAutomationSyncForScopeCommand(
     Guid? ClientId,

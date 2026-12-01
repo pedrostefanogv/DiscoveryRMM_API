@@ -297,7 +297,8 @@ public class ManagedFilesController(
 
         try
         {
-            return Ok(await linkService.CreateShareLinkAsync(request, CurrentUser, ct));
+            var publicBaseUrl = $"{Request.Scheme}://{Request.Host}";
+            return Ok(await linkService.CreateShareLinkAsync(request, CurrentUser, ct, publicBaseUrl));
         }
         catch (InvalidOperationException ex)
         {
@@ -422,7 +423,8 @@ public class ManagedFilesController(
 
         try
         {
-            return Ok(await linkService.CreateUploadLinkAsync(request, CurrentUser, ct));
+            var publicBaseUrl = $"{Request.Scheme}://{Request.Host}";
+            return Ok(await linkService.CreateUploadLinkAsync(request, CurrentUser, ct, publicBaseUrl));
         }
         catch (InvalidOperationException ex)
         {

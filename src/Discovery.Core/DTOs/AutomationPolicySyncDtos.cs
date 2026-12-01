@@ -114,4 +114,6 @@ public class AgentAutomationScriptRefDto
     public DateTime LastUpdatedAt { get; set; }
     public string ContentHashSha256 { get; set; } = string.Empty;
     public string? Content { get; set; }
+    public Dictionary<string, object?>? Parameters { get; set; }
+    public bool LogOutputToAgent { get; set; }
 }

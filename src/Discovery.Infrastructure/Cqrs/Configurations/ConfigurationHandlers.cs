@@ -394,6 +394,12 @@ public sealed class GetConfigurationMetadataQueryHandler(
             nameof(ServerConfiguration.AIIntegrationSettingsJson) => "AIIntegration",
             nameof(ServerConfiguration.AgentUpdatePolicyJson) => "AgentUpdate",
             nameof(ServerConfiguration.BackgroundProcessingSettingsJson) => "BackgroundProcessing",
+            // Bloco de e-mail (servidor → cliente → site): a chave publicada pelo
+            // ConfigurationResolver é "EmailSettings" (o nome curto), enquanto a
+            // propriedade da entidade é "EmailSettingsJson". Sem esta tradução o
+            // console exibiria a origem errada (Global) para toda a seção de
+            // e-mail, mesmo com a herança funcionando de verdade.
+            nameof(ServerConfiguration.EmailSettingsJson) => "EmailSettings",
             _ => propertyName
         };
 

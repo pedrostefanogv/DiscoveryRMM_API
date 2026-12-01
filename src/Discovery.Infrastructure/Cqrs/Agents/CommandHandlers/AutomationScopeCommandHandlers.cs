@@ -4,6 +4,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Agents.Automation.Commands;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using MediatR;
 using Microsoft.Extensions.Options;
@@ -316,17 +317,49 @@ public sealed class RunAutomationScriptForScopeCommandHandler(
         if (script is null)
             return Result<AutomationScopeDispatchResultDto>.Failure(Error.NotFound("Automation script not found or inactive."));
 
+        ResolvedScriptParameters resolved;
+        try
+        {
+            resolved = ScriptParameterValidator.ResolveExecutionParameters(script.Parameters, cmd.Parameters);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Result<AutomationScopeDispatchResultDto>.Failure(Error.Validation("parameters", ex.Message));
+        }
+
+        var payload = ScriptCommandPayloadBuilder.Build(
+            script.Id,
+            script.Name,
+            script.ScriptType,
+            script.Content,
+            script.ContentHashSha256,
+            resolved.Values,
+            resolved.SecretParameterNames,
+            script.WriteOutputToNote,
+            script.LogOutputToAgent,
+            dryRun: false,
+            structuredResult: false);
+
         var result = await AutomationScopeDispatcher.DispatchAsync(
             scope!.Agents,
             scope.Name,
             scope.Id,
             CommandType.Script,
-            script.Content,
+            payload,
             AutomationScopeBatch.ResolveCorrelationId(cmd.CorrelationId, scope.Name),
             null,
             script.Id,
             AutomationExecutionSourceType.RunNow,
-            new { mode = "script-run-now", batch = true, scope = scope.Name, scopeId = scope.Id, version = script.Version, contentHash = script.ContentHashSha256 },
+            new
+            {
+                mode = "script-run-now",
+                batch = true,
+                scope = scope.Name,
+                scopeId = scope.Id,
+                version = script.Version,
+                contentHash = script.ContentHashSha256,
+                parameterNames = resolved.Values.Keys.ToArray()
+            },
             redeliveryOptions.CurrentValue.Enabled,
             dispatcher,
             reportRepo,

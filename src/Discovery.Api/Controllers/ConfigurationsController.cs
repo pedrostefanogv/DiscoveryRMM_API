@@ -12,6 +12,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
+using Discovery.Infrastructure.Services.Email;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -118,7 +119,102 @@ public class ConfigurationsController(
 
         clone.RemoteAccessWebRtcPolicyJson = RedactWebRtcTurnCredential(clone.RemoteAccessWebRtcPolicyJson);
 
+        ProjectEmailForClient(config, clone);
+
         return clone;
+    }
+
+    /// <summary>
+    /// Projeta os campos de e-mail para o cliente web: preenche os sinalizadores
+    /// "configurado" a partir das colunas cifradas e LIMPA os valores cifrados.
+    ///
+    /// Por que existe: os segredos de e-mail (usuário/senha/token) são write-only.
+    /// O GET de configuração devolve a ENTIDADE inteira, então qualquer valor que
+    /// esteja nela chega ao browser. Os campos <c>*Encrypted</c> já têm
+    /// [JsonIgnore] no domínio, mas isso só cobre a serialização padrão — a
+    /// projeção aqui passa por um clone que é serializado e reusado no
+    /// export/import, então o valor precisa ser ZERADO explicitamente, não apenas
+    /// ignorado.
+    ///
+    /// O sinalizador entra no lugar: o console mostra "senha definida" e, ao
+    /// salvar sem tocar no campo, reenvia a sentinela — o backend mantém o valor
+    /// gravado. Sem ele o operador não teria como saber que existe credencial, e
+    /// salvar qualquer outro campo a apagaria em silêncio.
+    /// </summary>
+    private static void ProjectEmailForClient(ServerConfiguration source, ServerConfiguration clone)
+    {
+        clone.EmailUsernameConfigured = !string.IsNullOrWhiteSpace(source.EmailUsernameEncrypted);
+        clone.EmailPasswordConfigured = !string.IsNullOrWhiteSpace(source.EmailPasswordEncrypted);
+        clone.EmailApiTokenConfigured = !string.IsNullOrWhiteSpace(source.EmailApiTokenEncrypted);
+
+        clone.EmailUsernameEncrypted = null;
+        clone.EmailPasswordEncrypted = null;
+        clone.EmailApiTokenEncrypted = null;
+
+        // O blob persistido nunca contém segredo (contrato), mas um blob legado ou
+        // importado à mão pode conter: limpa na projeção como segunda barreira.
+        clone.EmailSettingsJson = RedactEmailSecretsInJson(clone.EmailSettingsJson) ?? "{}";
+    }
+
+    private static void ProjectEmailForClient(ClientConfiguration source, ClientConfiguration clone)
+    {
+        clone.EmailUsernameConfigured = !string.IsNullOrWhiteSpace(source.EmailUsernameEncrypted);
+        clone.EmailPasswordConfigured = !string.IsNullOrWhiteSpace(source.EmailPasswordEncrypted);
+        clone.EmailApiTokenConfigured = !string.IsNullOrWhiteSpace(source.EmailApiTokenEncrypted);
+
+        clone.EmailUsernameEncrypted = null;
+        clone.EmailPasswordEncrypted = null;
+        clone.EmailApiTokenEncrypted = null;
+
+        clone.EmailSettingsJson = RedactEmailSecretsInJson(clone.EmailSettingsJson);
+    }
+
+    private static void ProjectEmailForClient(SiteConfiguration source, SiteConfiguration clone)
+    {
+        clone.EmailUsernameConfigured = !string.IsNullOrWhiteSpace(source.EmailUsernameEncrypted);
+        clone.EmailPasswordConfigured = !string.IsNullOrWhiteSpace(source.EmailPasswordEncrypted);
+        clone.EmailApiTokenConfigured = !string.IsNullOrWhiteSpace(source.EmailApiTokenEncrypted);
+
+        clone.EmailUsernameEncrypted = null;
+        clone.EmailPasswordEncrypted = null;
+        clone.EmailApiTokenEncrypted = null;
+
+        clone.EmailSettingsJson = RedactEmailSecretsInJson(clone.EmailSettingsJson);
+    }
+
+    /// <summary>
+    /// Remove password/apiToken do BLOB de e-mail antes de devolvê-lo ao browser.
+    /// Fail-open CONTROLADO (igual ao do TURN): se o JSON não desserializa, devolve
+    /// o original — o valor já estava lá e um JSON corrompido não pode apagar a
+    /// configuração na tela.
+    /// </summary>
+    private static string? RedactEmailSecretsInJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return json;
+
+        try
+        {
+            var node = JsonNode.Parse(json);
+            if (node is not JsonObject obj)
+                return json;
+
+            var hadSecrets = false;
+            foreach (var key in new[] { "password", "apiToken" })
+            {
+                if (obj.ContainsKey(key) && obj[key] is not null)
+                {
+                    obj.Remove(key);
+                    hadSecrets = true;
+                }
+            }
+
+            return hadSecrets ? obj.ToJsonString(JsonOptions) : json;
+        }
+        catch (JsonException)
+        {
+            return json;
+        }
     }
 
     /// <summary>
@@ -223,6 +319,7 @@ public class ConfigurationsController(
         var clone = JsonSerializer.Deserialize<ClientConfiguration>(
             JsonSerializer.Serialize(config, JsonOptions), JsonOptions) ?? config;
         clone.AIIntegrationSettingsJson = RedactAiSecretsInJson(clone.AIIntegrationSettingsJson);
+        ProjectEmailForClient(config, clone);
         return clone;
     }
 
@@ -231,6 +328,7 @@ public class ConfigurationsController(
         var clone = JsonSerializer.Deserialize<SiteConfiguration>(
             JsonSerializer.Serialize(config, JsonOptions), JsonOptions) ?? config;
         clone.AIIntegrationSettingsJson = RedactAiSecretsInJson(clone.AIIntegrationSettingsJson);
+        ProjectEmailForClient(config, clone);
         return clone;
     }
 
@@ -330,8 +428,44 @@ public class ConfigurationsController(
     {
         var result = await mediator.Send(new ExportServerConfigurationQuery());
         return result.Match<IActionResult>(
-            success: Ok,
+            // O handler de export zera os segredos de storage/IA, mas o BLOB de
+            // e-mail e as colunas cifradas ainda podem carregar valor num backup
+            // restaurado de outro ambiente — segunda barreira aqui, no ponto em
+            // que o payload sai do processo.
+            success: export => Ok(RedactExportEmailSecrets(export)),
             failure: errors => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
+    }
+
+    /// <summary>
+    /// Tira do export qualquer resíduo de segredo de e-mail (blob + colunas
+    /// cifradas). O export é um arquivo que circula por e-mail/ticket do
+    /// operador — exatamente o lugar onde um segredo cifrado com a chave da
+    /// instalação não pode aparecer.
+    /// </summary>
+    private static ServerConfigurationExport RedactExportEmailSecrets(ServerConfigurationExport export)
+    {
+        var settings = export.Settings;
+        // JsonObject não expõe Keys: materializa os nomes antes de mutar (mutar
+        // durante a enumeração invalida o enumerador).
+        foreach (var key in settings.Select(pair => pair.Key).ToArray())
+        {
+            if (key.StartsWith("email", StringComparison.OrdinalIgnoreCase) &&
+                key.EndsWith("Encrypted", StringComparison.OrdinalIgnoreCase))
+            {
+                settings[key] = string.Empty;
+                continue;
+            }
+
+            if (key.Equals("emailSettingsJson", StringComparison.OrdinalIgnoreCase) &&
+                settings[key] is JsonValue value &&
+                value.TryGetValue<string>(out var json) &&
+                !string.IsNullOrWhiteSpace(json))
+            {
+                settings[key] = RedactEmailSecretsInJson(json) ?? "{}";
+            }
+        }
+
+        return export with { Settings = settings };
     }
 
     /// <summary>Importa configuração exportada (merge validado). DryRun só valida as chaves.</summary>
@@ -461,6 +595,404 @@ public class ConfigurationsController(
         return result.Match<IActionResult>(
             success: config => Ok(TicketAttachmentSettings.FromJson(config.TicketAttachmentSettingsJson)),
             failure: errors => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
+    }
+
+    // ── E-mail (SMTP) ──────────────────────────────────────────────────
+    //
+    // Endpoints de OPERAÇÃO da tela de e-mail. Os campos em si são salvos pelo
+    // PATCH/PUT de configuração já existente (as colunas Email* estão no catálogo
+    // de campos gerenciados); o que vive aqui é o que precisa de I/O fora do
+    // banco: descoberta automática, teste de conexão, envio de teste, verificação
+    // de DNS e leitura da caixa de saída.
+    //
+    // Regras que valem para TODOS:
+    //  1) nenhuma resposta devolve senha/token (nem do draft que o operador mandou);
+    //  2) o "draft" permite testar ANTES de salvar e nunca é persistido;
+    //  3) endpoints que testam credencial têm rate limit por usuário — sem isso
+    //     viram oráculo de força bruta contra o SMTP (o atacante autenticado
+    //     testaria senhas em massa e a resposta diria "usuário/senha recusados").
+
+    /// <summary>
+    /// Detecta automaticamente o servidor SMTP a partir do e-mail do operador.
+    /// Não persiste nada: devolve a sugestão e a trilha de tentativas para a tela.
+    /// </summary>
+    [HttpPost("server/email/autoconfig")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.View, ScopeSource.Global)]
+    public async Task<IActionResult> AutoconfigServerEmail(
+        [FromBody] EmailAutoconfigRequest request,
+        [FromServices] IEmailAutoconfigService autoconfig,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request?.Email) || !EmailSettingsCatalog.IsValidAddress(request.Email))
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = "Informe um e-mail válido para detectar o servidor." } } });
+
+        var result = await autoconfig.DetectAsync(request.Email.Trim(), ct);
+        return Ok(ProjectAutoconfigForClient(result));
+    }
+
+    /// <summary>
+    /// Detecta o servidor SMTP no escopo do cliente (mesma detecção; o escopo
+    /// existe para o operador não precisar de permissão global para configurar o
+    /// cliente dele).
+    /// </summary>
+    [HttpPost("clients/{clientId:guid}/email/autoconfig")]
+    [RequirePermission(ResourceType.ClientConfig, ActionType.View, ScopeSource.FromRoute)]
+    public async Task<IActionResult> AutoconfigClientEmail(
+        Guid clientId,
+        [FromBody] EmailAutoconfigRequest request,
+        [FromServices] IEmailAutoconfigService autoconfig,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request?.Email) || !EmailSettingsCatalog.IsValidAddress(request.Email))
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = "Informe um e-mail válido para detectar o servidor." } } });
+
+        var result = await autoconfig.DetectAsync(request.Email.Trim(), ct);
+        return Ok(ProjectAutoconfigForClient(result));
+    }
+
+    /// <summary>Detecta o servidor SMTP no escopo do site.</summary>
+    [HttpPost("sites/{siteId:guid}/email/autoconfig")]
+    [RequirePermission(ResourceType.SiteConfig, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> AutoconfigSiteEmail(
+        Guid siteId,
+        [FromBody] EmailAutoconfigRequest request,
+        [FromServices] IEmailAutoconfigService autoconfig,
+        [FromServices] IScopeContext scopeContext,
+        [FromServices] ISiteRepository siteRepo,
+        CancellationToken ct)
+    {
+        if (await EnsureSiteConfigAccessAsync(siteId, ActionType.View, scopeContext, siteRepo) is { } denied)
+            return denied;
+
+        if (string.IsNullOrWhiteSpace(request?.Email) || !EmailSettingsCatalog.IsValidAddress(request.Email))
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = "Informe um e-mail válido para detectar o servidor." } } });
+
+        var result = await autoconfig.DetectAsync(request.Email.Trim(), ct);
+        return Ok(ProjectAutoconfigForClient(result));
+    }
+
+    /// <summary>
+    /// Testa a conexão SMTP sem enviar e-mail: conecta, faz EHLO, negocia
+    /// STARTTLS/SSL quando a configuração pede e autentica.
+    ///
+    /// Aceita "draft": o operador testa antes de salvar. O draft NUNCA é
+    /// persistido — é só o candidato desta chamada. Sem draft, testa o que está
+    /// gravado (com os segredos vindos das colunas cifradas).
+    /// </summary>
+    [HttpPost("server/email/test-connection")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Execute, ScopeSource.Global)]
+    public async Task<IActionResult> TestServerEmailConnection(
+        [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)]
+        EmailSettingsDraft? draft,
+        [FromServices] IEmailSender emailSender,
+        [FromServices] IEmailSettingsResolver emailSettingsResolver,
+        CancellationToken ct)
+    {
+        if (CheckEmailTestRateLimit("test-connection") is { } limited)
+            return limited;
+
+        var effective = await BuildEffectiveSettingsAsync(draft, emailSettingsResolver, ct);
+        var (isValid, errors) = EmailSettingsValidator.Validate(effective);
+        if (!isValid)
+            return BadRequest(new { errors = errors.Select(e => new { Code = "VALIDATION", Message = e }) });
+
+        var probe = await EmailConnectionProbe.ProbeAsync(effective, ct);
+        return Ok(new
+        {
+            ok = probe.Ok,
+            transport = EmailSettingsCatalog.DescribeTransport(effective),
+            server = $"{effective.Host}:{effective.Port}",
+            auth = probe.AuthOk,
+            error = probe.Error,
+            warnings = EmailSettingsValidator.Warnings(effective),
+        });
+    }
+
+    /// <summary>
+    /// Envia uma mensagem de teste para o destinatário informado, respeitando o
+    /// modo de teste (que redireciona e marca [TESTE]).
+    /// </summary>
+    [HttpPost("server/email/test-send")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Execute, ScopeSource.Global)]
+    public async Task<IActionResult> SendServerEmailTest(
+        [FromBody] EmailTestSendRequest request,
+        [FromServices] IEmailSender emailSender,
+        [FromServices] IEmailSettingsResolver emailSettingsResolver,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request?.To) || !EmailSettingsCatalog.IsValidAddress(request.To))
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = "Informe um destinatário válido para o teste." } } });
+
+        if (CheckEmailTestRateLimit("test-send") is { } limited)
+            return limited;
+
+        var effective = await BuildEffectiveSettingsAsync(request.Draft, emailSettingsResolver, ct);
+
+        var message = new EmailMessage(
+            To: request.To.Trim(),
+            Subject: "Teste de envio de e-mail — Discovery RMM",
+            HtmlBody: null,
+            TextBody: "Este é um e-mail de teste enviado pela configuração de e-mail do Discovery RMM.\n"
+                + "Se você o recebeu, o servidor SMTP está configurado corretamente.",
+            FromAddress: effective.FromAddress,
+            FromName: effective.FromName,
+            ReplyTo: effective.ReplyTo);
+
+        // O roteador aplica test-mode e rate limit: o retorno já diz o transporte.
+        var result = await emailSender.SendAsync(message, effective, ct);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Verifica SPF/DKIM/DMARC do domínio do remetente por DNS (TXT).
+    /// Devolve os achados e avisos — nunca bloqueia nada: são recomendações de
+    /// entregabilidade, não pré-requisito para enviar.
+    /// </summary>
+    [HttpPost("server/email/verify-domain")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Execute, ScopeSource.Global)]
+    public async Task<IActionResult> VerifyServerEmailDomain(
+        [FromBody] EmailVerifyDomainRequest request,
+        [FromServices] IEmailSettingsResolver emailSettingsResolver,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request?.FromAddress) || !EmailSettingsCatalog.IsValidAddress(request.FromAddress))
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = "Informe um endereço de remetente válido." } } });
+
+        if (CheckEmailTestRateLimit("verify-domain") is { } limited)
+            return limited;
+
+        var from = request.FromAddress.Trim();
+        var domain = from[(from.LastIndexOf('@') + 1)..];
+
+        var result = await EmailDomainVerifier.VerifyAsync(domain, request.Selector, ct);
+
+        var warnings = new List<string>(result.Warnings);
+
+        // Aviso de desalinhamento: o SMTP autentica com um usuário que pode ser de
+        // OUTRO domínio. Sem isso o operador veria "SPF/DKIM OK" para o domínio do
+        // remetente enquanto o servidor enviaria em nome de outro — configuração
+        // que entrega no spam e é difícil de explicar depois.
+        var effective = await emailSettingsResolver.ResolveServerAsync(ct);
+        if (!string.IsNullOrWhiteSpace(effective.Username) && effective.Username.Contains('@'))
+        {
+            var usernameDomain = effective.Username[(effective.Username.LastIndexOf('@') + 1)..];
+            if (!string.Equals(usernameDomain, domain, StringComparison.OrdinalIgnoreCase))
+            {
+                warnings.Add(
+                    $"O usuário SMTP configurado é de outro domínio ('{usernameDomain}') e o remetente é de '{domain}'. " +
+                    "Isso costuma fazer o e-mail cair em spam; alinhe o remetente ao domínio autenticado.");
+            }
+        }
+
+        return Ok(new
+        {
+            spf = result.Spf,
+            dkim = result.Dkim,
+            dmarc = result.Dmarc,
+            warnings,
+        });
+    }
+
+    /// <summary>
+    /// Lista as últimas mensagens da caixa de saída em arquivo (.eml), com corpo.
+    /// É a forma de inspecionar o que "sairia" quando o envio real está desligado
+    /// (EmailEnabled=false) ou o modo de teste está ligado — o padrão do produto.
+    /// </summary>
+    [HttpGet("server/email/outbox")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.View, ScopeSource.Global)]
+    public async Task<IActionResult> GetEmailOutbox(
+        [FromQuery] int take,
+        [FromServices] FileDropEmailSender fileDrop,
+        CancellationToken ct)
+    {
+        // Teto de 200: a tela mostra uma lista curta e cada item lê o arquivo do
+        // disco inteiro. Deixar "take" livre transformaria o endpoint num
+        // amplificador de I/O trivial de disparar.
+        var bounded = Math.Clamp(take <= 0 ? 50 : take, 1, 200);
+
+        var items = await fileDrop.ListRecentAsync(bounded);
+        var result = new List<object>(items.Count);
+
+        foreach (var item in items)
+        {
+            // ListRecentAsync já devolve tudo que a tela precisa, mas o corpo só
+            // vem em ReadAsync — lemos aqui para o visualizador funcionar sem uma
+            // segunda chamada por item.
+            EmailDropMessage? full = null;
+            try
+            {
+                full = await fileDrop.ReadAsync(item.Id);
+            }
+            catch (Exception ex)
+            {
+                // Um .eml ilegível não pode derrubar a listagem inteira.
+                logger.LogDebug(ex, "Falha ao ler a mensagem {Id} da caixa de saída.", item.Id);
+            }
+
+            result.Add(new
+            {
+                item.Id,
+                item.To,
+                item.From,
+                item.Subject,
+                item.Date,
+                item.Transport,
+                item.SizeBytes,
+                item.HasAttachments,
+                htmlBody = full?.HtmlBody,
+                textBody = full?.TextBody,
+                attachmentNames = full?.AttachmentNames ?? Array.Empty<string>(),
+            });
+        }
+
+        return Ok(new { total = result.Count, items = result });
+    }
+
+    /// <summary>
+    /// Projeta o resultado da descoberta para o cliente. O caminho NÃO devolve
+    /// segredo nenhum — a descoberta não autentica — mas a projeção existe para
+    /// garantir que a sugestão nunca carregue Password/ApiToken caso a
+    /// implementação mude, e para anexar o texto humano do transporte.
+    /// </summary>
+    private static object ProjectAutoconfigForClient(EmailAutoconfigResult result) => new
+    {
+        result.Found,
+        suggested = result.Suggested is null ? null : new
+        {
+            result.Suggested.Enabled,
+            result.Suggested.Host,
+            result.Suggested.Port,
+            security = result.Suggested.Security.ToString(),
+            transport = EmailSettingsCatalog.DescribeTransport(result.Suggested),
+            result.Suggested.Username,
+            result.Suggested.FromAddress,
+            result.Suggested.FromName,
+            result.Suggested.ReplyTo,
+            result.Suggested.TimeoutSeconds,
+            result.Suggested.Provider,
+            result.Suggested.DetectionSource,
+            result.Suggested.DetectedAtUtc,
+            // Sinaliza que a senha precisará ser preenchida: a descoberta acha o
+            // servidor, nunca a credencial.
+            passwordRequired = true,
+        },
+        steps = result.Steps,
+        result.Provider,
+        result.Error,
+    };
+
+    /// <summary>
+    /// Monta a configuração efetiva para um teste: o draft (se veio) sobre a
+    /// configuração resolvida, ou a própria configuração resolvida.
+    ///
+    /// O draft é mesclado com a MESMA regra de herança do merge real
+    /// (<see cref="EmailSettingsMerger"/>), para o teste refletir exatamente o
+    /// que aconteceria ao salvar.
+    /// </summary>
+    private static async Task<EmailSettings> BuildEffectiveSettingsAsync(
+        EmailSettingsDraft? draft,
+        IEmailSettingsResolver resolver,
+        CancellationToken ct)
+    {
+        var saved = await resolver.ResolveServerAsync(ct);
+        if (draft is null)
+            return saved;
+
+        var candidate = new EmailSettings
+        {
+            Enabled = true,
+            Host = draft.Host,
+            Port = draft.Port > 0 ? draft.Port : saved.Port,
+            Security = draft.Security,
+            AllowInsecureTransport = draft.AllowInsecureTransport,
+            Username = draft.Username,
+            Password = draft.Password,
+            ApiToken = draft.ApiToken,
+            FromAddress = draft.FromAddress,
+            FromName = draft.FromName,
+            ReplyTo = draft.ReplyTo,
+            TimeoutSeconds = draft.TimeoutSeconds,
+        };
+
+        // O draft vence campo a campo o que está salvo, EXCETO os segredos: um
+        // draft sem senha (o console nunca devolve o valor) deve usar a senha
+        // gravada, senão o teste de conexão falharia dizendo "usuário/senha
+        // recusados" para uma configuração que está correta.
+        return EmailSettingsCatalog.Normalize(candidate with
+        {
+            Username = string.IsNullOrWhiteSpace(draft.Username) ? saved.Username : draft.Username,
+            Password = string.IsNullOrWhiteSpace(draft.Password) ? saved.Password : draft.Password,
+            ApiToken = string.IsNullOrWhiteSpace(draft.ApiToken) ? saved.ApiToken : draft.ApiToken,
+        });
+    }
+
+    /// <summary>
+    /// Rate limit por usuário para os endpoints que TESTAM credencial.
+    ///
+    /// Sem isto, um usuário autenticado com permissão de configuração poderia
+    /// usar o test-connection como oráculo de força bruta contra o SMTP (a
+    /// resposta distingue "usuário/senha recusados" de "não foi possível
+    /// conectar"), e o test-send como caminho para disparar e-mail em massa pelo
+    /// servidor da instalação.
+    ///
+    /// Implementação própria (contador em memória por usuário + janela) em vez do
+    /// rate limiter global do ASP.NET: aquele é particionado por IP no pipeline e
+    /// NÃO enxerga o usuário autenticado — num escritório atrás de um NAT, todos
+    /// compartilhariam a cota e um operador sozinho esgotaria a dos colegas.
+    /// Devolve o IActionResult 429 quando o limite estoura, ou null quando passa.
+    /// </summary>
+    private IActionResult? CheckEmailTestRateLimit(string operation)
+    {
+        var user = CurrentUser ?? "anonymous";
+        var key = $"{operation}:{user}";
+
+        var entry = EmailTestRateLimitState.GetOrAdd(key, _ => new EmailTestRateWindow());
+        var now = DateTimeOffset.UtcNow;
+
+        lock (entry)
+        {
+            if (now - entry.WindowStart >= EmailTestRateWindow.Window)
+            {
+                entry.WindowStart = now;
+                entry.Count = 0;
+            }
+
+            entry.Count++;
+            if (entry.Count > EmailTestRateWindow.PermitLimit)
+            {
+                logger.LogWarning(
+                    "Rate limit do teste de e-mail atingido (operação={Operation}, usuário={User}).",
+                    operation, user);
+                return StatusCode(StatusCodes.Status429TooManyRequests, new
+                {
+                    errors = new[]
+                    {
+                        new
+                        {
+                            Code = "RATE_LIMITED",
+                            Message = "Muitas tentativas de teste em sequência. Aguarde um minuto e tente novamente.",
+                        },
+                    },
+                });
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Estado em processo dos contadores de teste (por usuário + operação).</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, EmailTestRateWindow> EmailTestRateLimitState = new();
+
+    /// <summary>Janela deslizante simples do rate limit de teste.</summary>
+    private sealed class EmailTestRateWindow
+    {
+        /// <summary>Teto por janela: generoso para configuração legítima, apertado contra varredura.</summary>
+        public const int PermitLimit = 10;
+
+        public static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
+
+        public DateTimeOffset WindowStart { get; set; } = DateTimeOffset.UtcNow;
+        public int Count { get; set; }
     }
 
     // ── Clients ────────────────────────────────────────────────────────
@@ -804,3 +1336,33 @@ public class ConfigurationsController(
 public record NatsConnectionTestRequest(string? Url, string? User, string? Password);
 public record LockImpactRequest(string[] Fields);
 public record ServerImportRequest(Dictionary<string, object> Settings, bool DryRun);
+
+/// <summary>Corpo da descoberta automática: só o e-mail do operador.</summary>
+public record EmailAutoconfigRequest(string? Email);
+
+/// <summary>
+/// Rascunho de configuração de e-mail enviado pelos endpoints de TESTE.
+///
+/// Existe para o operador testar antes de salvar (a tela não obriga a gravar uma
+/// configuração possivelmente errada só para descobrir se ela funciona). NUNCA é
+/// persistido. Todos os campos são opcionais: o que não vier é herdado da
+/// configuração salva — em especial a SENHA, que o GET nunca devolve.
+/// </summary>
+public record EmailSettingsDraft(
+    string? Host,
+    int Port,
+    EmailTransportSecurity Security,
+    bool AllowInsecureTransport,
+    string? Username,
+    string? Password,
+    string? ApiToken,
+    string? FromAddress,
+    string? FromName,
+    string? ReplyTo,
+    int TimeoutSeconds);
+
+/// <summary>Corpo do envio de teste: destinatário obrigatório e draft opcional.</summary>
+public record EmailTestSendRequest(string? To, EmailSettingsDraft? Draft);
+
+/// <summary>Corpo da verificação de domínio (SPF/DKIM/DMARC).</summary>
+public record EmailVerifyDomainRequest(string? FromAddress, string? Selector);

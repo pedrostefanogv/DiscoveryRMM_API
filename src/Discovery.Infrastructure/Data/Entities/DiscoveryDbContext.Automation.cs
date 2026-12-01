@@ -25,6 +25,9 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.ScriptType).HasColumnName("script_type").HasConversion<int>();
             entity.Property(s => s.Version).HasColumnName("version").HasMaxLength(50);
             entity.Property(s => s.Content).HasColumnName("content").HasColumnType("text");
+            entity.Property(s => s.ParametersJson).HasColumnName("parameters_json").HasColumnType("jsonb");
+            entity.Property(s => s.LogOutputToAgent).HasColumnName("log_output_to_agent");
+            entity.Property(s => s.WriteOutputToNote).HasColumnName("write_output_to_note");
             entity.Property(s => s.IsActive).HasColumnName("is_active");
             entity.Property(s => s.DeletedAt).HasColumnName("deleted_at").HasColumnType("timestamptz");
             entity.Property(s => s.LastUpdatedAt).HasColumnName("last_updated_at").HasColumnType("timestamptz");

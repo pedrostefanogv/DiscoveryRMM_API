@@ -485,4 +485,92 @@ public class ServerConfiguration
     /// permanece apenas para histórico; uma migração futura pode removê-la.
     /// </summary>
     public string? McpToolPolicyJson { get; set; } = string.Empty;
+
+    // ============ Envio de e-mail (SMTP) ============
+
+    /// <summary>
+    /// Kill switch do envio de e-mail neste servidor. Herdável por cliente/site
+    /// (null = herda) — desligar num nível desliga todo mundo abaixo dele.
+    /// Default false: nada sai sem alguém ligar de propósito.
+    /// </summary>
+    public bool EmailEnabled { get; set; } = false;
+
+    /// <summary>
+    /// BLOB de configuração SMTP (JSON, ver <see cref="Discovery.Core.ValueObjects.EmailSettings"/>).
+    /// Herdável: o escopo de baixo sobrescreve campo a campo via
+    /// <see cref="Discovery.Core.ValueObjects.EmailSettingsMerger"/>.
+    ///
+    /// NUNCA contém senha/token: os segredos ficam nas colunas
+    /// <c>email_password_encrypted</c>/<c>email_api_token_encrypted</c> e quem
+    /// grava este blob usa <c>EmailSettingsCatalog.ToPersistedJson</c>, que os limpa.
+    /// Motivo: o GET de configuração projeta a entidade inteira para o browser.
+    /// </summary>
+    public string EmailSettingsJson { get; set; } = "{}";
+
+    /// <summary>
+    /// Modo de teste do envio. Default <b>true</b> (decisão de produto): todo
+    /// e-mail é redirecionado para <see cref="EmailTestRecipients"/> com
+    /// "[TESTE]" no assunto, para nada chegar a um cliente real por acidente.
+    /// Herdável por cliente/site.
+    /// </summary>
+    public bool EmailTestModeEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Destinatários do modo de teste (CSV). Normalizado por
+    /// <c>EmailSettingsCatalog.NormalizeRecipients</c>, que descarta entradas
+    /// inválidas — daí a coluna ser larga (2000) e não um varchar por endereço.
+    /// </summary>
+    public string EmailTestRecipients { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Remetente padrão quando o BLOB não define FromAddress. Herdável.
+    /// </summary>
+    public string EmailDefaultFromAddress { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Teto de envios por minuto (0 = sem limite). Herdável; normalizado por
+    /// <c>EmailSettingsCatalog.NormalizeRateLimit</c>.
+    /// </summary>
+    public int EmailRateLimitPerMinute { get; set; } = 30;
+
+    /// <summary>
+    /// Liberação explícita de transporte SEM TLS. Herdável, mas por segurança o
+    /// validador só aceita Security=None com esta flag E host local/loopback.
+    /// </summary>
+    public bool EmailAllowInsecureTransport { get; set; } = false;
+
+    /// <summary>
+    /// Usuário SMTP cifrado em repouso (ISecretProtector, "enc:v1:").
+    /// [JsonIgnore] porque o GET projeta esta entidade inteira para o browser —
+    /// sem isso o valor cifrado (e a dica de que ele existe) vazaria no payload
+    /// e no export/import. O sinalizador para o console é
+    /// <see cref="EmailUsernameConfigured"/>.
+    /// </summary>
+    [JsonIgnore]
+    public string? EmailUsernameEncrypted { get; set; }
+
+    /// <summary>Senha SMTP cifrada em repouso. Write-only: nunca volta para o browser.</summary>
+    [JsonIgnore]
+    public string? EmailPasswordEncrypted { get; set; }
+
+    /// <summary>Token de API/OAuth2 cifrado em repouso. Write-only.</summary>
+    [JsonIgnore]
+    public string? EmailApiTokenEncrypted { get; set; }
+
+    /// <summary>
+    /// Somente leitura para o cliente: indica que há usuário SMTP configurado,
+    /// sem expor o valor cifrado. Preenchido na projeção do controller
+    /// (mesmo padrão de <see cref="ObjectStorageSecretKeyConfigured"/>).
+    /// NÃO é persistido e PRECISA aparecer no JSON.
+    /// </summary>
+    [NotMapped]
+    public bool EmailUsernameConfigured { get; set; }
+
+    /// <summary>Somente leitura: há senha SMTP configurada (sem expor o valor).</summary>
+    [NotMapped]
+    public bool EmailPasswordConfigured { get; set; }
+
+    /// <summary>Somente leitura: há token de API de e-mail configurado (sem expor o valor).</summary>
+    [NotMapped]
+    public bool EmailApiTokenConfigured { get; set; }
 }

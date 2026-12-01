@@ -40,8 +40,12 @@ public class AutomationOperationsController(IMediator mediator) : ControllerBase
 
     [HttpPost("clients/{clientId:guid}/scripts/{scriptId:guid}/run-now")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.FromRoute)]
-    public Task<IActionResult> RunScriptForClient(Guid clientId, Guid scriptId, CancellationToken ct = default)
-        => SendAsync(new RunAutomationScriptForScopeCommand(scriptId, clientId, null, RequestCorrelationId()), ct);
+    public Task<IActionResult> RunScriptForClient(
+        Guid clientId,
+        Guid scriptId,
+        [FromBody] Discovery.Core.DTOs.RunAutomationScriptRequest? request = null,
+        CancellationToken ct = default)
+        => SendAsync(new RunAutomationScriptForScopeCommand(scriptId, clientId, null, RequestCorrelationId(), request?.Parameters), ct);
 
     [HttpPost("clients/{clientId:guid}/force-sync")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.FromRoute)]
@@ -61,8 +65,13 @@ public class AutomationOperationsController(IMediator mediator) : ControllerBase
 
     [HttpPost("clients/{clientId:guid}/sites/{siteId:guid}/scripts/{scriptId:guid}/run-now")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.FromRoute)]
-    public Task<IActionResult> RunScriptForSite(Guid clientId, Guid siteId, Guid scriptId, CancellationToken ct = default)
-        => SendAsync(new RunAutomationScriptForScopeCommand(scriptId, clientId, siteId, RequestCorrelationId()), ct);
+    public Task<IActionResult> RunScriptForSite(
+        Guid clientId,
+        Guid siteId,
+        Guid scriptId,
+        [FromBody] Discovery.Core.DTOs.RunAutomationScriptRequest? request = null,
+        CancellationToken ct = default)
+        => SendAsync(new RunAutomationScriptForScopeCommand(scriptId, clientId, siteId, RequestCorrelationId(), request?.Parameters), ct);
 
     [HttpPost("clients/{clientId:guid}/sites/{siteId:guid}/force-sync")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.FromRoute)]

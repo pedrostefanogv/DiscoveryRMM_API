@@ -3,6 +3,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AutomationScripts.Commands;
 using Discovery.Core.Cqrs.CustomFields.Queries;
 using Discovery.Core.Cqrs.AutomationScripts.Queries;
+using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using MediatR;
@@ -117,6 +118,61 @@ public class AutomationScriptsController(IMediator mediator) : ControllerBase
     public async Task<IActionResult> Consume(Guid id)
     {
         var result = await mediator.Send(new GetAutomationScriptConsumeQuery(id, CurrentActor(), ClientIp(), CorrelationId()));
+        return result.Match<IActionResult>(success: Ok, failure: MapFailure);
+    }
+
+    /// <summary>
+    /// Lista os campos customizados cadastrados no sistema (Agente/Cliente/Site)
+    /// para auxiliar a autoria de scripts e inserção de snippets.
+    /// </summary>
+    [HttpGet("available-custom-fields")]
+    [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetAvailableCustomFields([FromQuery] Guid? scriptId = null)
+    {
+        var result = await mediator.Send(new GetAvailableScriptCustomFieldsQuery(scriptId));
+        return result.Match<IActionResult>(success: Ok, failure: MapFailure);
+    }
+
+    /// <summary>
+    /// Histórico de execuções vinculadas a este script (RunNow e tarefas agendadas).
+    /// </summary>
+    [HttpGet("{id:guid}/executions")]
+    [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetExecutions(Guid id, [FromQuery] int limit = 50)
+    {
+        var result = await mediator.Send(new GetScriptExecutionHistoryQuery(id, Math.Clamp(limit, 1, 200)));
+        return result.Match<IActionResult>(success: Ok, failure: MapFailure);
+    }
+
+    /// <summary>
+    /// Executa um teste/debug do rascunho atual de script em um agente online.
+    /// Com DryRun=true (padrão), intercepta gravações MDZ_COLLECT sem alterar o banco.
+    /// </summary>
+    [HttpPost("test")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> TestScript([FromBody] TestAutomationScriptRequest request)
+    {
+        var result = await mediator.Send(new TestAutomationScriptCommand(
+            request.AgentId,
+            request.ScriptId,
+            request.Name,
+            request.ScriptType,
+            request.Content,
+            request.ParameterDefinitions,
+            request.Parameters,
+            request.DryRun,
+            request.TimeoutSeconds));
+        return result.Match<IActionResult>(success: Ok, failure: MapFailure);
+    }
+
+    /// <summary>
+    /// Consulta o resultado e o preview de gravação de campos de um teste de script.
+    /// </summary>
+    [HttpGet("test/{commandId:guid}")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetTestResult(Guid commandId, [FromQuery] Guid? scriptId = null)
+    {
+        var result = await mediator.Send(new GetScriptTestResultQuery(commandId, scriptId));
         return result.Match<IActionResult>(success: Ok, failure: MapFailure);
     }
 

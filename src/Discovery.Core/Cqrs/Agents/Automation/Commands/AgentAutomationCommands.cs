@@ -3,7 +3,11 @@ using Discovery.Core.Cqrs;
 namespace Discovery.Core.Cqrs.Agents.Automation.Commands;
 
 public sealed record RunAutomationTaskCommand(Guid AgentId, Guid TaskId, string? CorrelationId = null) : ICommand<Result<AutomationExecutionDto>>;
-public sealed record RunAutomationScriptCommand(Guid AgentId, Guid ScriptId, string? CorrelationId = null) : ICommand<Result<AutomationExecutionDto>>;
+public sealed record RunAutomationScriptCommand(
+    Guid AgentId,
+    Guid ScriptId,
+    string? CorrelationId = null,
+    Dictionary<string, object?>? Parameters = null) : ICommand<Result<AutomationExecutionDto>>;
 /// <summary>
 /// Force sync por agent. As flags selecionam o que o agent deve re-sincronizar:
 /// <paramref name="Policies"/>, <paramref name="Inventory"/>, <paramref name="Software"/>

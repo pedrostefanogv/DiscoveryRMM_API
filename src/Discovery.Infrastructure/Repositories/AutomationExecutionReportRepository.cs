@@ -143,6 +143,17 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             .ToListAsync();
     }
 
+    public async Task<IReadOnlyList<AutomationExecutionReport>> GetByScriptIdAsync(Guid scriptId, int limit = 100)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 500);
+        return await _db.AutomationExecutionReports
+            .AsNoTracking()
+            .Where(x => x.ScriptId == scriptId)
+            .OrderByDescending(x => x.CreatedAt)
+            .Take(safeLimit)
+            .ToListAsync();
+    }
+
     public async Task UpsertPolicyExecutionAsync(
         Guid agentId,
         Guid commandId,

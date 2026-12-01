@@ -28,6 +28,8 @@ public interface IAutomationExecutionReportRepository
         Guid? scriptId = null,
         string? correlationId = null);
     Task<IReadOnlyList<AutomationExecutionReport>> GetByTaskIdAsync(Guid taskId, int limit = 100);
+    Task<IReadOnlyList<AutomationExecutionReport>> GetByScriptIdAsync(Guid scriptId, int limit = 100)
+        => Task.FromResult<IReadOnlyList<AutomationExecutionReport>>([]);
     Task UpdateAckAsync(Guid commandId, Guid? taskId, Guid? scriptId, string? ackMetadataJson, DateTime acknowledgedAt, string? correlationId);
     Task UpdateResultAsync(Guid commandId, Guid? taskId, Guid? scriptId, bool success, int? exitCode, string? errorMessage, string? resultMetadataJson, DateTime resultReceivedAt, string? correlationId);
 

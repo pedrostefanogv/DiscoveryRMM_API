@@ -113,6 +113,24 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
                     result.ErrorMessage,
                     result.Output,
                     DateTime.UtcNow);
+
+                var report = await reportRepo.GetByCommandIdAsync(result.CommandId);
+                if (report?.ScriptId is not null)
+                {
+                    await Discovery.Infrastructure.Services.ScriptExecutionLogHelper.TryLogAgentExecutionAsync(
+                        report.AgentId,
+                        report.ScriptId,
+                        result.CommandId,
+                        report.Id,
+                        result.ExitCode == 0,
+                        result.ExitCode,
+                        result.Output,
+                        result.ErrorMessage,
+                        scopedServices.GetService<IAutomationScriptService>(),
+                        scopedServices.GetService<ILoggingService>(),
+                        scopedServices.GetService<IAgentRepository>(),
+                        scopedServices.GetService<ISiteRepository>());
+                }
             }
 
             // Gerenciador de patches: fecha o inventário (Installed/Failed) e o

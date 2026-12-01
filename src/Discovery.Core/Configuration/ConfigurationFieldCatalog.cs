@@ -86,7 +86,23 @@ public static class ConfigurationFieldCatalog
         // exatamente como os kill switches acima. Default DESLIGADO: o caminho
         // NATS continua sendo o caminho, e o WebRTC é ativado explicitamente.
         "RemoteAccessWebRtcPolicyJson",
-        "RemoteAccessWebRtcEnabled"
+        "RemoteAccessWebRtcEnabled",
+        // Envio de e-mail (SMTP), herdável servidor → cliente → site. Sem entrar
+        // aqui os campos não aparecem na UI nem são reconhecidos em locks/herança
+        // — e o ConfigurationPatchValidator rejeita chave sem propriedade
+        // correspondente na entidade (por isso os nomes aqui são IDÊNTICOS aos
+        // das propriedades em ServerConfiguration/ClientConfiguration/SiteConfiguration).
+        // Os SEGREDOS (usuário/senha/token) NÃO entram: são write-only e ficam
+        // em colunas cifradas próprias, nunca no blob herdável.
+        "EmailEnabled",
+        "EmailSettingsJson",
+        // Nasce TRUE (default de produto): todo envio é redirecionado para
+        // EmailTestRecipients com "[TESTE]" no assunto até alguém desligar.
+        "EmailTestModeEnabled",
+        "EmailTestRecipients",
+        "EmailDefaultFromAddress",
+        "EmailRateLimitPerMinute",
+        "EmailAllowInsecureTransport"
     ];
 
     /// <summary>

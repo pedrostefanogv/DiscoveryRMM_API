@@ -805,7 +805,8 @@ public class TicketsController(
                 TargetFolderPath = $"/chamados/{id:N}",
                 TicketId = id
             };
-            return Ok(await fileLinkService.CreateUploadLinkAsync(scopedRequest, Username, ct));
+            var publicBaseUrl = $"{Request.Scheme}://{Request.Host}";
+            return Ok(await fileLinkService.CreateUploadLinkAsync(scopedRequest, Username, ct, publicBaseUrl));
         }
         catch (InvalidOperationException ex)
         {

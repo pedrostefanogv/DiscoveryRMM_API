@@ -17,7 +17,13 @@ public class FileUploadLink
     public string TargetFolderPath { get; set; } = "/recebidos";
 
     public bool RequirePasscode { get; set; }
+    public Discovery.Core.Enums.FileLinkPasscodeMode PasscodeMode { get; set; } = Discovery.Core.Enums.FileLinkPasscodeMode.StaticPasscode;
     public string? PasscodeHash { get; set; }
+    public string? RecipientEmail { get; set; }
+    public bool NotifyRecipientOnCreate { get; set; }
+    public string? OtpCodeHash { get; set; }
+    public DateTime? OtpExpiresAtUtc { get; set; }
+    public DateTime? OtpLastSentAtUtc { get; set; }
     public int FailedPasscodeAttempts { get; set; }
     public DateTime? LockedUntilUtc { get; set; }
 

@@ -99,11 +99,21 @@ public sealed class CreateAutomationScriptCommandHandler(
             ScriptType = cmd.ScriptType,
             Version = cmd.Version,
             Content = cmd.Content,
+            Parameters = cmd.Parameters,
+            LogOutputToAgent = cmd.LogOutputToAgent,
+            WriteOutputToNote = cmd.WriteOutputToNote,
             IsActive = cmd.IsActive
         };
 
-        var result = await svc.CreateAsync(request, cmd.ChangedBy, cmd.IpAddress, cmd.CorrelationId ?? "api", ct);
-        return Result<AutomationScriptDetailDto>.Success(result);
+        try
+        {
+            var result = await svc.CreateAsync(request, cmd.ChangedBy, cmd.IpAddress, cmd.CorrelationId ?? "api", ct);
+            return Result<AutomationScriptDetailDto>.Success(result);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Result<AutomationScriptDetailDto>.Failure(Error.Validation("parameters", ex.Message));
+        }
     }
 }
 
@@ -127,13 +137,23 @@ public sealed class UpdateAutomationScriptCommandHandler(
             ScriptType = cmd.ScriptType,
             Version = cmd.Version,
             Content = cmd.Content,
+            Parameters = cmd.Parameters,
+            LogOutputToAgent = cmd.LogOutputToAgent,
+            WriteOutputToNote = cmd.WriteOutputToNote,
             IsActive = cmd.IsActive,
             Reason = cmd.Reason
         };
 
-        var result = await svc.UpdateAsync(cmd.Id, request, cmd.ChangedBy, cmd.IpAddress, cmd.CorrelationId ?? "api", ct);
-        if (result is null) return Result<AutomationScriptDetailDto>.Failure(Error.NotFound($"Script {cmd.Id} not found"));
-        return Result<AutomationScriptDetailDto>.Success(result);
+        try
+        {
+            var result = await svc.UpdateAsync(cmd.Id, request, cmd.ChangedBy, cmd.IpAddress, cmd.CorrelationId ?? "api", ct);
+            if (result is null) return Result<AutomationScriptDetailDto>.Failure(Error.NotFound($"Script {cmd.Id} not found"));
+            return Result<AutomationScriptDetailDto>.Success(result);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Result<AutomationScriptDetailDto>.Failure(Error.Validation("parameters", ex.Message));
+        }
     }
 }
 

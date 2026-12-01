@@ -81,7 +81,13 @@ public partial class DiscoveryDbContext
             entity.Property(l => l.FolderPath).HasColumnName("folder_path").HasMaxLength(500);
             entity.Property(l => l.FolderScope).HasColumnName("folder_scope").HasConversion<short?>();
             entity.Property(l => l.RequirePasscode).HasColumnName("require_passcode");
+            entity.Property(l => l.PasscodeMode).HasColumnName("passcode_mode").HasConversion<short>();
             entity.Property(l => l.PasscodeHash).HasColumnName("passcode_hash").HasMaxLength(512);
+            entity.Property(l => l.RecipientEmail).HasColumnName("recipient_email").HasMaxLength(320);
+            entity.Property(l => l.NotifyRecipientOnCreate).HasColumnName("notify_recipient_on_create");
+            entity.Property(l => l.OtpCodeHash).HasColumnName("otp_code_hash").HasMaxLength(512);
+            entity.Property(l => l.OtpExpiresAtUtc).HasColumnName("otp_expires_at_utc");
+            entity.Property(l => l.OtpLastSentAtUtc).HasColumnName("otp_last_sent_at_utc");
             entity.Property(l => l.FailedPasscodeAttempts).HasColumnName("failed_passcode_attempts");
             entity.Property(l => l.LockedUntilUtc).HasColumnName("locked_until_utc");
             entity.Property(l => l.ExpiresAtUtc).HasColumnName("expires_at_utc");
@@ -132,7 +138,13 @@ public partial class DiscoveryDbContext
             entity.Property(l => l.TicketId).HasColumnName("ticket_id");
             entity.Property(l => l.TargetFolderPath).HasColumnName("target_folder_path").HasMaxLength(500);
             entity.Property(l => l.RequirePasscode).HasColumnName("require_passcode");
+            entity.Property(l => l.PasscodeMode).HasColumnName("passcode_mode").HasConversion<short>();
             entity.Property(l => l.PasscodeHash).HasColumnName("passcode_hash").HasMaxLength(512);
+            entity.Property(l => l.RecipientEmail).HasColumnName("recipient_email").HasMaxLength(320);
+            entity.Property(l => l.NotifyRecipientOnCreate).HasColumnName("notify_recipient_on_create");
+            entity.Property(l => l.OtpCodeHash).HasColumnName("otp_code_hash").HasMaxLength(512);
+            entity.Property(l => l.OtpExpiresAtUtc).HasColumnName("otp_expires_at_utc");
+            entity.Property(l => l.OtpLastSentAtUtc).HasColumnName("otp_last_sent_at_utc");
             entity.Property(l => l.FailedPasscodeAttempts).HasColumnName("failed_passcode_attempts");
             entity.Property(l => l.LockedUntilUtc).HasColumnName("locked_until_utc");
             entity.Property(l => l.ExpiresAtUtc).HasColumnName("expires_at_utc");

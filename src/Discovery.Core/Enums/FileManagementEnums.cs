@@ -30,3 +30,13 @@ public enum FileSource
     AdminUpload = 0,
     ClientUploadLink = 1
 }
+
+/// <summary>Modo de validação da contra-senha de links públicos (download/upload).</summary>
+public enum FileLinkPasscodeMode
+{
+    /// <summary>Contra-senha fixa definida na criação do link.</summary>
+    StaticPasscode = 0,
+
+    /// <summary>Código temporário (OTP) de 6 dígitos enviado para o e-mail vinculado (validade de 5 min).</summary>
+    EmailOtp = 1
+}

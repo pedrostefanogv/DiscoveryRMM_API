@@ -33,3 +33,12 @@ public sealed record GetAutomationScriptConsumeQuery(
     string? IpAddress = null,
     string? CorrelationId = null
 ) : IQuery<Result<AutomationScriptConsumeDto>>;
+
+public sealed record GetAvailableScriptCustomFieldsQuery(Guid? ScriptId = null)
+    : IQuery<Result<IReadOnlyList<AvailableScriptCustomFieldDto>>>;
+
+public sealed record GetScriptExecutionHistoryQuery(Guid ScriptId, int Limit = 50)
+    : IQuery<Result<IReadOnlyList<ScriptExecutionHistoryItemDto>>>;
+
+public sealed record GetScriptTestResultQuery(Guid CommandId, Guid? ScriptId = null)
+    : IQuery<Result<TestAutomationScriptResultDto>>;

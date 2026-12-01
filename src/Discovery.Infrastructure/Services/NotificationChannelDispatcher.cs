@@ -1,10 +1,9 @@
-using System.Net;
-using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
+using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -14,10 +13,24 @@ namespace Discovery.Infrastructure.Services;
 /// <summary>
 /// Despacha notificações para canais externos cadastrados (webhook HTTP e e-mail SMTP).
 /// Best-effort: falha de um canal nunca interrompe o fluxo que publicou a notificação.
+///
+/// O envio de e-mail usa o <see cref="IEmailSender"/> do subsistema de e-mail
+/// (MailKit), no lugar do <c>System.Net.Mail.SmtpClient</c> obsoleto. Motivo: o
+/// SmtpClient está marcado como obsoleto pela própria Microsoft (SYSLIB0014) e
+/// exigia um <c>#pragma</c> para compilar sem aviso, além de não validar TLS de
+/// forma configurável nem oferecer timeout por operação. Com o roteador, o canal
+/// ganha de graça o modo de teste, o rate limit e a caixa de saída em arquivo.
+///
+/// COMPATIBILIDADE: o JSON do canal é lido como sempre foi. Um canal que traz
+/// host/porta/credenciais PRÓPRIAS continua enviando por elas (o operador
+/// configurou um servidor dedicado para as notificações); um canal SEM host cai
+/// na configuração herdável do escopo, resolvida pelo <see cref="IEmailSettingsResolver"/>.
 /// </summary>
 public class NotificationChannelDispatcher(
     DiscoveryDbContext db,
     IHttpClientFactory httpClientFactory,
+    IEmailSender emailSender,
+    IEmailSettingsResolver emailSettingsResolver,
     ILogger<NotificationChannelDispatcher> logger) : INotificationChannelDispatcher
 {
     public async Task DispatchAsync(NotificationPublishRequest request, CancellationToken ct = default)
@@ -107,11 +120,6 @@ public class NotificationChannelDispatcher(
         var root = doc.RootElement;
         var host = root.TryGetProperty("host", out var h) ? h.GetString() : null;
         var from = root.TryGetProperty("from", out var f) ? f.GetString() : null;
-        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(from))
-        {
-            logger.LogWarning("Canal de e-mail {ChannelId} sem host/from configurado", channel.Id);
-            return;
-        }
 
         var port = root.TryGetProperty("port", out var p) && p.TryGetInt32(out var pv) ? pv : 587;
         var useSsl = !root.TryGetProperty("useSsl", out var ssl) || ssl.ValueKind != JsonValueKind.False;
@@ -139,25 +147,106 @@ public class NotificationChannelDispatcher(
             return;
         }
 
-#pragma warning disable SYSLIB0014 // SmtpClient é obsoleto, mas é a dependência disponível sem novo pacote.
-        using var message = new MailMessage
-        {
-            From = new MailAddress(from),
-            Subject = request.Title,
-            Body = request.Message,
-            IsBodyHtml = false
-        };
-        foreach (var recipient in recipients)
-            message.To.Add(recipient);
+        // Canal SEM host próprio (o caso comum depois desta entrega): usa a
+        // configuração herdável do escopo do destinatário. Antes isso era erro
+        // ("sem host/from configurado") e o canal ficava mudo; agora o operador
+        // configura o e-mail UMA vez no servidor e o canal de notificação passa a
+        // funcionar sem repetir credenciais num JSON por canal.
+        var inherited = string.IsNullOrWhiteSpace(host)
+            ? await ResolveInheritedSettingsAsync(ct)
+            : null;
 
-        using var smtp = new SmtpClient(host, port)
+        if (inherited is not null)
         {
-            EnableSsl = useSsl,
-            Credentials = string.IsNullOrWhiteSpace(username) ? null : new NetworkCredential(username, password)
+            // Sem "from" no canal, o remetente vem do from padrão do escopo —
+            // quando nenhum dos dois existe, o validador do roteador reprova e a
+            // mensagem vai para a caixa de saída em arquivo (observável).
+            var inheritedMessage = new EmailMessage(
+                To: recipients[0],
+                Subject: request.Title ?? string.Empty,
+                HtmlBody: null,
+                TextBody: request.Message ?? string.Empty,
+                FromAddress: !string.IsNullOrWhiteSpace(from) ? from : inherited.FromAddress);
+
+            foreach (var recipient in recipients)
+            {
+                var result = await emailSender.SendAsync(
+                    inheritedMessage with { To = recipient }, inherited, ct);
+
+                if (!result.Sent)
+                {
+                    logger.LogWarning(
+                        "Canal de e-mail {ChannelId} não entregou para {Recipient}: {Error}",
+                        channel.Id, recipient, result.Error ?? "motivo não informado");
+                }
+            }
+
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(from))
+        {
+            logger.LogWarning("Canal de e-mail {ChannelId} sem host/from configurado", channel.Id);
+            return;
+        }
+
+        // O canal declara host/porta próprios: é um servidor dedicado às
+        // notificações e suas credenciais vencem a configuração herdável.
+        var channelSettings = new EmailSettings
+        {
+            Enabled = true,
+            Host = EmailSettingsCatalog.NormalizeHost(host),
+            Port = port,
+            // "useSsl" do canal é binário (herdado do SmtpClient): ligado = a
+            // conexão é criptografada desde o início. Sem ele, o transporte vai
+            // sem TLS — e por isso a flag de liberação explícita é obrigatória,
+            // senão o roteador recusaria a configuração (fail-closed do contrato).
+            Security = useSsl ? EmailTransportSecurity.SslOnConnect : EmailTransportSecurity.None,
+            AllowInsecureTransport = !useSsl,
+            Username = username,
+            Password = password,
+            FromAddress = from,
+            TimeoutSeconds = EmailSettings.Default.TimeoutSeconds,
         };
-        await smtp.SendMailAsync(message, ct);
-#pragma warning restore SYSLIB0014
+
+        // Envio um por destinatário: o EmailMessage carrega um único "To" e a
+        // expansão para Cc só existe no modo de teste. Manter um send por
+        // destinatário preserva o comportamento anterior (cada um recebia o seu)
+        // e isola a falha de um endereço inválido das entregas válidas.
+        foreach (var recipient in recipients)
+        {
+            var message = new EmailMessage(
+                To: recipient,
+                Subject: request.Title ?? string.Empty,
+                HtmlBody: null,
+                TextBody: request.Message ?? string.Empty,
+                FromAddress: from);
+
+            var result = await emailSender.SendAsync(message, channelSettings, ct);
+            if (!result.Sent)
+            {
+                // Best-effort: o canal não derruba o fluxo que publicou a
+                // notificação, mas o motivo fica registrado para diagnóstico.
+                logger.LogWarning(
+                    "Canal de e-mail {ChannelId} não entregou para {Recipient}: {Error}",
+                    channel.Id, recipient, result.Error ?? "motivo não informado");
+            }
+        }
     }
+
+    /// <summary>
+    /// Configuração de e-mail herdável usada quando o canal NÃO traz host próprio.
+    ///
+    /// Escopo SERVIDOR: o usuário do produto não carrega cliente/site (o vínculo
+    /// de escopo é por permissão, não por coluna na tabela de usuários), e uma
+    /// notificação de plataforma é da instalação como um todo. Usar o escopo
+    /// servidor é o denominador comum correto e evita adivinhar um tenant a partir
+    /// do destinatário — o que poderia mandar a notificação pelo SMTP de outra
+    /// empresa. Sem isso, um canal sem host ficaria silenciosamente mudo, que é o
+    /// pior desfecho possível para uma notificação.
+    /// </summary>
+    private Task<EmailSettings> ResolveInheritedSettingsAsync(CancellationToken ct)
+        => emailSettingsResolver.ResolveServerAsync(ct);
 
     private static List<string> ReadRecipients(JsonElement root)
     {

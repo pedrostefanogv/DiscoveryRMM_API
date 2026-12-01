@@ -13,7 +13,8 @@ public interface IFileLinkService
     Task<FileShareLinkDto> CreateShareLinkAsync(
         CreateShareLinkRequest request,
         string? actor,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? publicBaseUrl = null);
 
     Task RevokeShareLinkAsync(Guid id, string? actor, CancellationToken ct = default);
 
@@ -43,7 +44,8 @@ public interface IFileLinkService
     Task<FileUploadLinkDto> CreateUploadLinkAsync(
         CreateUploadLinkRequest request,
         string? actor,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? publicBaseUrl = null);
 
     Task RevokeUploadLinkAsync(Guid id, string? actor, CancellationToken ct = default);
 
@@ -69,12 +71,20 @@ public interface IFileLinkService
         string? sessionToken,
         CancellationToken ct = default);
 
+    Task<RequestLinkOtpResponse> RequestShareOtpAsync(
+        string shortCode,
+        string email,
+        string? ip,
+        string? userAgent,
+        CancellationToken ct = default);
+
     Task<VerifyPasscodeResponse> VerifySharePasscodeAsync(
         string shortCode,
         string passcode,
         string? ip,
         string? userAgent,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? email = null);
 
     Task<PresignedDownloadResponse> DownloadShareFileAsync(
         string shortCode,
@@ -90,12 +100,20 @@ public interface IFileLinkService
         string? sessionToken,
         CancellationToken ct = default);
 
+    Task<RequestLinkOtpResponse> RequestUploadOtpAsync(
+        string shortCode,
+        string email,
+        string? ip,
+        string? userAgent,
+        CancellationToken ct = default);
+
     Task<VerifyPasscodeResponse> VerifyUploadPasscodeAsync(
         string shortCode,
         string passcode,
         string? ip,
         string? userAgent,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? email = null);
 
     Task<InitiatePublicUploadResponse> InitiatePublicUploadAsync(
         string shortCode,

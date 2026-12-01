@@ -7,6 +7,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Services.Email;
 
 namespace Discovery.Infrastructure.Services;
 
@@ -112,7 +113,31 @@ public class ConfigurationService : IConfigurationService
                 converted = MergeWebRtcSecrets(webRtcJson, config.RemoteAccessWebRtcPolicyJson);
             }
 
+            // Escrita dos SEGREDOS de e-mail: valor vazio/null/sentinela mantém o
+            // que já está na coluna; valor novo é cifrado antes de tocar no banco.
+            if (TryGetEmailSecretTarget(prop.Name, out var secretTarget))
+            {
+                var newSecret = MergeEmailSecret(value, ReadEmailSecret(config, secretTarget));
+                WriteEmailSecret(config, secretTarget, newSecret);
+                // Auditoria SEM o valor: o payload de segredo nunca entra no log de
+                // configuração (nem cifrado, que daria a pista de que ele existe).
+                await _audit.LogChangeAsync(
+                    "Server", config.Id, key,
+                    MaskForAudit(key, oldValue), MaskForAudit(key, newSecret),
+                    null, updatedBy);
+                continue;
+            }
+
             converted = ProtectPatchValue(key, converted);
+
+            // Blob de e-mail: normaliza, tira os segredos (que vão para coluna) e
+            // limpa o cache resolvido mais abaixo.
+            if (prop.Name.Equals(nameof(ServerConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
+                && converted is string emailJson)
+            {
+                converted = PrepareEmailJsonForPersist(emailJson, isOverride: false);
+            }
+
             prop.SetValue(config, converted);
             await _audit.LogChangeAsync("Server", config.Id, key, MaskForAudit(key, oldValue), MaskForAudit(key, converted?.ToString()), null, updatedBy);
         }
@@ -137,6 +162,10 @@ public class ConfigurationService : IConfigurationService
         // motivo. Recusa o salvamento, como já se faz com IA e sensores.
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
             EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+
+        // Configuração de e-mail inválida é recusada ANTES de gravar: o operador
+        // não pode ver "salvo" e só descobrir o problema num envio real.
+        EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: false), "servidor");
 
         await ValidateOrThrowAsync(config, [.. updates.Keys]);
         config.Version++;
@@ -220,9 +249,17 @@ public class ConfigurationService : IConfigurationService
             config.RemoteAccessWebRtcPolicyJson = MergeWebRtcSecrets(
                 config.RemoteAccessWebRtcPolicyJson, existing.RemoteAccessWebRtcPolicyJson);
         }
+
+        // O PUT chega com a entidade do formulário: se o console não reenviar os
+        // segredos de e-mail (o GET nunca os devolve), preserva os que já estavam
+        // gravados — senão salvar a tela inteira apagaria a senha SMTP.
+        PreserveEmailSecretsFrom(config, existing);
+        config.EmailSettingsJson = PrepareEmailJsonForPersist(config.EmailSettingsJson, isOverride: true);
+
         ProtectSensitiveData(config);
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
             EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+        EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "cliente");
         await ValidateOrThrowAsync(config, [nameof(ClientConfiguration.AgentHomeTab)]);
         await _clientRepo.UpdateAsync(config);
 
@@ -261,7 +298,30 @@ public class ConfigurationService : IConfigurationService
             {
                 converted = MergeWebRtcSecrets(webRtcJson, config.RemoteAccessWebRtcPolicyJson);
             }
+
+            // Segredos de e-mail no nível cliente: write-only, cifrados em repouso.
+            // O lock do nível superior continua valendo (EnsureAllowedPatchValue
+            // logo abaixo) — só o segredo novo é cifrado aqui.
+            if (TryGetEmailSecretTarget(prop.Name, out var secretTarget))
+            {
+                var newSecret = MergeEmailSecret(value, ReadEmailSecret(config, secretTarget));
+                EnsureAllowedPatchValue("Client", key, newSecret, blockedFields);
+                WriteEmailSecret(config, secretTarget, newSecret);
+                await _audit.LogChangeAsync(
+                    "Client", config.Id, key,
+                    MaskForAudit(key, oldValue), MaskForAudit(key, newSecret),
+                    null, updatedBy);
+                continue;
+            }
+
             converted = ProtectPatchValue(key, converted);
+
+            if (prop.Name.Equals(nameof(ClientConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
+                && converted is string emailJson)
+            {
+                converted = PrepareEmailJsonForPersist(emailJson, isOverride: true);
+            }
+
             EnsureAllowedPatchValue("Client", key, converted, blockedFields);
             prop.SetValue(config, converted);
             await _audit.LogChangeAsync("Client", config.Id, key, MaskForAudit(key, oldValue), MaskForAudit(key, converted?.ToString()), null, updatedBy);
@@ -271,6 +331,8 @@ public class ConfigurationService : IConfigurationService
 
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
             EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+
+        EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "cliente");
 
         await ValidateOrThrowAsync(config, [.. updates.Keys]);
         config.Version++;
@@ -284,7 +346,14 @@ public class ConfigurationService : IConfigurationService
         if (addedLocks.Count > 0)
             await ApplyClientLockCascadeAsync(clientId, addedLocks, updatedBy);
 
-        _resolver.ClearCache();
+        // Mexeu em e-mail no nível cliente: o cache resolvido dos sites abaixo
+        // (que herdam deste cliente) fica velho até o TTL de 5 min — limpa agora
+        // para o teste de conexão logo depois do salvamento já ver o valor novo.
+        if (PatchTouchesEmail(updates.Keys))
+            await InvalidateEmailCachesAsync();
+        else
+            _resolver.ClearCache();
+
         return config;
     }
 
@@ -367,9 +436,16 @@ public class ConfigurationService : IConfigurationService
             config.RemoteAccessWebRtcPolicyJson = MergeWebRtcSecrets(
                 config.RemoteAccessWebRtcPolicyJson, existing.RemoteAccessWebRtcPolicyJson);
         }
+
+        // Mesmo motivo do UpdateClientAsync: o GET não devolve segredos, então o
+        // PUT não pode apagá-los por omissão.
+        PreserveEmailSecretsFrom(config, existing);
+        config.EmailSettingsJson = PrepareEmailJsonForPersist(config.EmailSettingsJson, isOverride: true);
+
         ProtectSensitiveData(config);
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
             EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+        EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "site");
         await ValidateOrThrowAsync(config, [nameof(SiteConfiguration.AgentHomeTab)]);
         await _siteRepo.UpdateAsync(config);
         _resolver.ClearCache();
@@ -418,7 +494,28 @@ public class ConfigurationService : IConfigurationService
             {
                 converted = MergeWebRtcSecrets(webRtcJson, config.RemoteAccessWebRtcPolicyJson);
             }
+
+            // Segredos de e-mail no nível site: mesma semântica write-only.
+            if (TryGetEmailSecretTarget(prop.Name, out var secretTarget))
+            {
+                var newSecret = MergeEmailSecret(value, ReadEmailSecret(config, secretTarget));
+                EnsureAllowedPatchValue("Site", key, newSecret, blockedFields);
+                WriteEmailSecret(config, secretTarget, newSecret);
+                await _audit.LogChangeAsync(
+                    "Site", config.Id, key,
+                    MaskForAudit(key, oldValue), MaskForAudit(key, newSecret),
+                    null, updatedBy);
+                continue;
+            }
+
             converted = ProtectPatchValue(key, converted);
+
+            if (prop.Name.Equals(nameof(SiteConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
+                && converted is string emailJson)
+            {
+                converted = PrepareEmailJsonForPersist(emailJson, isOverride: true);
+            }
+
             EnsureAllowedPatchValue("Site", key, converted, blockedFields);
             prop.SetValue(config, converted);
             await _audit.LogChangeAsync("Site", config.Id, key, MaskForAudit(key, oldValue), MaskForAudit(key, converted?.ToString()), null, updatedBy);
@@ -429,6 +526,8 @@ public class ConfigurationService : IConfigurationService
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
             EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
 
+        EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "site");
+
         await ValidateOrThrowAsync(config, [.. updates.Keys]);
         config.Version++;
         config.UpdatedBy = updatedBy;
@@ -436,7 +535,12 @@ public class ConfigurationService : IConfigurationService
             await _siteRepo.CreateAsync(config);
         else
             await _siteRepo.UpdateAsync(config);
-        _resolver.ClearCache();
+
+        if (PatchTouchesEmail(updates.Keys))
+            await InvalidateEmailCachesAsync();
+        else
+            _resolver.ClearCache();
+
         return config;
     }
 
@@ -605,6 +709,170 @@ public class ConfigurationService : IConfigurationService
     /// SanitizeAiOverrideJson.
     /// </summary>
     /// <summary>
+    /// Prepara o BLOB de e-mail para PERSISTÊNCIA: normaliza faixas/aparência e
+    /// remove os segredos que porventura tenham vindo no JSON do console.
+    ///
+    /// A limpeza usa <c>EmailSettingsCatalog.ToPersistedJson</c>, que zera
+    /// Password/ApiToken. Motivo: o GET projeta a ENTIDADE inteira para o browser
+    /// e o export/import copia o blob como está — um segredo dentro do JSONB
+    /// vazaria por esses dois caminhos (e em qualquer log de blob). Os segredos
+    /// moram nas colunas cifradas, aplicadas em separado.
+    ///
+    /// JSON inválido NÃO é silenciado aqui: a validação logo abaixo reprova e o
+    /// operador recebe o erro em vez de "salvo com sucesso" com o blob corrompido.
+    /// </summary>
+    private static string PrepareEmailJsonForPersist(string? incomingJson, bool isOverride)
+    {
+        if (string.IsNullOrWhiteSpace(incomingJson))
+            return "{}";
+
+        // JSON que não desserializa vira "defaults" em FromPersistedJson. Reescrever
+        // aqui apagaria a configuração do operador em silêncio (mesmo problema que
+        // EnsureServerAiSettingsJsonDeserializable evita com a IA) — então o
+        // original é preservado e quem reprova é TryParseEmailJsonStrict.
+        if (!TryParseEmailJsonStrict(incomingJson, out var typed))
+            return incomingJson;
+
+        // No SERVIDOR o blob é a BASE da herança: gravar o objeto completo é
+        // correto (os defaults são o valor inicial de quem herda).
+        if (!isOverride)
+            return EmailSettingsCatalog.ToPersistedJson(typed ?? EmailSettingsCatalog.FromPersistedJson(incomingJson));
+
+        // Em CLIENTE/SITE o blob é um OVERRIDE PARCIAL. Gravar aqui o objeto
+        // completo materializaria os defaults como se o operador os tivesse
+        // escolhido — e é assim que um cliente que só queria trocar o HOST passa a
+        // forçar Enabled=false e Port=587 sobre o servidor, apagando o kill switch
+        // e a porta que estavam herdados. Por isso o override é montado SÓ com os
+        // campos REALMENTE presentes no JSON recebido.
+        return BuildEmailOverrideJson(typed ?? EmailSettingsCatalog.FromPersistedJson(incomingJson), incomingJson!);
+    }
+
+    /// <summary>
+    /// Monta o JSON de override de e-mail de cliente/site contendo APENAS os campos
+    /// que vieram no payload. É o que preserva a semântica "ausente = herda" no
+    /// nível de baixo: cada campo ausente fica null no
+    /// <see cref="EmailSettingsOverride"/> e o merge o resolve pelo nível de cima.
+    ///
+    /// Os segredos nunca entram (moram em coluna cifrada própria) — a limpeza do
+    /// <c>ToPersistedJson(EmailSettingsOverride?)</c> é a segunda barreira.
+    /// </summary>
+    private static string BuildEmailOverrideJson(EmailSettings parsed, string rawJson)
+    {
+        using var document = JsonDocument.Parse(rawJson);
+        var root = document.RootElement;
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in root.EnumerateObject())
+                present.Add(property.Name);
+        }
+
+        bool Has(string name) => present.Contains(name);
+
+        var ov = new EmailSettingsOverride
+        {
+            // bool? só é preenchido quando o campo VEIO: um "enabled" ausente tem de
+            // continuar null para herdar o servidor (é a razão de o override usar
+            // bool? e não bool).
+            Enabled = Has("enabled") ? parsed.Enabled : null,
+            Host = parsed.Host,
+            Port = Has("port") ? parsed.Port : null,
+            Security = Has("security") ? parsed.Security : null,
+            AllowInsecureTransport = Has("allowInsecureTransport") ? parsed.AllowInsecureTransport : null,
+            Username = parsed.Username,
+            FromAddress = parsed.FromAddress,
+            FromName = parsed.FromName,
+            ReplyTo = parsed.ReplyTo,
+            TimeoutSeconds = Has("timeoutSeconds") ? parsed.TimeoutSeconds : null,
+            Provider = parsed.Provider,
+            DetectionSource = parsed.DetectionSource,
+            DetectedAtUtc = parsed.DetectedAtUtc,
+        };
+
+        return EmailSettingsCatalog.ToPersistedJson(ov);
+    }
+
+    /// <summary>
+    /// Desserializa o BLOB de e-mail de forma ESTRITA, só para validação.
+    /// Devolve false quando o texto não é JSON válido: nesse caso ele não pode ser
+    /// aceito, porque o parser tolerante (<c>EmailSettingsCatalog.FromPersistedJson</c>)
+    /// cairia nos defaults em runtime e o operador veria a configuração "sumir".
+    /// </summary>
+    private static bool TryParseEmailJsonStrict(string? json, out EmailSettings? settings)
+    {
+        settings = null;
+        if (string.IsNullOrWhiteSpace(json))
+            return true;
+
+        try
+        {
+            settings = JsonSerializer.Deserialize<EmailSettings>(json, JsonOptions);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Valida o BLOB de e-mail EFETIVO antes de gravar e recusa o salvamento
+    /// quando ele não passa em <see cref="EmailSettingsValidator"/>.
+    ///
+    /// Por que reprovar na ESCRITA e não só no envio: o console mostra "salvo com
+    /// sucesso" e o operador só descobre que a senha está pela metade (ou que a
+    /// porta/seleção de TLS se contradizem) quando um e-mail real falha — muito
+    /// depois, e sem ligação óbvia com o que foi digitado. Gravar configuração
+    /// que o próprio produto considera inválida é o mesmo antipadrão já barrado
+    /// em IA, sensores e proxy.
+    ///
+    /// Só valida quando o envio está LIGADO ou quando há campos de transporte
+    /// preenchidos: um escopo de cliente/site que ainda não configurou nada
+    /// (herda tudo) precisa continuar salvando sem erro.
+    /// </summary>
+    private static void EnsureEmailSettingsValid(EmailSettings? settings, string fieldLabel)
+    {
+        if (settings is null)
+            return;
+
+        var hasTransport = !string.IsNullOrWhiteSpace(settings.Host)
+            || !string.IsNullOrWhiteSpace(settings.Username)
+            || !string.IsNullOrWhiteSpace(settings.FromAddress);
+
+        if (!settings.Enabled && !hasTransport)
+            return;
+
+        var (isValid, errors) = EmailSettingsValidator.Validate(settings);
+        if (isValid)
+            return;
+
+        throw new ArgumentException(
+            $"Configuração de e-mail inválida ({fieldLabel}): {string.Join(" ", errors)}");
+    }
+
+    /// <summary>
+    /// Verdadeiro quando o patch toca em algum campo do subsistema de e-mail —
+    /// o gatilho para limpar o cache resolvido (que senão só expiraria em 5 min).
+    /// </summary>
+    private static bool PatchTouchesEmail(IEnumerable<string> keys) =>
+        keys.Any(key => !string.IsNullOrWhiteSpace(key)
+            && key.StartsWith("Email", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Invalida o cache resolvido depois de mexer em qualquer campo de e-mail.
+    ///
+    /// Sem isto a mudança só valeria quando o TTL de 5 minutos do cache de site
+    /// expirasse: o operador liga/desliga o envio, testa logo em seguida e o teste
+    /// continua respondendo com a configuração antiga — o pior tipo de bug de
+    /// configuração, porque parece que "não salvou".
+    /// </summary>
+    private async Task InvalidateEmailCachesAsync()
+    {
+        _resolver.ClearCache();
+        await _redisService.DeleteAsync(ServerConfigCacheKey);
+    }
+
+    /// <summary>
     /// Recusa o salvamento de uma allowlist de proxy que não desserializa.
     ///
     /// Sem esta guarda o parser tolerante (RemoteProxyPolicy.Parse) cairia em
@@ -703,6 +971,225 @@ public class ConfigurationService : IConfigurationService
             return true;
         return string.Equals(raw, currentProtected, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// Sentinela que o console envia no lugar de um segredo que ele NÃO conhece
+    /// (o GET nunca devolve senha/token). Aceita as duas formas porque o campo é
+    /// só um "placeholder visual" no front: a máscara de asteriscos é a do
+    /// <c>type=password</c> do navegador e a de bolinhas é a que o design system
+    /// usa. Tratar as duas como "manter" evita o cenário em que salvar qualquer
+    /// outro campo do formulário apaga a senha em silêncio.
+    /// </summary>
+    private static readonly string[] SecretPlaceholders = ["********", "••••••••"];
+
+    /// <summary>
+    /// Verdadeiro quando o valor recebido NÃO deve substituir o segredo atual:
+    /// vazio/só-espaços, a sentinela de máscara, ou exatamente o valor já
+    /// armazenado (o console reenviando o que tinha).
+    ///
+    /// Espelha <see cref="IsSecretUnchanged"/> (usado pelo segredo de storage),
+    /// mas com a diferença importante de que aqui NÃO existe "limpar": os
+    /// segredos de e-mail são write-only puros, e apagar a senha por engano
+    /// derruba o envio de e-mail do servidor inteiro. Quem realmente quer limpar
+    /// manda a string vazia pela rota de reset, não pelo patch do formulário.
+    /// </summary>
+    private static bool IsEmailSecretUnchanged(object? incoming, string? currentEncrypted)
+    {
+        if (incoming is null)
+            return true;
+
+        if (incoming is JsonElement element)
+        {
+            if (element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+                return true;
+
+            if (element.ValueKind != JsonValueKind.String)
+                return true;
+
+            return IsEmailSecretUnchanged(element.GetString(), currentEncrypted);
+        }
+
+        var raw = incoming.ToString();
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        if (SecretPlaceholders.Contains(raw, StringComparer.Ordinal))
+            return true;
+
+        return string.Equals(raw, currentEncrypted, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Copia os segredos de e-mail já gravados para a entidade que está sendo
+    /// salva, quando ela vem SEM eles (ou com a sentinela de máscara).
+    ///
+    /// Usado nos PUT completos, onde a entidade chega inteira do formulário: o GET
+    /// de configuração NUNCA devolve senha/token (são write-only), então o corpo
+    /// do PUT sempre vem sem eles e gravar como veio apagaria a credencial a cada
+    /// "salvar" da tela. Mesma proteção que o merge de IA/WebRTC já faz no blob.
+    /// </summary>
+    private static void PreserveEmailSecretsFrom(object target, object existing)
+    {
+        foreach (var secretTarget in (EmailSecretTarget[])[EmailSecretTarget.Username, EmailSecretTarget.Password, EmailSecretTarget.ApiToken])
+        {
+            var current = ReadEmailSecret(existing, secretTarget);
+            if (string.IsNullOrWhiteSpace(current))
+                continue;
+
+            var incoming = ReadEmailSecret(target, secretTarget);
+            if (IsEmailSecretUnchanged(incoming, current))
+                WriteEmailSecret(target, secretTarget, current);
+            else
+                WriteEmailSecret(target, secretTarget, incoming);
+        }
+    }
+
+    /// <summary>Identifica qual dos três segredos de e-mail um nome de propriedade representa.</summary>
+    private enum EmailSecretTarget
+    {
+        Username,
+        Password,
+        ApiToken,
+    }
+
+    /// <summary>
+    /// Mapeia o nome da propriedade (nas TRÊS entidades, que usam os mesmos nomes)
+    /// para o segredo correspondente. Devolve false para qualquer outra coluna —
+    /// é o que permite reusar o mesmo laço nos três níveis.
+    /// </summary>
+    private static bool TryGetEmailSecretTarget(string propertyName, out EmailSecretTarget target)
+    {
+        if (propertyName.Equals(nameof(ServerConfiguration.EmailUsernameEncrypted), StringComparison.OrdinalIgnoreCase))
+        {
+            target = EmailSecretTarget.Username;
+            return true;
+        }
+
+        if (propertyName.Equals(nameof(ServerConfiguration.EmailPasswordEncrypted), StringComparison.OrdinalIgnoreCase))
+        {
+            target = EmailSecretTarget.Password;
+            return true;
+        }
+
+        if (propertyName.Equals(nameof(ServerConfiguration.EmailApiTokenEncrypted), StringComparison.OrdinalIgnoreCase))
+        {
+            target = EmailSecretTarget.ApiToken;
+            return true;
+        }
+
+        target = default;
+        return false;
+    }
+
+    /// <summary>Lê o valor cifrado atual de um dos segredos de e-mail.</summary>
+    private static string? ReadEmailSecret(object config, EmailSecretTarget target) => config switch
+    {
+        ServerConfiguration server => target switch
+        {
+            EmailSecretTarget.Username => server.EmailUsernameEncrypted,
+            EmailSecretTarget.Password => server.EmailPasswordEncrypted,
+            _ => server.EmailApiTokenEncrypted,
+        },
+        ClientConfiguration client => target switch
+        {
+            EmailSecretTarget.Username => client.EmailUsernameEncrypted,
+            EmailSecretTarget.Password => client.EmailPasswordEncrypted,
+            _ => client.EmailApiTokenEncrypted,
+        },
+        SiteConfiguration site => target switch
+        {
+            EmailSecretTarget.Username => site.EmailUsernameEncrypted,
+            EmailSecretTarget.Password => site.EmailPasswordEncrypted,
+            _ => site.EmailApiTokenEncrypted,
+        },
+        _ => null,
+    };
+
+    /// <summary>Grava (já cifrado) o valor de um dos segredos de e-mail.</summary>
+    private static void WriteEmailSecret(object config, EmailSecretTarget target, string? value)
+    {
+        switch (config)
+        {
+            case ServerConfiguration server:
+                if (target == EmailSecretTarget.Username) server.EmailUsernameEncrypted = value;
+                else if (target == EmailSecretTarget.Password) server.EmailPasswordEncrypted = value;
+                else server.EmailApiTokenEncrypted = value;
+                break;
+            case ClientConfiguration client:
+                if (target == EmailSecretTarget.Username) client.EmailUsernameEncrypted = value;
+                else if (target == EmailSecretTarget.Password) client.EmailPasswordEncrypted = value;
+                else client.EmailApiTokenEncrypted = value;
+                break;
+            case SiteConfiguration site:
+                if (target == EmailSecretTarget.Username) site.EmailUsernameEncrypted = value;
+                else if (target == EmailSecretTarget.Password) site.EmailPasswordEncrypted = value;
+                else site.EmailApiTokenEncrypted = value;
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Reúne BLOB + segredos cifrados de um nível num <see cref="EmailSettings"/>
+    /// único, com a semântica de override (null/vazio = herda do nível de baixo).
+    ///
+    /// O <paramref name="isOverride"/> distingue servidor (blob completo) de
+    /// cliente/site (blob parcial): no servidor o blob é a BASE da herança; nos
+    /// outros ele só descreve o que aquele escopo sobrescreveu — e é por isso que
+    /// o parse tolerante do override é o certo ali, e não o do blob cheio.
+    /// </summary>
+    private EmailSettings ReadEmailSettingsForValidation(object config, bool isOverride)
+    {
+        string? json = config switch
+        {
+            ServerConfiguration server => server.EmailSettingsJson,
+            ClientConfiguration client => client.EmailSettingsJson,
+            SiteConfiguration site => site.EmailSettingsJson,
+            _ => null,
+        };
+
+        var settings = isOverride
+            ? EmailSettingsMerger.Merge(null, EmailSettingsCatalog.OverrideFromPersistedJson(json))
+            : EmailSettingsCatalog.FromPersistedJson(json);
+
+        var username = config switch
+        {
+            ServerConfiguration s => s.EmailUsernameEncrypted,
+            ClientConfiguration c => c.EmailUsernameEncrypted,
+            _ => ((SiteConfiguration)config).EmailUsernameEncrypted,
+        };
+        var password = config switch
+        {
+            ServerConfiguration s => s.EmailPasswordEncrypted,
+            ClientConfiguration c => c.EmailPasswordEncrypted,
+            _ => ((SiteConfiguration)config).EmailPasswordEncrypted,
+        };
+        var apiToken = config switch
+        {
+            ServerConfiguration s => s.EmailApiTokenEncrypted,
+            ClientConfiguration c => c.EmailApiTokenEncrypted,
+            _ => ((SiteConfiguration)config).EmailApiTokenEncrypted,
+        };
+
+        return new EmailSecretCodec(_secretProtector).ApplyToSettings(settings, username, password, apiToken);
+    }
+
+    /// <summary>
+    /// Aplica a semântica write-only a UM dos três segredos de e-mail do patch.
+    ///
+    /// Devolve o valor CIFRADO que deve ser gravado na coluna:
+    /// <list type="bullet">
+    /// <item>sentinela/vazio/null -> o que já estava (mantém);</item>
+    /// <item>valor novo -> cifrado com <see cref="ISecretProtector"/>.</item>
+    /// </list>
+    /// Nunca devolve texto claro: o retorno vai direto para a coluna
+    /// <c>*_encrypted</c>. O blob JSONB nunca recebe segredo nenhum.
+    /// </summary>
+    private string? MergeEmailSecret(object? incoming, string? currentEncrypted)
+        => IsEmailSecretUnchanged(incoming, currentEncrypted)
+            ? currentEncrypted
+            : _secretProtector.IsProtected(incoming!.ToString()!)
+                ? incoming.ToString()
+                : _secretProtector.Protect(incoming.ToString()!);
 
     /// <summary>
     /// Preserva ApiKey/EmbeddingApiKey já armazenados (cifrados) quando o patch não os
@@ -1236,6 +1723,19 @@ public class ConfigurationService : IConfigurationService
 
     private static bool IsSensitiveField(string key)
     {
+        // Campos do subsistema de e-mail. O BLOB (EmailSettingsJson) e as três
+        // colunas cifradas são mascarados pelo MESMO motivo do JSON de IA/WebRTC:
+        // o diff auditado é exibido na tela de auditoria e lido por qualquer
+        // usuário com permissão de leitura de configuração. Mesmo cifrado, o
+        // valor não pode aparecer (dá a pista de que existe credencial e ocupa
+        // espaço no histórico à toa).
+        if (key.StartsWith("Email", StringComparison.OrdinalIgnoreCase)
+            && (key.EndsWith("Encrypted", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("EmailSettingsJson", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
         return key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
                key.Contains("apikey", StringComparison.OrdinalIgnoreCase) ||
                key.Contains("password", StringComparison.OrdinalIgnoreCase) ||

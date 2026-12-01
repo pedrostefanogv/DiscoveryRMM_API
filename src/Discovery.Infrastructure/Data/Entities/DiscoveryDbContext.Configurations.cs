@@ -99,6 +99,20 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.RemoteConsentShowBanner).HasColumnName("remote_consent_show_banner");
             entity.Property(config => config.RemoteConsentMessage).HasColumnName("remote_consent_message").HasMaxLength(500);
             entity.Property(config => config.RemoteConsentBannerText).HasColumnName("remote_consent_banner_text").HasMaxLength(500);
+            // ── Envio de e-mail (SMTP) — servidor é a base da herança ──
+            // Blob em jsonb (mesmo tratamento de maintenance_window_json). Os
+            // segredos NÃO estão dentro dele: ficam nas três colunas cifradas
+            // abaixo, para não vazarem em export/import nem em log de blob.
+            entity.Property(config => config.EmailEnabled).HasColumnName("email_enabled");
+            entity.Property(config => config.EmailSettingsJson).HasColumnName("email_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailTestModeEnabled).HasColumnName("email_test_mode_enabled");
+            entity.Property(config => config.EmailTestRecipients).HasColumnName("email_test_recipients").HasMaxLength(2000);
+            entity.Property(config => config.EmailDefaultFromAddress).HasColumnName("email_default_from_address").HasMaxLength(320);
+            entity.Property(config => config.EmailRateLimitPerMinute).HasColumnName("email_rate_limit_per_minute");
+            entity.Property(config => config.EmailAllowInsecureTransport).HasColumnName("email_allow_insecure_transport");
+            entity.Property(config => config.EmailUsernameEncrypted).HasColumnName("email_username_encrypted");
+            entity.Property(config => config.EmailPasswordEncrypted).HasColumnName("email_password_encrypted");
+            entity.Property(config => config.EmailApiTokenEncrypted).HasColumnName("email_api_token_encrypted");
             entity.Property(config => config.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(config => config.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
             entity.Property(config => config.CreatedBy).HasColumnName("created_by").HasMaxLength(256);
@@ -162,6 +176,17 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.RemoteConsentShowBanner).HasColumnName("remote_consent_show_banner");
             entity.Property(config => config.RemoteConsentMessage).HasColumnName("remote_consent_message").HasMaxLength(500);
             entity.Property(config => config.RemoteConsentBannerText).HasColumnName("remote_consent_banner_text").HasMaxLength(500);
+            // ── Envio de e-mail (SMTP) — tudo NULLABLE: null = herda servidor ──
+            entity.Property(config => config.EmailEnabled).HasColumnName("email_enabled");
+            entity.Property(config => config.EmailSettingsJson).HasColumnName("email_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailTestModeEnabled).HasColumnName("email_test_mode_enabled");
+            entity.Property(config => config.EmailTestRecipients).HasColumnName("email_test_recipients").HasMaxLength(2000);
+            entity.Property(config => config.EmailDefaultFromAddress).HasColumnName("email_default_from_address").HasMaxLength(320);
+            entity.Property(config => config.EmailRateLimitPerMinute).HasColumnName("email_rate_limit_per_minute");
+            entity.Property(config => config.EmailAllowInsecureTransport).HasColumnName("email_allow_insecure_transport");
+            entity.Property(config => config.EmailUsernameEncrypted).HasColumnName("email_username_encrypted");
+            entity.Property(config => config.EmailPasswordEncrypted).HasColumnName("email_password_encrypted");
+            entity.Property(config => config.EmailApiTokenEncrypted).HasColumnName("email_api_token_encrypted");
             entity.Property(config => config.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(config => config.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
             entity.Property(config => config.CreatedBy).HasColumnName("created_by").HasMaxLength(256);
@@ -225,6 +250,17 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.RemoteConsentShowBanner).HasColumnName("remote_consent_show_banner");
             entity.Property(config => config.RemoteConsentMessage).HasColumnName("remote_consent_message").HasMaxLength(500);
             entity.Property(config => config.RemoteConsentBannerText).HasColumnName("remote_consent_banner_text").HasMaxLength(500);
+            // ── Envio de e-mail (SMTP) — tudo NULLABLE: null = herda servidor ──
+            entity.Property(config => config.EmailEnabled).HasColumnName("email_enabled");
+            entity.Property(config => config.EmailSettingsJson).HasColumnName("email_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailTestModeEnabled).HasColumnName("email_test_mode_enabled");
+            entity.Property(config => config.EmailTestRecipients).HasColumnName("email_test_recipients").HasMaxLength(2000);
+            entity.Property(config => config.EmailDefaultFromAddress).HasColumnName("email_default_from_address").HasMaxLength(320);
+            entity.Property(config => config.EmailRateLimitPerMinute).HasColumnName("email_rate_limit_per_minute");
+            entity.Property(config => config.EmailAllowInsecureTransport).HasColumnName("email_allow_insecure_transport");
+            entity.Property(config => config.EmailUsernameEncrypted).HasColumnName("email_username_encrypted");
+            entity.Property(config => config.EmailPasswordEncrypted).HasColumnName("email_password_encrypted");
+            entity.Property(config => config.EmailApiTokenEncrypted).HasColumnName("email_api_token_encrypted");
             entity.Property(config => config.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(config => config.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
             entity.Property(config => config.CreatedBy).HasColumnName("created_by").HasMaxLength(256);

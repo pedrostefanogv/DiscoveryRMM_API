@@ -180,6 +180,23 @@ public class PublicDownloadController(
         }
     }
 
+    [HttpPost("downloads/share/{shortCode}/request-otp")]
+    public async Task<IActionResult> RequestShareOtp(
+        string shortCode,
+        [FromBody] RequestLinkOtpRequest request,
+        CancellationToken ct)
+    {
+        try
+        {
+            var result = await linkService.RequestShareOtpAsync(shortCode, request.Email, ClientIp, UserAgent, ct);
+            return result.Sent ? Ok(result) : BadRequest(result);
+        }
+        catch (FileNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
+    }
+
     [HttpPost("downloads/share/{shortCode}/verify")]
     public async Task<IActionResult> VerifySharePasscode(
         string shortCode,
@@ -188,7 +205,7 @@ public class PublicDownloadController(
     {
         try
         {
-            var result = await linkService.VerifySharePasscodeAsync(shortCode, request.Passcode, ClientIp, UserAgent, ct);
+            var result = await linkService.VerifySharePasscodeAsync(shortCode, request.Passcode, ClientIp, UserAgent, ct, request.Email);
             return result.Valid ? Ok(result) : Unauthorized(result);
         }
         catch (FileNotFoundException ex)
@@ -233,6 +250,23 @@ public class PublicDownloadController(
         }
     }
 
+    [HttpPost("uploads/{shortCode}/request-otp")]
+    public async Task<IActionResult> RequestUploadOtp(
+        string shortCode,
+        [FromBody] RequestLinkOtpRequest request,
+        CancellationToken ct)
+    {
+        try
+        {
+            var result = await linkService.RequestUploadOtpAsync(shortCode, request.Email, ClientIp, UserAgent, ct);
+            return result.Sent ? Ok(result) : BadRequest(result);
+        }
+        catch (FileNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
+    }
+
     [HttpPost("uploads/{shortCode}/verify")]
     public async Task<IActionResult> VerifyUploadPasscode(
         string shortCode,
@@ -241,7 +275,7 @@ public class PublicDownloadController(
     {
         try
         {
-            var result = await linkService.VerifyUploadPasscodeAsync(shortCode, request.Passcode, ClientIp, UserAgent, ct);
+            var result = await linkService.VerifyUploadPasscodeAsync(shortCode, request.Passcode, ClientIp, UserAgent, ct, request.Email);
             return result.Valid ? Ok(result) : Unauthorized(result);
         }
         catch (FileNotFoundException ex)

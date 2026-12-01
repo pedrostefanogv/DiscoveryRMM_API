@@ -156,6 +156,29 @@ public class ResolvedConfiguration
     /// </summary>
     public BackgroundProcessingSettings BackgroundProcessing { get; set; } = new();
 
+    // ============ Envio de e-mail (SMTP) ============
+
+    /// <summary>
+    /// Configuração EFETIVA de envio de e-mail (servidor → cliente → site),
+    /// já mesclada campo a campo por <see cref="EmailSettingsMerger"/>.
+    ///
+    /// ATENÇÃO: <c>Password</c>/<c>ApiToken</c> chegam aqui DESCRIPTOGRAFADOS
+    /// porque o objeto alimenta o envio. Esta configuração vai para o payload do
+    /// agent e para o endpoint de configuração efetiva — quem serializa para
+    /// esses caminhos PRECISA limpar os segredos (é o que o controller faz ao
+    /// projetar o payload). Nunca logar nem exportar este objeto cru.
+    /// </summary>
+    public EmailSettings Email { get; set; } = EmailSettings.Default;
+
+    /// <summary>
+    /// Kill switch EFETIVO do envio, já combinado com a cadeia de herança.
+    /// É o valor da coluna (EmailEnabled) do nível mais específico que o definiu;
+    /// um nível com o envio desligado desliga todos os de baixo. Existe separado
+    /// de <see cref="Email"/>.Enabled para a UI/agent lerem um booleano só, sem
+    /// interpretar o BLOB.
+    /// </summary>
+    public bool EmailEnabled { get; set; }
+
     // ============ Token / Heartbeat ============
 
     public int AgentHeartbeatIntervalSeconds { get; set; }
