@@ -11,6 +11,7 @@ using Discovery.Core.Interfaces.Identity;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Services.Remote.Recording;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
@@ -192,6 +193,15 @@ public class RouterBootstrapAndWsTests
         // Reuso do ticket de bootstrap deve retornar 401.
         var replay = await controller.ExchangeRouterBootstrap(new RouterExchangeRequestDto(bootDto.Ticket));
         Assert.That(replay, Is.TypeOf<UnauthorizedObjectResult>());
+    }
+
+    [Test]
+    public void ExchangeRouterBootstrap_DeclaresAllowAnonymousAttribute()
+    {
+        var method = typeof(RemoteSessionsController).GetMethod(nameof(RemoteSessionsController.ExchangeRouterBootstrap));
+        Assert.That(method, Is.Not.Null);
+        var hasAllowAnonymous = method!.GetCustomAttributes(typeof(AllowAnonymousAttribute), inherit: true).Length > 0;
+        Assert.That(hasAllowAnonymous, Is.True);
     }
 
     private sealed class FakeTimeProvider(DateTimeOffset initialUtc) : TimeProvider

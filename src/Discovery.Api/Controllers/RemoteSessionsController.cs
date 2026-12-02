@@ -14,6 +14,7 @@ using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Services.Remote.Recording;
 using MediatR;
 using NATS.Client.Core;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 
@@ -579,6 +580,7 @@ public class RemoteSessionsController : ControllerBase
     /// do WebSocket /router/ws, política de proxy e configuração WebRTC/ICE.
     /// Endpoint público autenticado exclusivamente pelo ticket one-time no body.
     /// </summary>
+    [AllowAnonymous]
     [HttpPost("router/exchange")]
     public async Task<IActionResult> ExchangeRouterBootstrap([FromBody] RouterExchangeRequestDto req, CancellationToken ct = default)
     {
@@ -767,11 +769,55 @@ public class RemoteSessionsController : ControllerBase
             }
         }
 
+        var sessionWatchdogTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+                while (await timer.WaitForNextTickAsync(linkedCts.Token))
+                {
+                    var current = await _sessionManager.GetRawSessionAsync(session.Id, linkedCts.Token);
+                    var stillActive = current is not null
+                        && string.Equals(current.Status, Discovery.Core.Enums.RemoteSessionStatus.Active, StringComparison.OrdinalIgnoreCase);
+
+                    if (!stillActive)
+                    {
+                        if (webSocket.State == WebSocketState.Open)
+                        {
+                            var closedJson = Encoding.UTF8.GetBytes("{\"type\":\"session_closed\",\"reason\":\"session_ended\"}");
+                            var framed = new byte[1 + closedJson.Length];
+                            framed[0] = RouterChannelControl;
+                            Buffer.BlockCopy(closedJson, 0, framed, 1, closedJson.Length);
+
+                            await wsWriteLock.WaitAsync(linkedCts.Token);
+                            try
+                            {
+                                if (webSocket.State == WebSocketState.Open)
+                                    await webSocket.SendAsync(framed, WebSocketMessageType.Binary, endOfMessage: true, linkedCts.Token);
+                            }
+                            finally
+                            {
+                                wsWriteLock.Release();
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (WebSocketException) { }
+            finally
+            {
+                try { linkedCts.Cancel(); } catch { }
+            }
+        }, linkedCts.Token);
+
         var pumpTasks = new[]
         {
             Task.Run(() => PumpChannelAsync(tunnelOutSub, RouterChannelTunnel), linkedCts.Token),
             Task.Run(() => PumpChannelAsync(webrtcOutSub, RouterChannelWebRtc), linkedCts.Token),
-            Task.Run(() => PumpChannelAsync(controlSub, RouterChannelControl), linkedCts.Token)
+            Task.Run(() => PumpChannelAsync(controlSub, RouterChannelControl), linkedCts.Token),
+            sessionWatchdogTask
         };
 
         var closedWithError = false;
