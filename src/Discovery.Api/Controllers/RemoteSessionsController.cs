@@ -34,6 +34,9 @@ public class RemoteSessionsController : ControllerBase
     private readonly RemoteAccessOptions _options;
     private readonly NatsConnection _natsConnection;
     private readonly ITunnelTicketService? _tunnelTickets;
+    private readonly IRouterBootstrapService? _routerBootstrap;
+    private readonly IConfigurationResolver? _configurationResolver;
+    private readonly IAgentRepository? _agentRepository;
 
     public RemoteSessionsController(
         IMediator mediator,
@@ -43,7 +46,10 @@ public class RemoteSessionsController : ControllerBase
         IOptions<RemoteAccessOptions> options,
         NatsConnection natsConnection,
         ILogger<RemoteSessionsController> logger,
-        ITunnelTicketService? tunnelTickets = null)
+        ITunnelTicketService? tunnelTickets = null,
+        IRouterBootstrapService? routerBootstrap = null,
+        IConfigurationResolver? configurationResolver = null,
+        IAgentRepository? agentRepository = null)
     {
         _mediator = mediator;
         _terminalRecordings = terminalRecordings;
@@ -53,6 +59,9 @@ public class RemoteSessionsController : ControllerBase
         _natsConnection = natsConnection;
         _logger = logger;
         _tunnelTickets = tunnelTickets;
+        _routerBootstrap = routerBootstrap;
+        _configurationResolver = configurationResolver;
+        _agentRepository = agentRepository;
     }
 
     /// <summary>
@@ -511,6 +520,323 @@ public class RemoteSessionsController : ControllerBase
         return Ok(new TunnelTicketResponseDto(issued.Ticket, issued.ExpiresInSeconds, issued.ExpiresAtUtc));
     }
 
+    // ── Discovery Router Desktop (URI discovery-router:// + .drouter + /router/ws) ──
+
+    internal const byte RouterChannelTunnel = 0x01;
+    internal const byte RouterChannelWebRtc = 0x02;
+    internal const byte RouterChannelControl = 0x03;
+
+    /// <summary>
+    /// Emite um ticket opaco one-time (TTL 60s) para iniciar o aplicativo desktop
+    /// Discovery Router via protocol handler (discovery-router://) ou arquivo .drouter.
+    /// </summary>
+    [HttpPost("{agentId:guid}/{sessionId:guid}/router/bootstrap")]
+    [RemoteSessionAuthorize(RequiredAction = ActionType.Execute)]
+    [RequirePermission(ResourceType.Agents, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> IssueRouterBootstrap(Guid agentId, Guid sessionId, CancellationToken ct = default)
+    {
+        if (!_options.Enabled)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Remote access is disabled." });
+
+        var userId = GetUserId();
+        if (userId == Guid.Empty)
+            return Unauthorized(new { error = "User not authenticated." });
+
+        var session = await _sessionManager.GetRawSessionAsync(sessionId, ct);
+        if (session is null || session.AgentId != agentId || session.UserId != userId || string.IsNullOrWhiteSpace(session.NatsSubject))
+            return NotFound(new { error = "Remote session not found." });
+
+        if (!string.Equals(session.Status, Discovery.Core.Enums.RemoteSessionStatus.Active, StringComparison.OrdinalIgnoreCase))
+            return Conflict(new { error = "Remote session is not active." });
+
+        var kindOk = session.Kind is RemoteSessionKind.Proxy or RemoteSessionKind.All;
+        if (!kindOk || session.Rights.HasFlag(RemoteSessionRights.NoProxy))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Proxy access is not permitted for this session." });
+
+        _scopeContext.SetUserId(userId);
+        var access = await _scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Execute);
+        if (access is null || !RemoteSessionScopePolicy.Allows(access, session.TenantId, session.SiteId))
+            return NotFound(new { error = "Remote session not found." });
+
+        if (_routerBootstrap is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "Router bootstrap service is not configured." });
+
+        var agentHostname = agentId.ToString("D");
+        if (_agentRepository is not null)
+        {
+            var agent = await _agentRepository.GetByIdAsync(agentId);
+            if (!string.IsNullOrWhiteSpace(agent?.Hostname))
+                agentHostname = agent.Hostname.Trim();
+        }
+
+        await _sessionManager.TouchActivityAsync(session.Id, ct);
+        var issued = await _routerBootstrap.IssueAsync(userId, agentId, sessionId, agentHostname, ct);
+        return Ok(new RouterBootstrapResponseDto(issued.Ticket, issued.ExpiresInSeconds, issued.ExpiresAtUtc, agentHostname));
+    }
+
+    /// <summary>
+    /// Troca o ticket opaco do bootstrap por metadados da sessão, ticket efêmero
+    /// do WebSocket /router/ws, política de proxy e configuração WebRTC/ICE.
+    /// Endpoint público autenticado exclusivamente pelo ticket one-time no body.
+    /// </summary>
+    [HttpPost("router/exchange")]
+    public async Task<IActionResult> ExchangeRouterBootstrap([FromBody] RouterExchangeRequestDto req, CancellationToken ct = default)
+    {
+        if (!_options.Enabled)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Remote access is disabled." });
+
+        if (_routerBootstrap is null || _tunnelTickets is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "Router services are not configured." });
+
+        if (req is null || string.IsNullOrWhiteSpace(req.Ticket))
+            return BadRequest(new { error = "Bootstrap ticket is required." });
+
+        var principal = await _routerBootstrap.ConsumeAsync(req.Ticket, ct);
+        if (principal is null)
+            return Unauthorized(new { error = "Bootstrap ticket is invalid, expired, or already used." });
+
+        var session = await _sessionManager.GetRawSessionAsync(principal.SessionId, ct);
+        if (session is null
+            || session.AgentId != principal.AgentId
+            || session.UserId != principal.UserId
+            || string.IsNullOrWhiteSpace(session.NatsSubject))
+        {
+            return NotFound(new { error = "Remote session not found." });
+        }
+
+        if (!string.Equals(session.Status, Discovery.Core.Enums.RemoteSessionStatus.Active, StringComparison.OrdinalIgnoreCase))
+            return Conflict(new { error = "Remote session is not active." });
+
+        var kindOk = session.Kind is RemoteSessionKind.Proxy or RemoteSessionKind.All;
+        if (!kindOk || session.Rights.HasFlag(RemoteSessionRights.NoProxy))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Proxy access is not permitted for this session." });
+
+        await _sessionManager.TouchActivityAsync(session.Id, ct);
+        var wsTicket = await _tunnelTickets.IssueAsync(principal.UserId, principal.AgentId, principal.SessionId, ct);
+
+        var proxyPolicy = await RemoteSessionPolicyHelper.ResolveProxyPolicyAsync(
+            session.SiteId, _options, _configurationResolver, _logger);
+        var webRtcPolicy = await RemoteSessionPolicyHelper.ResolveWebRtcPolicyAsync(
+            session.SiteId, _options, _configurationResolver, _logger);
+
+        var webRtcEligible = webRtcPolicy.IsEffective
+            && webRtcPolicy.EffectiveKinds.Contains(session.Kind.ToString(), StringComparer.OrdinalIgnoreCase);
+        var iceServers = webRtcEligible
+            ? RemoteSessionPolicyHelper.BuildWebRtcIceServers(webRtcPolicy, session.Id, _options, _logger)
+            : [];
+
+        var proxyDto = new RouterProxyPolicyDto(
+            Mode: proxyPolicy.IsOpen ? RemoteProxyPolicy.ModeOpen : RemoteProxyPolicy.ModeAllowlist,
+            Entries: proxyPolicy.Entries
+                .Where(e => !string.IsNullOrWhiteSpace(e.Cidr))
+                .Select(e => new RouterProxyEntryDto(
+                    e.Cidr.Trim(),
+                    string.IsNullOrWhiteSpace(e.Note) ? null : e.Note.Trim(),
+                    e.Ports ?? []))
+                .ToList(),
+            AllowedPorts: proxyPolicy.EffectiveAllowedPorts,
+            AllowLoopback: proxyPolicy.AllowLoopback);
+
+        var webRtcDto = new RouterWebRtcConfigDto(
+            Enabled: webRtcEligible,
+            IceServers: iceServers.Select(s => new RouterIceServerDto(s.Urls, s.Username, s.Credential)).ToList(),
+            RelayOnly: webRtcPolicy.Ice.RelayOnly,
+            FallbackToNats: webRtcPolicy.FallbackToNats,
+            DisconnectedTimeoutSeconds: webRtcPolicy.Ice.DisconnectedTimeoutSeconds,
+            FailedTimeoutSeconds: webRtcPolicy.Ice.FailedTimeoutSeconds,
+            KeepAliveIntervalSeconds: webRtcPolicy.Ice.KeepAliveIntervalSeconds);
+
+        return Ok(new RouterExchangeResponseDto(
+            AgentId: principal.AgentId,
+            AgentHostname: principal.AgentHostname,
+            SessionId: principal.SessionId,
+            WsPath: $"/api/v1/remote-sessions/{principal.AgentId:D}/{principal.SessionId:D}/router/ws",
+            WsTicket: wsTicket.Ticket,
+            WsTicketExpiresInSeconds: wsTicket.ExpiresInSeconds,
+            ProxyPolicy: proxyDto,
+            WebRtc: webRtcDto));
+    }
+
+    /// <summary>
+    /// WebSocket multiplexado do Discovery Router: cada frame binário inicia com
+    /// 1 byte de canal (0x01=tunnel, 0x02=webrtc, 0x03=control) seguido do payload
+    /// bruto para/do NATS. Mantém keepalive de atividade da sessão.
+    /// </summary>
+    [HttpGet("{agentId:guid}/{sessionId:guid}/router/ws")]
+    [RemoteSessionAuthorize(RequiredAction = ActionType.Execute)]
+    [RequirePermission(ResourceType.Agents, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> OpenRouterWebSocket(Guid agentId, Guid sessionId, CancellationToken ct = default)
+    {
+        if (!HttpContext.WebSockets.IsWebSocketRequest)
+            return BadRequest(new { error = "Endpoint exige upgrade para WebSocket." });
+
+        var userId = GetUserId();
+        var session = await _sessionManager.GetRawSessionAsync(sessionId, ct);
+        if (session is null
+            || session.AgentId != agentId
+            || (userId != Guid.Empty && session.UserId != userId)
+            || string.IsNullOrWhiteSpace(session.NatsSubject))
+        {
+            return NotFound(new { error = "Remote session not found." });
+        }
+
+        var kindOk = session.Kind is RemoteSessionKind.Proxy or RemoteSessionKind.All;
+        if (!kindOk || session.Rights.HasFlag(RemoteSessionRights.NoProxy))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Proxy access is not permitted for this session." });
+
+        await _sessionManager.TouchActivityAsync(session.Id, ct);
+
+        var subOpts = new NatsSubOpts
+        {
+            ChannelOpts = new NatsSubChannelOpts
+            {
+                Capacity = 4096,
+                FullMode = BoundedChannelFullMode.Wait
+            }
+        };
+
+        var tunnelOutSub = await _natsConnection.SubscribeCoreAsync<byte[]>(
+            $"{session.NatsSubject}.{TunnelSubjects.LanProxy.Out}",
+            null,
+            NatsDefaultSerializer<byte[]>.Default,
+            subOpts,
+            ct);
+        var webrtcOutSub = await _natsConnection.SubscribeCoreAsync<byte[]>(
+            $"{session.NatsSubject}.webrtc.out",
+            null,
+            NatsDefaultSerializer<byte[]>.Default,
+            subOpts,
+            ct);
+        var controlSub = await _natsConnection.SubscribeCoreAsync<byte[]>(
+            $"{session.NatsSubject}.control",
+            null,
+            NatsDefaultSerializer<byte[]>.Default,
+            subOpts,
+            ct);
+
+        var webSocket = await HttpContext.WebSockets.AcceptWebSocketAsync();
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var wsWriteLock = new SemaphoreSlim(1, 1);
+
+        var lastActivityTouchTicks = DateTimeOffset.UtcNow.Ticks;
+        void TryTouchActivityThrottled()
+        {
+            var nowTicks = DateTimeOffset.UtcNow.Ticks;
+            var prevTicks = Volatile.Read(ref lastActivityTouchTicks);
+            if (nowTicks - prevTicks < TimeSpan.FromSeconds(60).Ticks)
+                return;
+            if (Interlocked.CompareExchange(ref lastActivityTouchTicks, nowTicks, prevTicks) == prevTicks)
+                _ = _sessionManager.TouchActivityAsync(session.Id, CancellationToken.None);
+        }
+
+        async Task PumpChannelAsync(INatsSub<byte[]> sub, byte channelByte)
+        {
+            try
+            {
+                await foreach (var msg in sub.Msgs.ReadAllAsync(linkedCts.Token))
+                {
+                    if (webSocket.State != WebSocketState.Open)
+                        break;
+
+                    var raw = msg.Data ?? [];
+                    var framed = new byte[1 + raw.Length];
+                    framed[0] = channelByte;
+                    if (raw.Length > 0)
+                        Buffer.BlockCopy(raw, 0, framed, 1, raw.Length);
+
+                    await wsWriteLock.WaitAsync(linkedCts.Token);
+                    try
+                    {
+                        if (webSocket.State != WebSocketState.Open)
+                            break;
+                        await webSocket.SendAsync(framed, WebSocketMessageType.Binary, endOfMessage: true, linkedCts.Token);
+                    }
+                    finally
+                    {
+                        wsWriteLock.Release();
+                    }
+
+                    TryTouchActivityThrottled();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (WebSocketException) { }
+            finally
+            {
+                try { linkedCts.Cancel(); } catch { }
+            }
+        }
+
+        var pumpTasks = new[]
+        {
+            Task.Run(() => PumpChannelAsync(tunnelOutSub, RouterChannelTunnel), linkedCts.Token),
+            Task.Run(() => PumpChannelAsync(webrtcOutSub, RouterChannelWebRtc), linkedCts.Token),
+            Task.Run(() => PumpChannelAsync(controlSub, RouterChannelControl), linkedCts.Token)
+        };
+
+        var closedWithError = false;
+        try
+        {
+            closedWithError = await RelayWebSocketToNatsAsync(
+                webSocket,
+                _options.Nats.MaxPayloadBytes,
+                async (frame, token) =>
+                {
+                    if (frame.Length == 0) return;
+                    var channelByte = frame[0];
+                    var suffix = channelByte switch
+                    {
+                        RouterChannelTunnel => TunnelSubjects.LanProxy.In,
+                        RouterChannelWebRtc => "webrtc.in",
+                        RouterChannelControl => "control",
+                        _ => null
+                    };
+                    if (suffix is null) return;
+
+                    TryTouchActivityThrottled();
+                    var payload = frame.Length > 1 ? frame[1..] : Array.Empty<byte>();
+                    await _natsConnection.PublishAsync($"{session.NatsSubject}.{suffix}", payload, cancellationToken: token);
+                },
+                linkedCts.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (WebSocketException) { }
+        finally
+        {
+            try { linkedCts.Cancel(); } catch { }
+            try { await tunnelOutSub.DisposeAsync(); } catch { }
+            try { await webrtcOutSub.DisposeAsync(); } catch { }
+            try { await controlSub.DisposeAsync(); } catch { }
+            if (!closedWithError && webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                await wsWriteLock.WaitAsync(CancellationToken.None);
+                try
+                {
+                    if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    {
+                        await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "router tunnel closed", CancellationToken.None);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    wsWriteLock.Release();
+                }
+            }
+        }
+
+        try
+        {
+            await Task.WhenAll(pumpTasks).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+            // Pumps encerrados de forma assíncrona.
+        }
+
+        return new EmptyResult();
+    }
+
     /// <summary>
     /// Túnel WebSocket do viewer: cada frame recebido do cliente é publicado em
     /// &lt;subject&gt;.&lt;entrada&gt; e cada mensagem de &lt;subject&gt;.&lt;saída&gt;
@@ -782,3 +1108,41 @@ public record CreateTerminalTabRequest(string Shell = "powershell", int Cols = 1
 
 /// <summary>Resposta de emissão de ticket efêmero de uso único para /tunnel/ws.</summary>
 public record TunnelTicketResponseDto(string Ticket, int ExpiresInSeconds, DateTime ExpiresAtUtc);
+
+/// <summary>Resposta de emissão de ticket efêmero para bootstrap do Discovery Router.</summary>
+public record RouterBootstrapResponseDto(string Ticket, int ExpiresInSeconds, DateTime ExpiresAtUtc, string AgentHostname);
+
+/// <summary>Request para trocar ticket de bootstrap por configuração da sessão do Router.</summary>
+public record RouterExchangeRequestDto(string Ticket);
+
+public record RouterProxyEntryDto(string Cidr, string? Label, int[] Ports);
+
+public record RouterProxyPolicyDto(
+    string Mode,
+    IReadOnlyList<RouterProxyEntryDto> Entries,
+    int[] AllowedPorts,
+    bool AllowLoopback);
+
+public record RouterIceServerDto(
+    IReadOnlyList<string> Urls,
+    string? Username = null,
+    string? Credential = null);
+
+public record RouterWebRtcConfigDto(
+    bool Enabled,
+    IReadOnlyList<RouterIceServerDto> IceServers,
+    bool RelayOnly,
+    bool FallbackToNats,
+    int DisconnectedTimeoutSeconds,
+    int FailedTimeoutSeconds,
+    int KeepAliveIntervalSeconds);
+
+public record RouterExchangeResponseDto(
+    Guid AgentId,
+    string AgentHostname,
+    Guid SessionId,
+    string WsPath,
+    string WsTicket,
+    int WsTicketExpiresInSeconds,
+    RouterProxyPolicyDto ProxyPolicy,
+    RouterWebRtcConfigDto WebRtc);

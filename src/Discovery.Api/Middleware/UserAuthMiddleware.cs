@@ -18,7 +18,8 @@ public class UserAuthMiddleware
     private static readonly HashSet<string> _publicPaths = new(StringComparer.OrdinalIgnoreCase)
     {
         "/api/v1/auth/login",
-        "/api/v1/auth/refresh"
+        "/api/v1/auth/refresh",
+        "/api/v1/remote-sessions/router/exchange"
     };
 
     private readonly RequestDelegate _next;
@@ -231,14 +232,17 @@ public class UserAuthMiddleware
             return false;
 
         var segments = value.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-        // Padrão: api / v{version} / remote-sessions / {agentId} / {sessionId} / tunnel / ws
+        // Padrão: api / v{version} / remote-sessions / {agentId} / {sessionId} / (tunnel|router) / ws
         if (segments.Length != 7)
             return false;
+
+        var isTunnelOrRouter = string.Equals(segments[5], "tunnel", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(segments[5], "router", StringComparison.OrdinalIgnoreCase);
 
         if (!string.Equals(segments[0], "api", StringComparison.OrdinalIgnoreCase)
             || !segments[1].StartsWith('v')
             || !string.Equals(segments[2], "remote-sessions", StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(segments[5], "tunnel", StringComparison.OrdinalIgnoreCase)
+            || !isTunnelOrRouter
             || !string.Equals(segments[6], "ws", StringComparison.OrdinalIgnoreCase))
         {
             return false;

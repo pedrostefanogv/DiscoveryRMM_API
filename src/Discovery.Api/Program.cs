@@ -160,6 +160,7 @@ builder.Services.AddScoped<IRemoteRecordingService, RemoteRecordingService>();
 builder.Services.AddScoped<RemoteSessionAuditService>();
 builder.Services.AddScoped<RemoteSessionDispatcher>();
 builder.Services.AddSingleton<ITunnelTicketService, TunnelTicketService>();
+builder.Services.AddSingleton<IRouterBootstrapService, RouterBootstrapService>();
 builder.Services.AddHostedService<RemoteSessionLivenessBackgroundService>();
 builder.Services.AddHostedService<RecordingAssemblerService>();
 // WP3: ingestão NATS + persistência incremental do terminal em NDJSON.
