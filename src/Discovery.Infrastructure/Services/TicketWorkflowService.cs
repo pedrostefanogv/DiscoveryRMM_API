@@ -24,6 +24,7 @@ public class TicketWorkflowService : ITicketWorkflowService
     private readonly ITicketWatcherRepository? _watcherRepository;
     private readonly IAgentMessaging? _agentMessaging;
     private readonly ITicketRelationRepository? _relationRepository;
+    private readonly ITicketApprovalRepository? _approvalRepository;
 
     public TicketWorkflowService(
         ITicketRepository ticketRepo,
@@ -36,7 +37,8 @@ public class TicketWorkflowService : ITicketWorkflowService
         ILogger<TicketWorkflowService> logger,
         ITicketWatcherRepository? watcherRepository = null,
         IAgentMessaging? agentMessaging = null,
-        ITicketRelationRepository? relationRepository = null)
+        ITicketRelationRepository? relationRepository = null,
+        ITicketApprovalRepository? approvalRepository = null)
     {
         _ticketRepo = ticketRepo;
         _workflowRepo = workflowRepo;
@@ -49,6 +51,7 @@ public class TicketWorkflowService : ITicketWorkflowService
         _watcherRepository = watcherRepository;
         _agentMessaging = agentMessaging;
         _relationRepository = relationRepository;
+        _approvalRepository = approvalRepository;
     }
 
     public async Task<Ticket> TransitionAsync(
@@ -149,6 +152,31 @@ public class TicketWorkflowService : ITicketWorkflowService
                     $"Não é possível encerrar o chamado pai enquanto houver {openChildren} sub-chamado(s) aberto(s).");
         }
 
+        // Bloqueia encerramento enquanto houver aprovação pendente configurada para bloquear fechamento.
+        if (newState?.IsFinal == true && _approvalRepository is not null)
+        {
+            var blockingApprovals = await _approvalRepository.CountPendingBlockingCloseAsync(ticketId, ct);
+            if (blockingApprovals > 0)
+                throw new InvalidOperationException(
+                    $"Não é possível encerrar o chamado enquanto houver {blockingApprovals} aprovação(ões) pendente(s).");
+
+            if (ticket.TemplateId.HasValue)
+            {
+                var template = await _approvalRepository.GetTemplateAsync(ticket.TemplateId.Value, ct);
+                if (template is { RequiresApproval: true, BlockCloseUntilApproved: true })
+                {
+                    var existingApprovals = await _approvalRepository.GetByTicketAsync(ticketId, ct);
+                    if (!existingApprovals.Any(a =>
+                            a.Status == TicketApprovalStatus.Approved ||
+                            a.Status == TicketApprovalStatus.Rejected))
+                    {
+                        throw new InvalidOperationException(
+                            "Este chamado utiliza um modelo que exige aprovação antes de ser encerrado. Solicite uma aprovação primeiro.");
+                    }
+                }
+            }
+        }
+
         // --- SLA Hold: pausar/retomar (regra central em SlaHold) ---
         // Aplica na entidade carregada e persiste apenas o DELTA de pausa via
         // ExecuteUpdate (SlaPausedSeconds + delta), para não sobrescrever pausas
@@ -157,7 +185,12 @@ public class TicketWorkflowService : ITicketWorkflowService
         var pausedBefore = ticket.SlaPausedSeconds;
         var holdBefore = ticket.SlaHoldStartedAt;
 
-        SlaHold.ApplyStateChange(ticket, oldState, newState!, now);
+        var hasApprovalSlaHold = _approvalRepository is not null && await _approvalRepository.HasPendingSlaPauseAsync(ticketId, ct);
+        SlaHold.Apply(
+            ticket,
+            oldState?.PausesSla == true || ticket.SlaHoldStartedAt.HasValue,
+            newState!.PausesSla || hasApprovalSlaHold,
+            now);
 
         var pausedDelta = ticket.SlaPausedSeconds - pausedBefore;
         var updateHold = ticket.SlaHoldStartedAt != holdBefore;

@@ -26,6 +26,11 @@ public class TicketTemplate
     public string QuestionsJson { get; set; } = "[]";
 
     public bool IsActive { get; set; } = true;
+    public bool RequiresApproval { get; set; } = false;
+    public Guid? DefaultApproverUserId { get; set; }
+    public bool PauseSlaOnApproval { get; set; } = true;
+    public bool BlockCloseUntilApproved { get; set; } = true;
+    public string? ApprovalPrompt { get; set; }
     public string? CreatedBy { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

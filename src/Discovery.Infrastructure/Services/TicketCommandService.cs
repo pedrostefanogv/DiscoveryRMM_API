@@ -33,6 +33,7 @@ public sealed class TicketCommandService : ITicketCommandService
     private readonly ITicketAccessPolicy? _accessPolicy;
     private readonly ITicketWatcherRepository? _watcherRepository;
     private readonly IAgentMessaging? _agentMessaging;
+    private readonly ITicketApprovalRepository? _approvalRepository;
 
     public TicketCommandService(
         ITicketRepository repo,
@@ -51,7 +52,8 @@ public sealed class TicketCommandService : ITicketCommandService
         ISiteRepository? siteRepository = null,
         ITicketAccessPolicy? accessPolicy = null,
         ITicketWatcherRepository? watcherRepository = null,
-        IAgentMessaging? agentMessaging = null)
+        IAgentMessaging? agentMessaging = null,
+        ITicketApprovalRepository? approvalRepository = null)
     {
         _repo = repo;
         _activityLog = activityLog;
@@ -70,6 +72,7 @@ public sealed class TicketCommandService : ITicketCommandService
         _accessPolicy = accessPolicy;
         _watcherRepository = watcherRepository;
         _agentMessaging = agentMessaging;
+        _approvalRepository = approvalRepository;
     }
 
     public async Task<Ticket> CreateTicketAsync(
@@ -184,6 +187,68 @@ public sealed class TicketCommandService : ITicketCommandService
             null, null, null, "Ticket created");
         await _mediator.Publish(new TicketCreatedEvent(ticket.Id, ticket.Title,
             ticket.ClientId, ticket.SiteId, ticket.AssignedToUserId, ticket.CreatedAt), ct);
+
+        // Aprovação automática configurada no template (quando há aprovador padrão definido)
+        if (templateId.HasValue && _approvalRepository is not null)
+        {
+            try
+            {
+                var template = await _approvalRepository.GetTemplateAsync(templateId.Value, ct);
+                if (template is { RequiresApproval: true, DefaultApproverUserId: Guid approverId } && approverId != Guid.Empty)
+                {
+                    var approver = await _userRepository.GetByIdAsync(approverId);
+                    if (approver is { IsActive: true })
+                    {
+                        var rawTitle = string.IsNullOrWhiteSpace(template.Title) ? ticket.Title : template.Title.Trim();
+                        var approvalTitle = rawTitle.Length > 200 ? rawTitle[..200] : rawTitle;
+                        var rawReason = string.IsNullOrWhiteSpace(template.ApprovalPrompt) ? null : template.ApprovalPrompt.Trim();
+                        var approvalReason = rawReason is not null && rawReason.Length > 1000 ? rawReason[..1000] : rawReason;
+
+                        var approval = new TicketApproval
+                        {
+                            Id = Guid.NewGuid(),
+                            TicketId = ticket.Id,
+                            Title = approvalTitle,
+                            Reason = approvalReason,
+                            Status = TicketApprovalStatus.Pending,
+                            RequestedByUserId = requesterUserId,
+                            ApproverUserId = approverId,
+                            PauseSla = template.PauseSlaOnApproval,
+                            BlockCloseUntilApproved = template.BlockCloseUntilApproved,
+                            CreatedAt = now
+                        };
+                        await _approvalRepository.AddAsync(approval, ct);
+
+                        if (template.PauseSlaOnApproval && !ticket.SlaHoldStartedAt.HasValue)
+                        {
+                            ticket.SlaHoldStartedAt = now;
+                            await _repo.UpdateSlaHoldAsync(ticket.Id, now, ticket.SlaPausedSeconds);
+                        }
+
+                        await _activityLog.LogActivityAsync(
+                            ticket.Id,
+                            TicketActivityType.Commented,
+                            requesterUserId,
+                            null,
+                            "Pending",
+                            $"Aprovação automática solicitada pelo modelo '{template.Name}'.");
+
+                        await _notification.PublishAsync(new NotificationPublishRequest(
+                            EventType: "ticket.approval_requested",
+                            Topic: "tickets",
+                            Title: "Aprovação pendente",
+                            Message: $"O chamado \"{ticket.Title}\" aguarda sua aprovação.",
+                            Severity: NotificationSeverity.Warning,
+                            Payload: new { ticketId = ticket.Id, ticketTitle = ticket.Title, approvalId = approval.Id },
+                            RecipientUserId: approverId), ct);
+                    }
+                }
+            }
+            catch
+            {
+                // Falha na criação automática de aprovação não deve bloquear a abertura do chamado
+            }
+        }
 
         return ticket;
     }

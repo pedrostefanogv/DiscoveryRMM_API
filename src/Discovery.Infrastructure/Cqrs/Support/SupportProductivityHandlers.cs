@@ -184,6 +184,11 @@ public sealed class CreateTicketTemplateCommandHandler(DiscoveryDbContext db)
             CustomFieldDefaultsJson = string.IsNullOrWhiteSpace(cmd.CustomFieldDefaultsJson) ? "{}" : cmd.CustomFieldDefaultsJson,
             QuestionsJson = TicketTemplateQuestions.Serialize(TicketTemplateQuestions.Parse(cmd.QuestionsJson)),
             IsActive = cmd.IsActive,
+            RequiresApproval = cmd.RequiresApproval,
+            DefaultApproverUserId = cmd.RequiresApproval ? cmd.DefaultApproverUserId : null,
+            PauseSlaOnApproval = cmd.PauseSlaOnApproval,
+            BlockCloseUntilApproved = cmd.BlockCloseUntilApproved,
+            ApprovalPrompt = cmd.RequiresApproval && !string.IsNullOrWhiteSpace(cmd.ApprovalPrompt) ? cmd.ApprovalPrompt.Trim() : null,
             CreatedBy = cmd.CreatedBy,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
@@ -199,7 +204,8 @@ public sealed class CreateTicketTemplateCommandHandler(DiscoveryDbContext db)
     internal static TicketTemplateDto MapTemplate(TicketTemplate t) => new(
         t.Id, t.ClientId, t.DepartmentId, t.Name, t.Title, t.Description,
         t.Priority?.ToString(), t.Category, t.CustomFieldDefaultsJson, t.QuestionsJson, t.IsActive,
-        t.CreatedBy, t.CreatedAt, t.UpdatedAt, t.DeletedAt, t.DeletedBy);
+        t.CreatedBy, t.CreatedAt, t.UpdatedAt, t.DeletedAt, t.DeletedBy,
+        t.RequiresApproval, t.DefaultApproverUserId, t.PauseSlaOnApproval, t.BlockCloseUntilApproved, t.ApprovalPrompt);
 }
 
 public sealed class UpdateTicketTemplateCommandHandler(DiscoveryDbContext db)
@@ -241,6 +247,11 @@ public sealed class UpdateTicketTemplateCommandHandler(DiscoveryDbContext db)
         template.CustomFieldDefaultsJson = string.IsNullOrWhiteSpace(cmd.CustomFieldDefaultsJson) ? "{}" : cmd.CustomFieldDefaultsJson;
         template.QuestionsJson = TicketTemplateQuestions.Serialize(TicketTemplateQuestions.Parse(cmd.QuestionsJson));
         template.IsActive = cmd.IsActive;
+        template.RequiresApproval = cmd.RequiresApproval;
+        template.DefaultApproverUserId = cmd.RequiresApproval ? cmd.DefaultApproverUserId : null;
+        template.PauseSlaOnApproval = cmd.PauseSlaOnApproval;
+        template.BlockCloseUntilApproved = cmd.BlockCloseUntilApproved;
+        template.ApprovalPrompt = cmd.RequiresApproval && !string.IsNullOrWhiteSpace(cmd.ApprovalPrompt) ? cmd.ApprovalPrompt.Trim() : null;
         template.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         return Result<TicketTemplateDto>.Success(CreateTicketTemplateCommandHandler.MapTemplate(template));

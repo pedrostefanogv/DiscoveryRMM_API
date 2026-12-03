@@ -6,12 +6,18 @@ namespace Discovery.Core.Cqrs.Support.Templates;
 public sealed record CreateTicketTemplateCommand(
     Guid? ClientId, Guid? DepartmentId, string Name, string Title, string Description,
     string? Priority, string? Category, string CustomFieldDefaultsJson, string? QuestionsJson,
-    bool IsActive, string? CreatedBy) : ICommand<Result<TicketTemplateDto>>;
+    bool IsActive, string? CreatedBy,
+    bool RequiresApproval = false, Guid? DefaultApproverUserId = null,
+    bool PauseSlaOnApproval = true, bool BlockCloseUntilApproved = true,
+    string? ApprovalPrompt = null) : ICommand<Result<TicketTemplateDto>>;
 
 public sealed record UpdateTicketTemplateCommand(
     Guid Id, Guid? ClientId, Guid? DepartmentId, string Name, string Title, string Description,
     string? Priority, string? Category, string CustomFieldDefaultsJson, string? QuestionsJson,
-    bool IsActive) : ICommand<Result<TicketTemplateDto>>;
+    bool IsActive,
+    bool RequiresApproval = false, Guid? DefaultApproverUserId = null,
+    bool PauseSlaOnApproval = true, bool BlockCloseUntilApproved = true,
+    string? ApprovalPrompt = null) : ICommand<Result<TicketTemplateDto>>;
 
 /// <summary>
 /// Soft delete: marca <see cref="Discovery.Core.Entities.TicketTemplate.DeletedAt"/>.

@@ -122,6 +122,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<TicketMergeRecord> TicketMergeRecords => Set<TicketMergeRecord>();
     public DbSet<TicketRelation> TicketRelations => Set<TicketRelation>();
     public DbSet<TicketWorklog> TicketWorklogs => Set<TicketWorklog>();
+    public DbSet<TicketApproval> TicketApprovals => Set<TicketApproval>();
     public DbSet<TicketMacro> TicketMacros => Set<TicketMacro>();
     public DbSet<TicketTemplate> TicketTemplates => Set<TicketTemplate>();
     public DbSet<TicketAnswer> TicketAnswers => Set<TicketAnswer>();

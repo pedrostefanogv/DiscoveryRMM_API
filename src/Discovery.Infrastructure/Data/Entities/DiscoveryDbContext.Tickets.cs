@@ -367,9 +367,39 @@ public partial class DiscoveryDbContext
             entity.Property(t => t.CustomFieldDefaultsJson).HasColumnName("custom_field_defaults_json").HasColumnType("jsonb");
             entity.Property(t => t.QuestionsJson).HasColumnName("questions_json").HasColumnType("jsonb");
             entity.Property(t => t.IsActive).HasColumnName("is_active");
+            entity.Property(t => t.RequiresApproval).HasColumnName("requires_approval");
+            entity.Property(t => t.DefaultApproverUserId).HasColumnName("default_approver_user_id");
+            entity.Property(t => t.PauseSlaOnApproval).HasColumnName("pause_sla_on_approval");
+            entity.Property(t => t.BlockCloseUntilApproved).HasColumnName("block_close_until_approved");
+            entity.Property(t => t.ApprovalPrompt).HasColumnName("approval_prompt").HasMaxLength(500);
             entity.Property(t => t.CreatedBy).HasColumnName("created_by").HasMaxLength(255);
             entity.Property(t => t.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(t => t.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+        });
+
+        modelBuilder.Entity<TicketApproval>(entity =>
+        {
+            entity.ToTable("ticket_approvals");
+            entity.HasKey(a => a.Id);
+            entity.HasIndex(a => a.TicketId).HasDatabaseName("ix_ticket_approvals_ticket_id");
+            entity.HasIndex(a => new { a.ApproverUserId, a.Status }).HasDatabaseName("ix_ticket_approvals_approver_status");
+
+            entity.Property(a => a.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(a => a.TicketId).HasColumnName("ticket_id");
+            entity.Property(a => a.Title).HasColumnName("title").HasMaxLength(200);
+            entity.Property(a => a.Reason).HasColumnName("reason").HasMaxLength(1000);
+            entity.Property(a => a.Status).HasColumnName("status").HasConversion<int>();
+            entity.Property(a => a.RequestedByUserId).HasColumnName("requested_by_user_id");
+            entity.Property(a => a.ApproverUserId).HasColumnName("approver_user_id");
+            entity.Property(a => a.DecidedByUserId).HasColumnName("decided_by_user_id");
+            entity.Property(a => a.DecisionComment).HasColumnName("decision_comment").HasMaxLength(1000);
+            entity.Property(a => a.PauseSla).HasColumnName("pause_sla");
+            entity.Property(a => a.BlockCloseUntilApproved).HasColumnName("block_close_until_approved");
+            entity.Property(a => a.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(a => a.DecidedAt).HasColumnName("decided_at").HasColumnType("timestamptz");
+
+            entity.HasOne(a => a.Ticket).WithMany()
+                .HasForeignKey(a => a.TicketId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<DepartmentMember>(entity =>

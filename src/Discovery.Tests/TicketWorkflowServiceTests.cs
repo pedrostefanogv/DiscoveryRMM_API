@@ -318,6 +318,75 @@ public class TicketWorkflowServiceTests
         Assert.That(updated.WorkflowStateId, Is.EqualTo(NewStateId));
     }
 
+    [Test]
+    public async Task TransitionAsync_ShouldRejectClosing_WhenPendingBlockingApprovalExists()
+    {
+        var ticket = CreateTicket();
+        var repo = new FakeTicketRepositoryMulti(ticket);
+        var workflowRepo = new FakeWorkflowRepositorySimple(OldStateId, NewStateId, true);
+        var approvalRepo = new FakeApprovalRepository(blockingCount: 1, hasPendingSlaPause: false);
+
+        var svc = new TicketWorkflowService(
+            repo, workflowRepo, new FakeSlaService(), new FakeActivityLogService(),
+            new FakeTicketAlertRuleRepository(), new FakeAlertDispatchService(),
+            new FakeNotificationService(), NullLogger<TicketWorkflowService>.Instance,
+            approvalRepository: approvalRepo);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.TransitionAsync(ticket.Id, NewStateId, null));
+        Assert.That(ex?.Message, Does.Contain("aprovação"));
+    }
+
+    [Test]
+    public async Task TransitionAsync_ShouldPreserveSlaHold_WhenPendingApprovalPausesSla()
+    {
+        var ticket = CreateTicket();
+        ticket.SlaHoldStartedAt = DateTime.UtcNow.AddMinutes(-10);
+        var repo = new FakeTicketRepositoryMulti(ticket);
+        var workflowRepo = new FakeWorkflowRepositorySimple(OldStateId, NewStateId, false);
+        var approvalRepo = new FakeApprovalRepository(blockingCount: 0, hasPendingSlaPause: true);
+
+        var svc = new TicketWorkflowService(
+            repo, workflowRepo, new FakeSlaService(), new FakeActivityLogService(),
+            new FakeTicketAlertRuleRepository(), new FakeAlertDispatchService(),
+            new FakeNotificationService(), NullLogger<TicketWorkflowService>.Instance,
+            approvalRepository: approvalRepo);
+
+        var updated = await svc.TransitionAsync(ticket.Id, NewStateId, null);
+        Assert.That(updated.SlaHoldStartedAt, Is.Not.Null);
+    }
+
+    [Test]
+    public async Task TransitionAsync_ShouldRejectClosing_WhenTemplateRequiresApprovalAndNoneRequested()
+    {
+        var templateId = Guid.NewGuid();
+        var ticket = CreateTicket();
+        ticket.TemplateId = templateId;
+        var repo = new FakeTicketRepositoryMulti(ticket);
+        var workflowRepo = new FakeWorkflowRepositorySimple(OldStateId, NewStateId, true);
+        var approvalRepo = new FakeApprovalRepository(
+            blockingCount: 0,
+            hasPendingSlaPause: false,
+            template: new TicketTemplate
+            {
+                Id = templateId,
+                Name = "criacao_login",
+                Title = "Criação de Login",
+                RequiresApproval = true,
+                BlockCloseUntilApproved = true
+            });
+
+        var svc = new TicketWorkflowService(
+            repo, workflowRepo, new FakeSlaService(), new FakeActivityLogService(),
+            new FakeTicketAlertRuleRepository(), new FakeAlertDispatchService(),
+            new FakeNotificationService(), NullLogger<TicketWorkflowService>.Instance,
+            approvalRepository: approvalRepo);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.TransitionAsync(ticket.Id, NewStateId, null));
+        Assert.That(ex?.Message, Does.Contain("modelo que exige aprovação"));
+    }
+
     private static Ticket CreateTicket()
     {
         return new Ticket
@@ -333,6 +402,27 @@ public class TicketWorkflowServiceTests
     }
 
     // ── Fakes ──
+
+    private sealed class FakeApprovalRepository(
+        int blockingCount,
+        bool hasPendingSlaPause,
+        TicketTemplate? template = null) : ITicketApprovalRepository
+    {
+        public Task<IReadOnlyList<TicketApproval>> GetByTicketAsync(Guid ticketId, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<TicketApproval>>(Array.Empty<TicketApproval>());
+        public Task<TicketApproval?> GetByIdAsync(Guid id, CancellationToken ct = default)
+            => Task.FromResult<TicketApproval?>(null);
+        public Task<TicketApproval> AddAsync(TicketApproval approval, CancellationToken ct = default)
+            => Task.FromResult(approval);
+        public Task UpdateAsync(TicketApproval approval, CancellationToken ct = default)
+            => Task.CompletedTask;
+        public Task<int> CountPendingBlockingCloseAsync(Guid ticketId, CancellationToken ct = default)
+            => Task.FromResult(blockingCount);
+        public Task<bool> HasPendingSlaPauseAsync(Guid ticketId, CancellationToken ct = default)
+            => Task.FromResult(hasPendingSlaPause);
+        public Task<TicketTemplate?> GetTemplateAsync(Guid templateId, CancellationToken ct = default)
+            => Task.FromResult(template is not null && template.Id == templateId ? template : null);
+    }
 
     private sealed class FakeTicketRepositoryMulti(params Ticket[] tickets) : ITicketRepository
     {
@@ -370,6 +460,8 @@ public class TicketWorkflowServiceTests
             {
                 t.WorkflowStateId = workflowStateId;
                 t.ClosedAt = closedAt;
+                t.SlaPausedSeconds += slaPausedSecondsDelta;
+                if (updateHoldStartedAt) t.SlaHoldStartedAt = slaHoldStartedAt;
             }
             return Task.CompletedTask;
         }
