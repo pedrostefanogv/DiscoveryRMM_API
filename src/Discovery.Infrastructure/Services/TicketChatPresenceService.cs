@@ -21,6 +21,7 @@ public sealed class TicketChatPresenceService : ITicketChatPresenceService
     private const int MaxClientIdLength = 64;
 
     private readonly ConcurrentDictionary<string, PresenceEntry> _viewers = new();
+    private readonly ConcurrentDictionary<(Guid TicketId, Guid UserId), TicketDetailViewerEntry> _ticketDetailViewers = new();
     private readonly TimeProvider _timeProvider;
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
 
@@ -48,6 +49,56 @@ public sealed class TicketChatPresenceService : ITicketChatPresenceService
 
     public Task<bool> IsViewingSessionAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken = default)
         => IsViewingKeyAsync(SessionKey(userId, sessionId));
+
+    public Task TouchTicketViewAsync(Guid userId, string displayName, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default)
+    {
+        var now = _timeProvider.GetUtcNow();
+        PruneExpired(now);
+        var cleanName = string.IsNullOrWhiteSpace(displayName) ? "Técnico" : displayName.Trim();
+        _ticketDetailViewers[(ticketId, userId)] = new TicketDetailViewerEntry(
+            userId,
+            cleanName,
+            NormalizeClientId(clientId),
+            now);
+        return Task.CompletedTask;
+    }
+
+    public Task ClearTicketViewAsync(Guid userId, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default)
+    {
+        var key = (ticketId, userId);
+        var owner = NormalizeClientId(clientId);
+        if (owner.Length == 0)
+        {
+            _ticketDetailViewers.TryRemove(key, out _);
+            return Task.CompletedTask;
+        }
+        if (_ticketDetailViewers.TryGetValue(key, out var entry) && entry.ClientId == owner)
+        {
+            _ticketDetailViewers.TryRemove(new KeyValuePair<(Guid, Guid), TicketDetailViewerEntry>(key, entry));
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<TicketViewerPresence>> GetTicketViewersAsync(Guid ticketId, Guid? excludeUserId = null, CancellationToken cancellationToken = default)
+    {
+        var now = _timeProvider.GetUtcNow();
+        var result = new List<TicketViewerPresence>();
+        foreach (var (key, entry) in _ticketDetailViewers)
+        {
+            if (key.TicketId != ticketId)
+                continue;
+            if (now - entry.SeenAt > Ttl)
+            {
+                _ticketDetailViewers.TryRemove(new KeyValuePair<(Guid, Guid), TicketDetailViewerEntry>(key, entry));
+                continue;
+            }
+            if (excludeUserId.HasValue && entry.UserId == excludeUserId.Value)
+                continue;
+            result.Add(new TicketViewerPresence(entry.UserId, entry.DisplayName, entry.SeenAt.UtcDateTime));
+        }
+        result.Sort((a, b) => b.LastSeenAt.CompareTo(a.LastSeenAt));
+        return Task.FromResult<IReadOnlyList<TicketViewerPresence>>(result);
+    }
 
     private Task TouchKeyAsync(string key, string? clientId)
     {
@@ -103,6 +154,11 @@ public sealed class TicketChatPresenceService : ITicketChatPresenceService
             if (now - entry.SeenAt > Ttl)
                 _viewers.TryRemove(new KeyValuePair<string, PresenceEntry>(key, entry));
         }
+        foreach (var (key, entry) in _ticketDetailViewers)
+        {
+            if (now - entry.SeenAt > Ttl)
+                _ticketDetailViewers.TryRemove(new KeyValuePair<(Guid, Guid), TicketDetailViewerEntry>(key, entry));
+        }
     }
 
     private static string TicketKey(Guid userId, Guid ticketId) => userId.ToString("N") + ":t:" + ticketId.ToString("N");
@@ -121,4 +177,5 @@ public sealed class TicketChatPresenceService : ITicketChatPresenceService
     }
 
     private readonly record struct PresenceEntry(string ClientId, DateTimeOffset SeenAt);
+    private readonly record struct TicketDetailViewerEntry(Guid UserId, string DisplayName, string ClientId, DateTimeOffset SeenAt);
 }

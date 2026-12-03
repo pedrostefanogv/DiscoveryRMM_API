@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.Configurations.Queries;
 using Discovery.Core.Cqrs.Tickets.Commands;
@@ -12,8 +12,10 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Data;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 using Discovery.Api;
 
@@ -41,16 +43,16 @@ public class TicketsController(
     private Guid? CurrentUserId => HttpContext.Items["UserId"] as Guid?;
 
     /// <summary>
-    /// Autorização por chamado — agora delegada à política ÚNICA
-    /// (<see cref="ITicketAccessPolicy"/>). Antes esta lógica era duplicada aqui
-    /// e em <c>TicketAccessGuard</c>, e comparava apenas Cliente/Site: um usuário
+    /// AutorizaÃ§Ã£o por chamado â€” agora delegada Ã  polÃ­tica ÃšNICA
+    /// (<see cref="ITicketAccessPolicy"/>). Antes esta lÃ³gica era duplicada aqui
+    /// e em <c>TicketAccessGuard</c>, e comparava apenas Cliente/Site: um usuÃ¡rio
     /// com Edit no cliente tratava chamados de QUALQUER departamento.
     ///
-    /// As ações são mapeadas para a decisão correta em vez de virarem todas
-    /// "escopo de edição":
+    /// As aÃ§Ãµes sÃ£o mapeadas para a decisÃ£o correta em vez de virarem todas
+    /// "escopo de ediÃ§Ã£o":
     /// - View/Delete             -> ver o chamado (ACL de cliente/site)
     /// - Edit/Execute            -> TRATAR (membro do time do departamento)
-    /// - Close (via workflow)    -> fechar (time ou solicitante do próprio)
+    /// - Close (via workflow)    -> fechar (time ou solicitante do prÃ³prio)
     /// </summary>
     private Task<bool> CanAccessTicketAsync(Guid ticketId, CancellationToken ct)
         => CanAccessTicketAsync(ticketId, ActionType.View, ct);
@@ -61,7 +63,7 @@ public class TicketsController(
         CancellationToken ct = default)
         => (await ResolveTicketAccessAsync(ticketId, action, ct)).Allowed;
 
-    /// <summary>Decisão completa (com motivo), usada para responder 403 explicativo.</summary>
+    /// <summary>DecisÃ£o completa (com motivo), usada para responder 403 explicativo.</summary>
     private async Task<TicketAccessDecision> ResolveTicketAccessAsync(
         Guid ticketId,
         ActionType action,
@@ -70,31 +72,31 @@ public class TicketsController(
     {
         var ticket = await ticketRepository.GetByIdAsync(ticketId);
         if (ticket is null)
-            return TicketAccessDecision.Deny("Chamado não encontrado.", "NOT_FOUND");
+            return TicketAccessDecision.Deny("Chamado nÃ£o encontrado.", "NOT_FOUND");
 
         var decision = action switch
         {
-            // Editar/executar um chamado é "tratar": exige vínculo com o time.
+            // Editar/executar um chamado Ã© "tratar": exige vÃ­nculo com o time.
             ActionType.Edit or ActionType.Execute =>
                 await accessPolicy.CanTreatAsync(CurrentUserId, ticket, ct),
 
-            // Excluir é destrutivo e continua exigindo escopo de leitura no chamado;
-            // a permissão de exclusão já é validada por RequirePermission.
+            // Excluir Ã© destrutivo e continua exigindo escopo de leitura no chamado;
+            // a permissÃ£o de exclusÃ£o jÃ¡ Ã© validada por RequirePermission.
             ActionType.Delete =>
                 await accessPolicy.CanViewAsync(CurrentUserId, ticket, ct),
 
             _ => await accessPolicy.CanViewAsync(CurrentUserId, ticket, ct)
         };
 
-        // Modo de observação: registra a negação e concede, para medir o impacto
-        // antes de bloquear. Sem efeito quando o shadow está desligado.
+        // Modo de observaÃ§Ã£o: registra a negaÃ§Ã£o e concede, para medir o impacto
+        // antes de bloquear. Sem efeito quando o shadow estÃ¡ desligado.
         if (action is ActionType.Edit or ActionType.Execute)
             return accessPolicy.ApplyShadow(decision, CurrentUserId, ticketId, action.ToString());
 
         return decision;
     }
 
-    // ── Listagem com paginação cursor ─────────────────────────────────
+    // â”€â”€ Listagem com paginaÃ§Ã£o cursor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -119,7 +121,7 @@ public class TicketsController(
     [RequirePermission(ResourceType.Tickets, ActionType.Create, ScopeSource.AccessList)]
     public async Task<IActionResult> Create([FromBody] CreateTicketCommand command)
     {
-        // Escopo no create: usuário restrito só cria para cliente/site permitidos.
+        // Escopo no create: usuÃ¡rio restrito sÃ³ cria para cliente/site permitidos.
         var createAccess = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.Create);
         if (!createAccess.HasGlobalAccess
             && !createAccess.AllowedClientIds.Contains(command.ClientId)
@@ -128,15 +130,15 @@ public class TicketsController(
             return NotFound();
         }
 
-        // Solicitante = quem está abrindo pela console (o chat/agent não tem
-        // usuário; nesse caminho fica nulo e a máquina vai em AgentId).
+        // Solicitante = quem estÃ¡ abrindo pela console (o chat/agent nÃ£o tem
+        // usuÃ¡rio; nesse caminho fica nulo e a mÃ¡quina vai em AgentId).
         var result = await mediator.Send(
             command with { RequesterUserId = CurrentUserId },
             HttpContext.RequestAborted);
 
         // Validar o resultado ANTES de ler Value: antes o acesso result.Value!.Id
-        // em uma falha de validação lançava NullReferenceException e o usuário
-        // recebia 500 em vez do 400 com o motivo (campo/validação).
+        // em uma falha de validaÃ§Ã£o lanÃ§ava NullReferenceException e o usuÃ¡rio
+        // recebia 500 em vez do 400 com o motivo (campo/validaÃ§Ã£o).
         if (result.IsFailure)
             return result.ToActionResult();
 
@@ -159,8 +161,8 @@ public class TicketsController(
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> UpdateWorkflowState(Guid id, [FromBody] TransitionTicketStateRequest request)
     {
-        // Aceita "targetStateId" (canônico) e "workflowStateId" (legado). Sem a
-        // resolução, um corpo com a grafia antiga virava 400 de validação em
+        // Aceita "targetStateId" (canÃ´nico) e "workflowStateId" (legado). Sem a
+        // resoluÃ§Ã£o, um corpo com a grafia antiga virava 400 de validaÃ§Ã£o em
         // TODA troca de estado.
         var targetStateId = request.ResolveTargetStateId();
         if (targetStateId == Guid.Empty)
@@ -174,9 +176,9 @@ public class TicketsController(
             });
         }
 
-        // FECHAR/ALTERAR ESTADO: a regra é mais restrita que "editar".
+        // FECHAR/ALTERAR ESTADO: a regra Ã© mais restrita que "editar".
         // Quem trata pode mover o chamado; quem apenas ABRIU pode somente
-        // encerrá-lo (transição para estado final) — nunca reabrir ou pular etapas.
+        // encerrÃ¡-lo (transiÃ§Ã£o para estado final) â€” nunca reabrir ou pular etapas.
         var ticket = await ticketRepository.GetByIdAsync(id);
         if (ticket is null)
             return NotFound();
@@ -199,13 +201,13 @@ public class TicketsController(
     }
 
     /// <summary>
-    /// Move o chamado para a lixeira (soft delete). O registro é preservado com
+    /// Move o chamado para a lixeira (soft delete). O registro Ã© preservado com
     /// DeletedAt preenchido e deixa de aparecer nas listagens.
     ///
     /// A resposta inclui um AVISO orientando o uso correto: na maioria dos casos o
-    /// certo é FECHAR o chamado como indevido (mantendo o histórico e as métricas
-    /// do departamento), não removê-lo da visão de todos. Excluir deve ser reserva
-    /// para engano/spam — e é reversível via <c>POST {id}/restore</c>.
+    /// certo Ã© FECHAR o chamado como indevido (mantendo o histÃ³rico e as mÃ©tricas
+    /// do departamento), nÃ£o removÃª-lo da visÃ£o de todos. Excluir deve ser reserva
+    /// para engano/spam â€” e Ã© reversÃ­vel via <c>POST {id}/restore</c>.
     /// </summary>
     [HttpDelete("{id:guid}")]
     [RequirePermission(ResourceType.Tickets, ActionType.Delete, ScopeSource.AccessList)]
@@ -224,7 +226,7 @@ public class TicketsController(
         {
             ticketId = id,
             deleted = true,
-            // Orientação de uso: excluir tira o chamado das listagens e dos
+            // OrientaÃ§Ã£o de uso: excluir tira o chamado das listagens e dos
             // indicadores; encerrar como indevido preserva ambos.
             advice = "Prefira encerrar o chamado como indevido quando ele nao deveria ter sido aberto: " +
                      "isso preserva o historico e as metricas do departamento. Use a exclusao apenas para " +
@@ -236,17 +238,17 @@ public class TicketsController(
     /// <summary>
     /// Restaura um chamado da lixeira.
     ///
-    /// Existe porque a exclusão sempre foi soft (o registro nunca sai do banco),
-    /// mas não havia caminho de volta: um clique errado tornava o chamado
-    /// inalcançável pela API. Exige a permissão de exclusão (é a mesma alçada) e o
+    /// Existe porque a exclusÃ£o sempre foi soft (o registro nunca sai do banco),
+    /// mas nÃ£o havia caminho de volta: um clique errado tornava o chamado
+    /// inalcanÃ§Ã¡vel pela API. Exige a permissÃ£o de exclusÃ£o (Ã© a mesma alÃ§ada) e o
     /// mesmo escopo do chamado.
     /// </summary>
     [HttpPost("{id:guid}/restore")]
     [RequirePermission(ResourceType.Tickets, ActionType.Delete, ScopeSource.AccessList)]
     public async Task<IActionResult> Restore(Guid id)
     {
-        // O chamado está na lixeira, então CanAccessTicketAsync (que usa
-        // GetByIdAsync) não o encontraria. Valida-se o escopo direto no registro.
+        // O chamado estÃ¡ na lixeira, entÃ£o CanAccessTicketAsync (que usa
+        // GetByIdAsync) nÃ£o o encontraria. Valida-se o escopo direto no registro.
         var ticket = await ticketRepository.GetByIdIncludingDeletedAsync(id);
         if (ticket is null)
             return NotFound();
@@ -267,10 +269,10 @@ public class TicketsController(
         if (!await CanAccessTicketAsync(id, HttpContext.RequestAborted))
             return NotFound();
 
-        // Notas internas: só quem TRATA o chamado vê (membro do time do
-        // departamento, ou acesso global). Antes o critério era "pode editar o
-        // chamado", que no modelo por cliente/site incluía colegas de OUTROS
-        // departamentos do mesmo cliente — as notas internas do time vazavam.
+        // Notas internas: sÃ³ quem TRATA o chamado vÃª (membro do time do
+        // departamento, ou acesso global). Antes o critÃ©rio era "pode editar o
+        // chamado", que no modelo por cliente/site incluÃ­a colegas de OUTROS
+        // departamentos do mesmo cliente â€” as notas internas do time vazavam.
         var includeInternal = await CanAccessTicketAsync(id, ActionType.Edit, HttpContext.RequestAborted);
 
         var result = await mediator.Send(new GetTicketCommentsQuery(id, cursor, Math.Clamp(limit, 1, 200), includeInternal), HttpContext.RequestAborted);
@@ -284,21 +286,21 @@ public class TicketsController(
         if (!await CanAccessTicketAsync(id, ActionType.Edit, HttpContext.RequestAborted))
             return NotFound();
 
-        // Autoria sempre vem do token autenticado — nunca do payload do cliente.
+        // Autoria sempre vem do token autenticado â€” nunca do payload do cliente.
         var result = await mediator.Send(command with { TicketId = id, UserId = CurrentUserId, UserName = Username }, HttpContext.RequestAborted);
         return result.Match<IActionResult>(success: r => CreatedAtAction(nameof(GetComments), new { id }, r), failure: NotFound);
     }
 
     /// <summary>
     /// Executa o runbook de uma macro no chamado (M242): cada passo dispara o
-    /// script de automação na máquina vinculada ao chamado, aguarda a conclusão
-    /// e anexa a evidência como comentário. Falha de um passo não aborta os demais.
+    /// script de automaÃ§Ã£o na mÃ¡quina vinculada ao chamado, aguarda a conclusÃ£o
+    /// e anexa a evidÃªncia como comentÃ¡rio. Falha de um passo nÃ£o aborta os demais.
     /// </summary>
     [HttpPost("{id:guid}/runbook/execute")]
     [RequirePermission(ResourceType.Tickets, ActionType.Execute, ScopeSource.AccessList)]
     public async Task<IActionResult> ExecuteRunbook(Guid id, [FromBody] ExecuteTicketRunbookCommand command)
     {
-        // Execução em MÁQUINA exige três coisas: permissão Tickets:Execute, ser do
+        // ExecuÃ§Ã£o em MÃQUINA exige trÃªs coisas: permissÃ£o Tickets:Execute, ser do
         // time do chamado e o DEPARTAMENTO estar habilitado a executar. Um
         // departamento de compras pode ter chamado vinculado a um agent sem que seu
         // time deva rodar scripts no equipamento.
@@ -317,7 +319,7 @@ public class TicketsController(
                 message = decision.Reason
             });
 
-        // Operator sempre vem do token autenticado — nunca do payload do cliente.
+        // Operator sempre vem do token autenticado â€” nunca do payload do cliente.
         var result = await mediator.Send(command with { TicketId = id, OperatorId = CurrentUserId, OperatorName = Username }, HttpContext.RequestAborted);
         return result.Match<IActionResult>(
             success: Ok,
@@ -360,7 +362,7 @@ public class TicketsController(
         return result.ToActionResult();
     }
 
-    // ── By Client ───────────────────────────────────────────────────────
+    // â”€â”€ By Client â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("by-client/{clientId:guid}")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -380,7 +382,7 @@ public class TicketsController(
         return Ok(page);
     }
 
-    // ── Watchers ─────────────────────────────────────────────────────────
+    // â”€â”€ Watchers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/watchers")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -412,7 +414,7 @@ public class TicketsController(
         return NoContent();
     }
 
-    // ── Automation Links ─────────────────────────────────────────────────
+    // â”€â”€ Automation Links â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/automation-links")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -434,7 +436,7 @@ public class TicketsController(
         return result.Match<IActionResult>(success: l => CreatedAtAction(nameof(GetAutomationLinks), new { id }, l), failure: BadRequest);
     }
 
-    // ── Knowledge Links ──────────────────────────────────────────────────
+    // â”€â”€ Knowledge Links â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/knowledge-links")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -469,8 +471,8 @@ public class TicketsController(
     }
 
     /// <summary>
-    /// Sugestões de artigos da KB para o ticket (busca híbrida; sem q usa título+descrição).
-    /// Endpoint consumido pelo console web — antes não existia (404).
+    /// SugestÃµes de artigos da KB para o ticket (busca hÃ­brida; sem q usa tÃ­tulo+descriÃ§Ã£o).
+    /// Endpoint consumido pelo console web â€” antes nÃ£o existia (404).
     /// </summary>
     [HttpGet("{id:guid}/knowledge/suggest")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -498,8 +500,8 @@ public class TicketsController(
     }
 
     /// <summary>
-    /// Feedback (útil/não útil) em um vínculo ticket↔artigo. Completa a migration
-    /// M103 — o front chamava este endpoint sem ele existir (404).
+    /// Feedback (Ãºtil/nÃ£o Ãºtil) em um vÃ­nculo ticketâ†”artigo. Completa a migration
+    /// M103 â€” o front chamava este endpoint sem ele existir (404).
     /// </summary>
     [HttpPost("{id:guid}/knowledge/{articleId:guid}/feedback")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
@@ -513,7 +515,7 @@ public class TicketsController(
             failure: errors => errors[0].Code == "NotFound" ? NotFound(new { errors = errors.Select(e => new { e.Code, e.Message }) }) : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
-    // ── Relations ────────────────────────────────────────────────────────
+    // â”€â”€ Relations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/relations")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -551,7 +553,7 @@ public class TicketsController(
         return result.ToActionResult();
     }
 
-    // ── Lifecycle: reopen / rating (CSAT) ───────────────────────────────
+    // â”€â”€ Lifecycle: reopen / rating (CSAT) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpPost("{id:guid}/reopen")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
@@ -592,10 +594,10 @@ public class TicketsController(
         return result.ToActionResult();
     }
 
-    // ── Attachments ─────────────────────────────────────────────────────
+    // â”€â”€ Attachments â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>
-    /// Lista anexos de um ticket com paginação por cursor.
+    /// Lista anexos de um ticket com paginaÃ§Ã£o por cursor.
     /// </summary>
     [HttpGet("{id:guid}/attachments")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -612,9 +614,9 @@ public class TicketsController(
     }
 
     /// <summary>
-    /// Lista CONSOLIDADA e paginada: repositório do chamado + anexos da conversa,
-    /// com a origem de cada um. É o que a aba Anexos consome (a lista por
-    /// página de comentários omitia anexos de conversas antigas).
+    /// Lista CONSOLIDADA e paginada: repositÃ³rio do chamado + anexos da conversa,
+    /// com a origem de cada um. Ã‰ o que a aba Anexos consome (a lista por
+    /// pÃ¡gina de comentÃ¡rios omitia anexos de conversas antigas).
     /// </summary>
     [HttpGet("{id:guid}/attachments/all")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -632,7 +634,7 @@ public class TicketsController(
 
     /// <summary>
     /// Baixa um anexo do ticket. Valida que o anexo pertence a ESTE ticket e
-    /// redireciona para a URL pré-assinada do object storage.
+    /// redireciona para a URL prÃ©-assinada do object storage.
     /// </summary>
     [HttpGet("{id:guid}/attachments/{attachmentId:guid}/download")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -652,7 +654,7 @@ public class TicketsController(
 
         try
         {
-            // Streaming same-origin: um <a href> não envia Authorization e o
+            // Streaming same-origin: um <a href> nÃ£o envia Authorization e o
             // redirect para o storage exigiria CORS. Aqui a API autentica e serve.
             var stream = await attachmentService.DownloadAttachmentAsync(attachmentId, ct);
             var contentType = string.IsNullOrWhiteSpace(attachment.ContentType)
@@ -670,13 +672,13 @@ public class TicketsController(
         }
         catch (Exception)
         {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "Não foi possível baixar o arquivo." });
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "NÃ£o foi possÃ­vel baixar o arquivo." });
         }
     }
 
     /// <summary>
-    /// Prepara upload direto no object storage (URL pré-assinada). Respeita a
-    /// configuração global de anexos de tickets (habilitação, tipos e tamanho).
+    /// Prepara upload direto no object storage (URL prÃ©-assinada). Respeita a
+    /// configuraÃ§Ã£o global de anexos de tickets (habilitaÃ§Ã£o, tipos e tamanho).
     /// </summary>
     [HttpPost("{id:guid}/attachments/presigned-upload")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
@@ -691,21 +693,21 @@ public class TicketsController(
 
         var settingsResult = await mediator.Send(new GetTicketAttachmentSettingsQuery(), HttpContext.RequestAborted);
         if (settingsResult.IsFailure || settingsResult.Value is null)
-            return BadRequest(new { error = "Não foi possível ler a configuração de anexos." });
+            return BadRequest(new { error = "NÃ£o foi possÃ­vel ler a configuraÃ§Ã£o de anexos." });
         var settings = settingsResult.Value;
 
         if (!settings.Enabled)
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Anexos de tickets estão desabilitados nas configurações do servidor." });
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Anexos de tickets estÃ£o desabilitados nas configuraÃ§Ãµes do servidor." });
 
         if (string.IsNullOrWhiteSpace(req.FileName) || string.IsNullOrWhiteSpace(req.ContentType))
-            return BadRequest(new { error = "Nome e tipo do arquivo são obrigatórios." });
+            return BadRequest(new { error = "Nome e tipo do arquivo sÃ£o obrigatÃ³rios." });
 
         if (!settings.IsContentTypeAllowed(req.ContentType))
-            return BadRequest(new { error = $"Tipo de arquivo não permitido: {req.ContentType}." });
+            return BadRequest(new { error = $"Tipo de arquivo nÃ£o permitido: {req.ContentType}." });
 
-        // Anexo do CHAMADO = repositório de arquivos grandes (aba Anexos).
+        // Anexo do CHAMADO = repositÃ³rio de arquivos grandes (aba Anexos).
         if (req.SizeBytes <= 0 || req.SizeBytes > settings.MaxLargeFileSizeBytes)
-            return BadRequest(new { error = $"Tamanho de arquivo inválido. Máximo permitido: {settings.MaxLargeFileSizeBytes} bytes." });
+            return BadRequest(new { error = $"Tamanho de arquivo invÃ¡lido. MÃ¡ximo permitido: {settings.MaxLargeFileSizeBytes} bytes." });
 
         var result = await attachmentService.PreparePresignedUploadAsync(
             "Ticket", id, ticket.ClientId, req.FileName, req.ContentType, req.SizeBytes,
@@ -715,7 +717,7 @@ public class TicketsController(
     }
 
     /// <summary>
-    /// Finaliza o upload pré-assinado e persiste o anexo do ticket.
+    /// Finaliza o upload prÃ©-assinado e persiste o anexo do ticket.
     /// </summary>
     [HttpPost("{id:guid}/attachments/complete-upload")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
@@ -730,35 +732,35 @@ public class TicketsController(
 
         var settingsResult = await mediator.Send(new GetTicketAttachmentSettingsQuery(), HttpContext.RequestAborted);
         if (settingsResult.IsFailure || settingsResult.Value is null)
-            return BadRequest(new { error = "Não foi possível ler a configuração de anexos." });
+            return BadRequest(new { error = "NÃ£o foi possÃ­vel ler a configuraÃ§Ã£o de anexos." });
         var settings = settingsResult.Value;
 
         if (!settings.Enabled)
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Anexos de tickets estão desabilitados nas configurações do servidor." });
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Anexos de tickets estÃ£o desabilitados nas configuraÃ§Ãµes do servidor." });
 
         if (!settings.IsContentTypeAllowed(req.ContentType))
-            return BadRequest(new { error = $"Tipo de arquivo não permitido: {req.ContentType}." });
+            return BadRequest(new { error = $"Tipo de arquivo nÃ£o permitido: {req.ContentType}." });
 
         if (req.SizeBytes <= 0 || req.SizeBytes > settings.MaxLargeFileSizeBytes)
-            return BadRequest(new { error = $"Tamanho de arquivo inválido. Máximo permitido: {settings.MaxLargeFileSizeBytes} bytes." });
+            return BadRequest(new { error = $"Tamanho de arquivo invÃ¡lido. MÃ¡ximo permitido: {settings.MaxLargeFileSizeBytes} bytes." });
 
         try
         {
-            // Autor é sempre o usuário autenticado — UploadedBy do body é ignorado.
+            // Autor Ã© sempre o usuÃ¡rio autenticado â€” UploadedBy do body Ã© ignorado.
             var attachment = await attachmentService.CompletePresignedUploadAsync(
                 req.AttachmentId, "Ticket", id, ticket.ClientId,
                 req.FileName, req.ContentType, req.SizeBytes, req.ObjectKey,
                 Username, HttpContext.RequestAborted);
 
-            // O limite vale sobre o tamanho REAL no storage (não o declarado).
+            // O limite vale sobre o tamanho REAL no storage (nÃ£o o declarado).
             if (attachment.SizeBytes > settings.MaxLargeFileSizeBytes)
             {
                 await attachmentService.DeleteAttachmentAsync(attachment.Id, HttpContext.RequestAborted);
-                return StatusCode(StatusCodes.Status413RequestEntityTooLarge, new { error = $"Arquivo excede o tamanho máximo permitido ({settings.MaxLargeFileSizeBytes} bytes)." });
+                return StatusCode(StatusCodes.Status413RequestEntityTooLarge, new { error = $"Arquivo excede o tamanho mÃ¡ximo permitido ({settings.MaxLargeFileSizeBytes} bytes)." });
             }
 
-            // Anexo do REPOSITÓRIO (arquivo grande): avisa o outro lado. Anexo de
-            // comentário não passa por aqui — ele já faz parte da conversa.
+            // Anexo do REPOSITÃ“RIO (arquivo grande): avisa o outro lado. Anexo de
+            // comentÃ¡rio nÃ£o passa por aqui â€” ele jÃ¡ faz parte da conversa.
             await NotifyRepositoryAttachmentAsync(ticket, attachment.Id, attachment.FileName, attachment.SizeBytes);
 
             return Ok(attachment);
@@ -773,7 +775,7 @@ public class TicketsController(
         }
     }
 
-    // ── Links de Upload Externo (receber arquivos de máquinas sem Agent) ──
+    // â”€â”€ Links de Upload Externo (receber arquivos de mÃ¡quinas sem Agent) â”€â”€
 
     [HttpGet("{id:guid}/upload-links")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -823,21 +825,21 @@ public class TicketsController(
 
         var links = await fileLinkService.ListUploadLinksAsync(ticketId: id, ct: ct);
         if (!links.Any(l => l.Id == linkId))
-            return NotFound(new { error = "Link não pertence a este chamado." });
+            return NotFound(new { error = "Link nÃ£o pertence a este chamado." });
 
         await fileLinkService.RevokeUploadLinkAsync(linkId, Username, ct);
         return NoContent();
     }
 
-    // ── Anexos de COMENTÁRIO (nível conversa) ────────────────────────────
+    // â”€â”€ Anexos de COMENTÃRIO (nÃ­vel conversa) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     //
-    // O anexo do chamado (acima) é o REPOSITÓRIO de arquivos grandes. O anexo
-    // de comentário faz parte da CONVERSA: pequeno (10 MB por padrão),
-    // imagens/PDF, com miniatura. As duas famílias usam a mesma tabela
+    // O anexo do chamado (acima) Ã© o REPOSITÃ“RIO de arquivos grandes. O anexo
+    // de comentÃ¡rio faz parte da CONVERSA: pequeno (10 MB por padrÃ£o),
+    // imagens/PDF, com miniatura. As duas famÃ­lias usam a mesma tabela
     // attachments e se distinguem por EntityType ("TicketComment" x "Ticket"),
-    // e os limites de cada nível vêm de configurações separadas.
+    // e os limites de cada nÃ­vel vÃªm de configuraÃ§Ãµes separadas.
 
-    /// <summary>Resolve o comentário garantindo que ele pertence a ESTE chamado.</summary>
+    /// <summary>Resolve o comentÃ¡rio garantindo que ele pertence a ESTE chamado.</summary>
     private async Task<TicketCommentDto?> ResolveCommentAsync(Guid ticketId, Guid commentId)
     {
         var result = await mediator.Send(
@@ -845,7 +847,7 @@ public class TicketsController(
         return result.IsSuccess ? result.Value : null;
     }
 
-    /// <summary>Configuração do nível comentário (tamanho/tipos permitidos).</summary>
+    /// <summary>ConfiguraÃ§Ã£o do nÃ­vel comentÃ¡rio (tamanho/tipos permitidos).</summary>
     private async Task<TicketAttachmentSettings?> ResolveCommentSettingsAsync()
     {
         var result = await mediator.Send(
@@ -853,7 +855,7 @@ public class TicketsController(
         return result.IsSuccess ? result.Value : null;
     }
 
-    /// <summary>Prepara upload direto no storage para um anexo de comentário.</summary>
+    /// <summary>Prepara upload direto no storage para um anexo de comentÃ¡rio.</summary>
     [HttpPost("{id:guid}/comments/{commentId:guid}/attachments/presigned-upload")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> PrepareCommentAttachmentUpload(
@@ -872,16 +874,16 @@ public class TicketsController(
 
         var settings = await ResolveCommentSettingsAsync();
         if (settings is null)
-            return BadRequest(new { error = "Não foi possível ler a configuração de anexos de comentário." });
+            return BadRequest(new { error = "NÃ£o foi possÃ­vel ler a configuraÃ§Ã£o de anexos de comentÃ¡rio." });
 
         if (req is null || string.IsNullOrWhiteSpace(req.FileName) || string.IsNullOrWhiteSpace(req.ContentType))
-            return BadRequest(new { error = "Nome e tipo do arquivo são obrigatórios." });
+            return BadRequest(new { error = "Nome e tipo do arquivo sÃ£o obrigatÃ³rios." });
 
         if (!settings.IsContentTypeAllowed(req.ContentType))
-            return BadRequest(new { error = $"Tipo de arquivo não permitido em comentários: {req.ContentType}." });
+            return BadRequest(new { error = $"Tipo de arquivo nÃ£o permitido em comentÃ¡rios: {req.ContentType}." });
 
         if (req.SizeBytes <= 0 || req.SizeBytes > settings.MaxFileSizeBytes)
-            return BadRequest(new { error = $"Anexo de comentário excede o limite de {settings.MaxFileSizeBytes} bytes." });
+            return BadRequest(new { error = $"Anexo de comentÃ¡rio excede o limite de {settings.MaxFileSizeBytes} bytes." });
 
         var result = await attachmentService.PreparePresignedUploadAsync(
             CommentEntityType, commentId, ticket.ClientId, req.FileName, req.ContentType,
@@ -890,7 +892,7 @@ public class TicketsController(
         return Ok(result);
     }
 
-    /// <summary>Finaliza o upload pré-assinado e persiste o anexo do comentário.</summary>
+    /// <summary>Finaliza o upload prÃ©-assinado e persiste o anexo do comentÃ¡rio.</summary>
     [HttpPost("{id:guid}/comments/{commentId:guid}/attachments/complete-upload")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> CompleteCommentAttachmentUpload(
@@ -909,27 +911,27 @@ public class TicketsController(
 
         var settings = await ResolveCommentSettingsAsync();
         if (settings is null)
-            return BadRequest(new { error = "Não foi possível ler a configuração de anexos de comentário." });
+            return BadRequest(new { error = "NÃ£o foi possÃ­vel ler a configuraÃ§Ã£o de anexos de comentÃ¡rio." });
 
         if (req is null || !settings.IsContentTypeAllowed(req.ContentType))
-            return BadRequest(new { error = $"Tipo de arquivo não permitido em comentários: {req?.ContentType}." });
+            return BadRequest(new { error = $"Tipo de arquivo nÃ£o permitido em comentÃ¡rios: {req?.ContentType}." });
 
         if (req.SizeBytes <= 0 || req.SizeBytes > settings.MaxFileSizeBytes)
-            return BadRequest(new { error = $"Anexo de comentário excede o limite de {settings.MaxFileSizeBytes} bytes." });
+            return BadRequest(new { error = $"Anexo de comentÃ¡rio excede o limite de {settings.MaxFileSizeBytes} bytes." });
 
         try
         {
-            // Autor sempre o usuário autenticado — nunca o body.
+            // Autor sempre o usuÃ¡rio autenticado â€” nunca o body.
             var attachment = await attachmentService.CompletePresignedUploadAsync(
                 req.AttachmentId, CommentEntityType, commentId, ticket.ClientId,
                 req.FileName, req.ContentType, req.SizeBytes, req.ObjectKey, Username, ct);
 
-            // O limite vale sobre o tamanho REAL no storage (não o declarado).
+            // O limite vale sobre o tamanho REAL no storage (nÃ£o o declarado).
             if (attachment.SizeBytes > settings.MaxFileSizeBytes)
             {
                 await attachmentService.DeleteAttachmentAsync(attachment.Id, ct);
                 return StatusCode(StatusCodes.Status413RequestEntityTooLarge,
-                    new { error = $"Arquivo excede o limite de anexo de comentário ({settings.MaxFileSizeBytes} bytes)." });
+                    new { error = $"Arquivo excede o limite de anexo de comentÃ¡rio ({settings.MaxFileSizeBytes} bytes)." });
             }
 
             return Ok(attachment);
@@ -944,7 +946,7 @@ public class TicketsController(
         }
     }
 
-    /// <summary>Baixa um anexo de comentário (stream same-origin autenticado).</summary>
+    /// <summary>Baixa um anexo de comentÃ¡rio (stream same-origin autenticado).</summary>
     [HttpGet("{id:guid}/comments/{commentId:guid}/attachments/{attachmentId:guid}/download")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> DownloadCommentAttachment(
@@ -977,13 +979,13 @@ public class TicketsController(
         catch (KeyNotFoundException) { return NotFound(); }
         catch (Exception)
         {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "Não foi possível baixar o arquivo." });
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "NÃ£o foi possÃ­vel baixar o arquivo." });
         }
     }
 
     /// <summary>
-    /// Exclui (soft delete) um comentário. O comentário continua legível e
-    /// marcado como excluído; os anexos da conversa saem da listagem junto.
+    /// Exclui (soft delete) um comentÃ¡rio. O comentÃ¡rio continua legÃ­vel e
+    /// marcado como excluÃ­do; os anexos da conversa saem da listagem junto.
     /// </summary>
     [HttpDelete("{id:guid}/comments/{commentId:guid}")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
@@ -998,13 +1000,13 @@ public class TicketsController(
         return result.ToActionResult();
     }
 
-    /// <summary>EntityType dos anexos de comentário na tabela attachments.</summary>
+    /// <summary>EntityType dos anexos de comentÃ¡rio na tabela attachments.</summary>
     private const string CommentEntityType = "TicketComment";
 
     /// <summary>
-    /// Notifica o AGENT do chamado que o repositório ganhou um arquivo. O
-    /// arquivo NÃO vai no payload (só metadado + deep link): o objetivo é o
-    /// badge/toast, não trafegar o binário de volta.
+    /// Notifica o AGENT do chamado que o repositÃ³rio ganhou um arquivo. O
+    /// arquivo NÃƒO vai no payload (sÃ³ metadado + deep link): o objetivo Ã© o
+    /// badge/toast, nÃ£o trafegar o binÃ¡rio de volta.
     /// </summary>
     private async Task NotifyRepositoryAttachmentAsync(
         TicketDetailDto ticket, Guid attachmentId, string fileName, long sizeBytes)
@@ -1033,13 +1035,13 @@ public class TicketsController(
         }
         catch (Exception ex)
         {
-            // Notificação é best-effort: o upload já está persistido e não pode
+            // NotificaÃ§Ã£o Ã© best-effort: o upload jÃ¡ estÃ¡ persistido e nÃ£o pode
             // falhar (nem devolver erro) por causa do aviso.
             logger.LogWarning(ex, "Falha ao notificar anexo do chamado {TicketId}", ticket.Id);
         }
     }
 
-    // ── Audit Timeline ───────────────────────────────────────────────────
+    // â”€â”€ Audit Timeline â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/audit/timeline")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -1051,7 +1053,7 @@ public class TicketsController(
         return result.ToActionResult();
     }
 
-    // ── SLA Details ──────────────────────────────────────────────────────
+    // â”€â”€ SLA Details â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/sla/details")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -1071,13 +1073,13 @@ public class TicketsController(
         var (frtHours, frtPercent, frtBreached, frtAchieved) = slaService.GetFrtStatus(ticket, slaContext.Calendar);
 
         var onHold = ticket.SlaHoldStartedAt.HasValue;
-        // Chamado encerrado: o SLA é congelado no ClosedAt (não conta mais tempo).
+        // Chamado encerrado: o SLA Ã© congelado no ClosedAt (nÃ£o conta mais tempo).
         var slaFrozen = ticket.ClosedAt.HasValue;
         var warningLevel = slaPercent >= 90 ? "critical" : slaPercent >= 75 ? "high" : slaPercent >= 50 ? "medium" : "low";
 
         // Contrato plano consumido pelo console (tipo SlaDetails): antes o endpoint
-        // devolvia só { resolution, firstResponse }, então o painel de SLA do
-        // detalhe do chamado nunca exibia percentual/expiração (campos undefined).
+        // devolvia sÃ³ { resolution, firstResponse }, entÃ£o o painel de SLA do
+        // detalhe do chamado nunca exibia percentual/expiraÃ§Ã£o (campos undefined).
         return Ok(new
         {
             ticketId = id,
@@ -1087,7 +1089,7 @@ public class TicketsController(
             percentUsed = slaPercent,
             breached = slaBreached,
             status = slaBreached ? "SLA violado" : slaFrozen ? "SLA encerrado" : onHold ? "SLA em pausa" : "SLA ativo",
-            message = ticket?.SlaExpiresAt is null ? "SLA não configurado para este chamado." : null,
+            message = ticket?.SlaExpiresAt is null ? "SLA nÃ£o configurado para este chamado." : null,
             onHold,
             slaFrozen,
             closedAt = ticket?.ClosedAt,
@@ -1097,7 +1099,7 @@ public class TicketsController(
             firstResponseSla = new
             {
                 slaFirstResponseExpiresAt = ticket?.SlaFirstResponseExpiresAt,
-                // Aditivo: expiração efetiva do FRT já com a pausa de SLA somada.
+                // Aditivo: expiraÃ§Ã£o efetiva do FRT jÃ¡ com a pausa de SLA somada.
                 effectiveSlaFirstResponseExpiresAt = ticket is null ? null : Discovery.Core.Helpers.SlaHold.GetEffectiveFrtExpiry(ticket),
                 firstRespondedAt = ticket?.FirstRespondedAt,
                 hoursRemaining = (double)frtHours,
@@ -1111,7 +1113,7 @@ public class TicketsController(
         });
     }
 
-    // ── Custom Fields ────────────────────────────────────────────────────
+    // â”€â”€ Custom Fields â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/custom-fields")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -1144,8 +1146,8 @@ public class TicketsController(
         if (!await CanAccessTicketAsync(id, ActionType.Edit, HttpContext.RequestAborted))
             return NotFound();
 
-        // Aceita tanto o formato { "value": ... } quanto o valor cru (string, número, etc.)
-        // enviado diretamente como corpo JSON. TryGetProperty só é seguro em objetos.
+        // Aceita tanto o formato { "value": ... } quanto o valor cru (string, nÃºmero, etc.)
+        // enviado diretamente como corpo JSON. TryGetProperty sÃ³ Ã© seguro em objetos.
         var valueJson = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("value", out var prop)
             ? prop.GetRawText()
             : body.GetRawText();
@@ -1153,11 +1155,11 @@ public class TicketsController(
         return Ok(result);
     }
 
-    // ── Busca por resposta do questionário ───────────────────────────────
+    // â”€â”€ Busca por resposta do questionÃ¡rio â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>
-    /// Busca chamados pela resposta do questionário. Usa embeddings (pgvector)
-    /// quando habilitado e degrada para correspondência por texto.
+    /// Busca chamados pela resposta do questionÃ¡rio. Usa embeddings (pgvector)
+    /// quando habilitado e degrada para correspondÃªncia por texto.
     /// O modo usado vem em "mode": semantic | keyword | disabled.
     /// </summary>
     [HttpGet("search/answers")]
@@ -1178,16 +1180,16 @@ public class TicketsController(
         return Ok(result);
     }
 
-    // ── Capacidades do ator sobre ESTE chamado ───────────────────────────
+    // â”€â”€ Capacidades do ator sobre ESTE chamado â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>
-    /// Informa o que o usuário autenticado pode fazer NESTE chamado.
+    /// Informa o que o usuÃ¡rio autenticado pode fazer NESTE chamado.
     ///
-    /// Existe para o console não REIMPLEMENTAR a regra de autorização no cliente:
-    /// a UI só esconde/desabilita o que o backend já negaria, e a decisão continua
-    /// tendo uma única fonte de verdade. Sem isso, qualquer divergência entre
-    /// frontend e backend vira botão que dá erro (ou pior, botão que aparece e
-    /// não deveria).
+    /// Existe para o console nÃ£o REIMPLEMENTAR a regra de autorizaÃ§Ã£o no cliente:
+    /// a UI sÃ³ esconde/desabilita o que o backend jÃ¡ negaria, e a decisÃ£o continua
+    /// tendo uma Ãºnica fonte de verdade. Sem isso, qualquer divergÃªncia entre
+    /// frontend e backend vira botÃ£o que dÃ¡ erro (ou pior, botÃ£o que aparece e
+    /// nÃ£o deveria).
     /// </summary>
     [HttpGet("{id:guid}/capabilities")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -1204,9 +1206,9 @@ public class TicketsController(
         var canTreat = await accessPolicy.CanTreatAsync(CurrentUserId, ticket, ct);
         var isRequester = ticket.RequesterUserId.HasValue && ticket.RequesterUserId == CurrentUserId;
 
-        // Cada flag reflete o caminho de execução REAL, não uma suposição de que
-        // "tratar" implica todas as ações. Sem isso a UI esconderia (ou mostraria)
-        // botões que divergem do que o endpoint correspondente aceita:
+        // Cada flag reflete o caminho de execuÃ§Ã£o REAL, nÃ£o uma suposiÃ§Ã£o de que
+        // "tratar" implica todas as aÃ§Ãµes. Sem isso a UI esconderia (ou mostraria)
+        // botÃµes que divergem do que o endpoint correspondente aceita:
         // - Delete passa por ResolveTicketAccessAsync(Delete) => escopo de LEITURA.
         // - Editar/atribuir/merge/runbook passam por CanTreat.
         var deleteAccess = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.Delete);
@@ -1216,22 +1218,22 @@ public class TicketsController(
         var canDeleteByPolicy = (await ResolveTicketAccessAsync(id, ActionType.Delete, ct)).Allowed
             && hasDeletePermission;
 
-        // "Pode fechar" depende do ESTADO DE DESTINO (só encerrar vale para o
-        // solicitante), então informamos quais estados finais ele pode atingir.
+        // "Pode fechar" depende do ESTADO DE DESTINO (sÃ³ encerrar vale para o
+        // solicitante), entÃ£o informamos quais estados finais ele pode atingir.
         var states = await workflowRepository.GetStatesAsync(ticket.ClientId);
         var closableStateIds = new List<Guid>();
         foreach (var state in states.Where(s => s.IsFinal))
         {
             var closeDecision = await accessPolicy.CanCloseAsync(CurrentUserId, ticket, state.Id, ct);
-            // O mesmo shadow aplicado pelo endpoint de workflow-state: se lá o
-            // acesso é concedido durante a medição, aqui deve ser também, senão a
-            // UI esconderia um botão que o backend aceitaria.
+            // O mesmo shadow aplicado pelo endpoint de workflow-state: se lÃ¡ o
+            // acesso Ã© concedido durante a mediÃ§Ã£o, aqui deve ser tambÃ©m, senÃ£o a
+            // UI esconderia um botÃ£o que o backend aceitaria.
             if (accessPolicy.ApplyShadow(closeDecision, CurrentUserId, id, "Close").Allowed)
                 closableStateIds.Add(state.Id);
         }
 
-        // Em shadow mode a UI precisa refletir o que o backend REALMENTE fará,
-        // senão esconderia ações ainda permitidas durante a medição.
+        // Em shadow mode a UI precisa refletir o que o backend REALMENTE farÃ¡,
+        // senÃ£o esconderia aÃ§Ãµes ainda permitidas durante a mediÃ§Ã£o.
         var treatAllowed = accessPolicy.ApplyShadow(canTreat, CurrentUserId, id, "Capabilities").Allowed;
 
         return Ok(new
@@ -1241,49 +1243,49 @@ public class TicketsController(
             canEdit = treatAllowed,
             canAssign = treatAllowed,
             canMerge = treatAllowed,
-            // Runbook NÃO segue "tratar": exige a permissão de execução E o
-            // departamento habilitado a executar na máquina.
+            // Runbook NÃƒO segue "tratar": exige a permissÃ£o de execuÃ§Ã£o E o
+            // departamento habilitado a executar na mÃ¡quina.
             canExecuteRunbook = accessPolicy.ApplyShadow(
                 await accessPolicy.CanExecuteOnMachineAsync(CurrentUserId, ticket, ct),
                 CurrentUserId, id, "Runbook").Allowed,
             canSeeInternalNotes = treatAllowed,
-            // Excluir segue a política de escopo de leitura, igual ao endpoint DELETE.
+            // Excluir segue a polÃ­tica de escopo de leitura, igual ao endpoint DELETE.
             canDelete = canDeleteByPolicy,
             canClose = closableStateIds.Count > 0,
             closableStateIds,
             isRequester,
-            // true quando o acesso vem do vínculo com o time (e não de bypass global).
+            // true quando o acesso vem do vÃ­nculo com o time (e nÃ£o de bypass global).
             isDepartmentTeamMember = canTreat.Allowed
                 && !canTreat.Reason.Contains("global", StringComparison.OrdinalIgnoreCase),
             shadowMode = accessPolicy.ShadowMode,
-            // O motivo descreve o que a POLÍTICA decidiu, mesmo em shadow — é o
-            // dado que permite avaliar o impacto da regra antes de ligá-la.
+            // O motivo descreve o que a POLÃTICA decidiu, mesmo em shadow â€” Ã© o
+            // dado que permite avaliar o impacto da regra antes de ligÃ¡-la.
             reason = canTreat.Allowed ? null : canTreat.Reason,
             code = canTreat.Allowed ? null : canTreat.Code,
-            // Sinaliza que o acesso foi concedido APENAS pelo modo de observação.
+            // Sinaliza que o acesso foi concedido APENAS pelo modo de observaÃ§Ã£o.
             grantedByShadow = !canTreat.Allowed && treatAllowed
         });
     }
 
-    // ── Departamentos do usuário (para fila "Meu time") ──────────────────
+    // â”€â”€ Departamentos do usuÃ¡rio (para fila "Meu time") â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>
-    /// Departamentos em que o usuário é membro ativo do time de atendimento.
-    /// Alimenta a fila "Meu time" e o filtro de departamento do console — hoje a
-    /// UI não tem como saber os vínculos do usuário logado.
+    /// Departamentos em que o usuÃ¡rio Ã© membro ativo do time de atendimento.
+    /// Alimenta a fila "Meu time" e o filtro de departamento do console â€” hoje a
+    /// UI nÃ£o tem como saber os vÃ­nculos do usuÃ¡rio logado.
     /// </summary>
     [HttpGet("my-departments")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetMyDepartments(CancellationToken ct)
     {
         if (CurrentUserId is not { } userId)
-            return Unauthorized(new { message = "Autenticação necessária." });
+            return Unauthorized(new { message = "AutenticaÃ§Ã£o necessÃ¡ria." });
 
         var departmentIds = await accessPolicy.GetMemberDepartmentIdsAsync(userId, ct);
         return Ok(new { departmentIds });
     }
 
-    // ── Respostas do questionário do template ────────────────────────────
+    // â”€â”€ Respostas do questionÃ¡rio do template â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("{id:guid}/answers")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -1294,9 +1296,9 @@ public class TicketsController(
         return Ok(await queryService.GetAnswersAsync(id, HttpContext.RequestAborted));
     }
 
-    // ── CSAT ─────────────────────────────────────────────────────────────
+    // â”€â”€ CSAT â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-    /// <summary>Resumo de satisfação (CSAT) por período, cliente e departamento.</summary>
+    /// <summary>Resumo de satisfaÃ§Ã£o (CSAT) por perÃ­odo, cliente e departamento.</summary>
     [HttpGet("csat/summary")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetCsatSummary(
@@ -1306,7 +1308,646 @@ public class TicketsController(
         [FromQuery] Guid? departmentId = null)
         => (await mediator.Send(new GetTicketCsatSummaryQuery(from, to, clientId, departmentId), HttpContext.RequestAborted)).ToActionResult();
 
-    // ── KPI ──────────────────────────────────────────────────────────────
+    // â”€â”€ Remote Sessions vinculados ao chamado â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    [HttpGet("{id:guid}/remote-sessions")]
+    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ListRemoteSessions(
+        Guid id,
+        [FromServices] DiscoveryDbContext db,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ct))
+            return NotFound();
+
+        var sessions = await (
+            from s in db.RemoteSessions.AsNoTracking()
+            where s.TicketId == id
+            join u in db.Users.AsNoTracking() on s.UserId equals u.Id into userJoin
+            from u in userJoin.DefaultIfEmpty()
+            orderby s.StartedAt descending
+            select new
+            {
+                id = s.Id,
+                ticketId = s.TicketId,
+                agentId = s.AgentId,
+                startedBy = u != null
+                    ? (!string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login)
+                    : s.UserId.ToString(),
+                startedAt = s.StartedAt,
+                endedAt = s.ClosedAt,
+                status = s.Status,
+                durationSeconds = s.DurationSeconds,
+                note = s.Note
+            })
+            .Take(50)
+            .ToListAsync(ct);
+
+        return Ok(sessions);
+    }
+
+    [HttpPost("{id:guid}/remote-sessions")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> StartRemoteSession(
+        Guid id,
+        [FromBody] StartTicketRemoteSessionRequestDto body,
+        [FromServices] DiscoveryDbContext db,
+        [FromServices] IActivityLogService activityLog,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var ticket = await ticketRepository.GetByIdAsync(id);
+        if (ticket is null)
+            return NotFound();
+
+        var agentId = body.AgentId ?? ticket.AgentId;
+        if (!agentId.HasValue || agentId.Value == Guid.Empty)
+            return BadRequest(new { error = "Chamado sem mÃ¡quina (agent) vinculada." });
+
+        var agent = await (
+            from a in db.Agents.AsNoTracking()
+            join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+            where a.Id == agentId.Value
+            select new { a.Id, a.SiteId, s.ClientId })
+            .FirstOrDefaultAsync(ct);
+        if (agent is null)
+            return NotFound(new { error = "Agent nÃ£o encontrado." });
+        if (agent.ClientId != ticket.ClientId)
+            return Forbid();
+
+        var now = DateTime.UtcNow;
+        var session = new RemoteSession
+        {
+            Id = Guid.NewGuid(),
+            TicketId = id,
+            AgentId = agent.Id,
+            UserId = CurrentUserId ?? Guid.Empty,
+            TenantId = ticket.ClientId,
+            SiteId = ticket.SiteId ?? agent.SiteId,
+            Kind = RemoteSessionKind.Screen,
+            Status = "active",
+            StartedAt = now,
+            ExpiresAt = now.AddHours(2),
+            LastActivityAt = now,
+            Note = string.IsNullOrWhiteSpace(body.Note) ? null : body.Note.Trim()
+        };
+
+        db.RemoteSessions.Add(session);
+        await db.SaveChangesAsync(ct);
+
+        await activityLog.LogActivityAsync(
+            id,
+            TicketActivityType.Commented,
+            CurrentUserId,
+            null,
+            session.Id.ToString(),
+            $"SessÃ£o remota iniciada por {Username}");
+
+        return Ok(new
+        {
+            id = session.Id,
+            ticketId = session.TicketId,
+            agentId = session.AgentId,
+            startedBy = Username,
+            startedAt = session.StartedAt,
+            endedAt = session.ClosedAt,
+            status = session.Status,
+            note = session.Note
+        });
+    }
+
+    [HttpPatch("{id:guid}/remote-sessions/{sessionId:guid}/end")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> EndRemoteSession(
+        Guid id,
+        Guid sessionId,
+        [FromBody] EndTicketRemoteSessionRequestDto? body,
+        [FromServices] DiscoveryDbContext db,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var session = await db.RemoteSessions
+            .FirstOrDefaultAsync(s => s.Id == sessionId && s.TicketId == id, ct);
+        if (session is null)
+            return NotFound();
+
+        if (!session.ClosedAt.HasValue)
+        {
+            var now = DateTime.UtcNow;
+            session.ClosedAt = now;
+            session.Status = "closed";
+            session.DurationSeconds = (int)Math.Max(0, (now - session.StartedAt).TotalSeconds);
+            if (!string.IsNullOrWhiteSpace(body?.Note))
+                session.Note = body.Note.Trim();
+            await db.SaveChangesAsync(ct);
+        }
+
+        var startedByName = await db.Users.AsNoTracking()
+            .Where(u => u.Id == session.UserId)
+            .Select(u => !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login)
+            .FirstOrDefaultAsync(ct);
+
+        return Ok(new
+        {
+            id = session.Id,
+            ticketId = session.TicketId,
+            agentId = session.AgentId,
+            startedBy = startedByName ?? session.UserId.ToString(),
+            startedAt = session.StartedAt,
+            endedAt = session.ClosedAt,
+            status = session.Status,
+            durationSeconds = session.DurationSeconds,
+            note = session.Note
+        });
+    }
+
+    // â”€â”€ PresenÃ§a / Collision Detection no detalhe do chamado â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    [HttpPost("{id:guid}/presence")]
+    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> TouchPresence(
+        Guid id,
+        [FromQuery] string? clientId,
+        [FromServices] ITicketChatPresenceService presenceService,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ct))
+            return NotFound();
+
+        if (CurrentUserId.HasValue)
+            await presenceService.TouchTicketViewAsync(CurrentUserId.Value, Username, id, clientId, ct);
+
+        var viewers = await presenceService.GetTicketViewersAsync(id, CurrentUserId, ct);
+        return Ok(new { viewers, ttlSeconds = presenceService.TtlSeconds });
+    }
+
+    [HttpDelete("{id:guid}/presence")]
+    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ClearPresence(
+        Guid id,
+        [FromQuery] string? clientId,
+        [FromServices] ITicketChatPresenceService presenceService,
+        CancellationToken ct = default)
+    {
+        if (CurrentUserId.HasValue)
+            await presenceService.ClearTicketViewAsync(CurrentUserId.Value, id, clientId, ct);
+
+        return NoContent();
+    }
+
+    [HttpGet("{id:guid}/presence")]
+    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetPresence(
+        Guid id,
+        [FromServices] ITicketChatPresenceService presenceService,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ct))
+            return NotFound();
+
+        var viewers = await presenceService.GetTicketViewersAsync(id, CurrentUserId, ct);
+        return Ok(new { viewers, ttlSeconds = presenceService.TtlSeconds });
+    }
+
+    // â”€â”€ Worklogs (Registro de Tempo e Faturamento) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    [HttpGet("{id:guid}/worklogs")]
+    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ListWorklogs(
+        Guid id,
+        [FromServices] DiscoveryDbContext db,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ct))
+            return NotFound();
+
+        var items = await (
+            from w in db.TicketWorklogs.AsNoTracking()
+            where w.TicketId == id
+            join u in db.Users.AsNoTracking() on w.UserId equals u.Id into userJoin
+            from u in userJoin.DefaultIfEmpty()
+            orderby w.WorkDate descending, w.CreatedAt descending
+            select new
+            {
+                id = w.Id,
+                ticketId = w.TicketId,
+                userId = w.UserId,
+                userName = u != null
+                    ? (!string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login)
+                    : w.UserId.ToString(),
+                minutes = w.Minutes,
+                description = w.Description,
+                isBillable = w.IsBillable,
+                workDate = w.WorkDate,
+                createdAt = w.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        var totalMinutes = items.Sum(i => i.minutes);
+        var billableMinutes = items.Where(i => i.isBillable).Sum(i => i.minutes);
+        return Ok(new
+        {
+            items,
+            totalMinutes,
+            billableMinutes,
+            nonBillableMinutes = totalMinutes - billableMinutes
+        });
+    }
+
+    [HttpPost("{id:guid}/worklogs")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> CreateWorklog(
+        Guid id,
+        [FromBody] CreateTicketWorklogRequestDto body,
+        [FromServices] DiscoveryDbContext db,
+        [FromServices] IActivityLogService activityLog,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        if (!CurrentUserId.HasValue || CurrentUserId.Value == Guid.Empty)
+            return Unauthorized();
+
+        if (body.Minutes is < 1 or > 14400)
+            return BadRequest(new { error = "Informe uma duraÃ§Ã£o entre 1 e 14.400 minutos." });
+
+        var now = DateTime.UtcNow;
+        var worklog = new TicketWorklog
+        {
+            Id = Guid.NewGuid(),
+            TicketId = id,
+            UserId = CurrentUserId.Value,
+            Minutes = body.Minutes,
+            Description = string.IsNullOrWhiteSpace(body.Description) ? null : body.Description.Trim(),
+            IsBillable = body.IsBillable,
+            WorkDate = body.WorkDate?.ToUniversalTime() ?? now,
+            CreatedAt = now
+        };
+
+        db.TicketWorklogs.Add(worklog);
+        await db.SaveChangesAsync(ct);
+
+        var billLabel = worklog.IsBillable ? "faturÃ¡vel" : "nÃ£o faturÃ¡vel";
+        await activityLog.LogActivityAsync(
+            id,
+            TicketActivityType.Commented,
+            CurrentUserId,
+            null,
+            $"{worklog.Minutes}m",
+            $"Tempo registrado por {Username}: {worklog.Minutes} min ({billLabel})");
+
+        return Ok(new
+        {
+            id = worklog.Id,
+            ticketId = worklog.TicketId,
+            userId = worklog.UserId,
+            userName = Username,
+            minutes = worklog.Minutes,
+            description = worklog.Description,
+            isBillable = worklog.IsBillable,
+            workDate = worklog.WorkDate,
+            createdAt = worklog.CreatedAt
+        });
+    }
+
+    [HttpDelete("{id:guid}/worklogs/{worklogId:guid}")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> DeleteWorklog(
+        Guid id,
+        Guid worklogId,
+        [FromServices] DiscoveryDbContext db,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var worklog = await db.TicketWorklogs
+            .FirstOrDefaultAsync(w => w.Id == worklogId && w.TicketId == id, ct);
+        if (worklog is null)
+            return NotFound();
+
+        if (worklog.UserId != CurrentUserId && !await CanAccessTicketAsync(id, ActionType.Delete, ct))
+            return Forbid();
+
+        db.TicketWorklogs.Remove(worklog);
+        await db.SaveChangesAsync(ct);
+        return NoContent();
+    }
+
+    [HttpPatch("{id:guid}/worklogs/{worklogId:guid}")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> UpdateWorklog(
+        Guid id,
+        Guid worklogId,
+        [FromBody] UpdateTicketWorklogRequestDto body,
+        [FromServices] DiscoveryDbContext db,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var worklog = await db.TicketWorklogs
+            .FirstOrDefaultAsync(w => w.Id == worklogId && w.TicketId == id, ct);
+        if (worklog is null)
+            return NotFound();
+
+        if (worklog.UserId != CurrentUserId && !await CanAccessTicketAsync(id, ActionType.Delete, ct))
+            return Forbid();
+
+        if (body.Minutes.HasValue)
+        {
+            if (body.Minutes.Value is < 1 or > 14400)
+                return BadRequest(new { error = "Informe uma duração entre 1 e 14.400 minutos." });
+            worklog.Minutes = body.Minutes.Value;
+        }
+        if (body.Description is not null)
+            worklog.Description = string.IsNullOrWhiteSpace(body.Description) ? null : body.Description.Trim();
+        if (body.IsBillable.HasValue)
+            worklog.IsBillable = body.IsBillable.Value;
+        if (body.WorkDate.HasValue)
+            worklog.WorkDate = body.WorkDate.Value.ToUniversalTime();
+
+        worklog.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        var userName = await db.Users.AsNoTracking()
+            .Where(u => u.Id == worklog.UserId)
+            .Select(u => !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login)
+            .FirstOrDefaultAsync(ct);
+
+        return Ok(new
+        {
+            id = worklog.Id,
+            ticketId = worklog.TicketId,
+            userId = worklog.UserId,
+            userName = userName ?? worklog.UserId.ToString(),
+            minutes = worklog.Minutes,
+            description = worklog.Description,
+            isBillable = worklog.IsBillable,
+            workDate = worklog.WorkDate,
+            createdAt = worklog.CreatedAt
+        });
+    }
+
+    [HttpGet("worklogs/report")]
+    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetWorklogsReport(
+        [FromServices] DiscoveryDbContext db,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
+        [FromQuery] Guid? clientId = null,
+        [FromQuery] bool billableOnly = false,
+        CancellationToken ct = default)
+    {
+        var access = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.View);
+        if (access is null)
+            return Forbid();
+
+        if (!access.HasGlobalAccess && clientId.HasValue && !access.AllowedClientIds.Contains(clientId.Value))
+        {
+            return Ok(new
+            {
+                totalMinutes = 0,
+                billableMinutes = 0,
+                nonBillableMinutes = 0,
+                byClient = Array.Empty<object>(),
+                items = Array.Empty<object>()
+            });
+        }
+
+        var query =
+            from w in db.TicketWorklogs.AsNoTracking()
+            join t in db.Tickets.AsNoTracking() on w.TicketId equals t.Id
+            join c in db.Clients.AsNoTracking() on t.ClientId equals c.Id into clientJoin
+            from c in clientJoin.DefaultIfEmpty()
+            join u in db.Users.AsNoTracking() on w.UserId equals u.Id into userJoin
+            from u in userJoin.DefaultIfEmpty()
+            where t.DeletedAt == null
+            select new { w, t, c, u };
+
+        if (!access.HasGlobalAccess)
+        {
+            var allowedClients = access.AllowedClientIds;
+            var allowedSites = access.AllowedSiteIds;
+            query = query.Where(x =>
+                allowedClients.Contains(x.t.ClientId) ||
+                (x.t.SiteId.HasValue && allowedSites.Contains(x.t.SiteId.Value)));
+        }
+
+        if (clientId.HasValue)
+            query = query.Where(x => x.t.ClientId == clientId.Value);
+        if (billableOnly)
+            query = query.Where(x => x.w.IsBillable);
+        if (from.HasValue)
+        {
+            var fromUtc = from.Value.TimeOfDay == TimeSpan.Zero
+                ? DateTime.SpecifyKind(from.Value.Date, DateTimeKind.Utc)
+                : from.Value.ToUniversalTime();
+            query = query.Where(x => x.w.WorkDate >= fromUtc);
+        }
+        if (to.HasValue)
+        {
+            var toUtc = to.Value.TimeOfDay == TimeSpan.Zero
+                ? DateTime.SpecifyKind(to.Value.Date.AddDays(1), DateTimeKind.Utc)
+                : to.Value.ToUniversalTime();
+            query = query.Where(x => x.w.WorkDate < toUtc);
+        }
+
+        var items = await query
+            .OrderByDescending(x => x.w.WorkDate)
+            .ThenByDescending(x => x.w.CreatedAt)
+            .Take(1000)
+            .Select(x => new
+            {
+                id = x.w.Id,
+                ticketId = x.t.Id,
+                ticketTitle = x.t.Title,
+                clientId = x.t.ClientId,
+                clientName = x.c != null ? x.c.Name : "Cliente",
+                userName = x.u != null
+                    ? (!string.IsNullOrWhiteSpace(x.u.FullName) ? x.u.FullName : x.u.Login)
+                    : x.w.UserId.ToString(),
+                minutes = x.w.Minutes,
+                description = x.w.Description,
+                isBillable = x.w.IsBillable,
+                workDate = x.w.WorkDate
+            })
+            .ToListAsync(ct);
+
+        var totalMinutes = items.Sum(i => i.minutes);
+        var billableMinutes = items.Where(i => i.isBillable).Sum(i => i.minutes);
+
+        var byClient = items
+            .GroupBy(i => new { i.clientId, i.clientName })
+            .Select(g => new
+            {
+                clientId = g.Key.clientId,
+                clientName = g.Key.clientName,
+                entriesCount = g.Count(),
+                totalMinutes = g.Sum(x => x.minutes),
+                billableMinutes = g.Where(x => x.isBillable).Sum(x => x.minutes),
+                nonBillableMinutes = g.Where(x => !x.isBillable).Sum(x => x.minutes)
+            })
+            .OrderByDescending(c => c.totalMinutes)
+            .ToList();
+
+        return Ok(new
+        {
+            totalMinutes,
+            billableMinutes,
+            nonBillableMinutes = totalMinutes - billableMinutes,
+            byClient,
+            items
+        });
+    }
+
+    // â”€â”€ Sub-chamados (Pai / Filho com Progresso) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    [HttpGet("{id:guid}/subtasks")]
+    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ListSubtasks(
+        Guid id,
+        [FromServices] DiscoveryDbContext db,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ct))
+            return NotFound();
+
+        var relations = await db.TicketRelations
+            .AsNoTracking()
+            .Where(r =>
+                (r.SourceTicketId == id && (r.RelationTypeValue == (int)TicketRelationType.ParentOf || r.RelationTypeValue == (int)TicketRelationType.ChildOf)) ||
+                (r.TargetTicketId == id && (r.RelationTypeValue == (int)TicketRelationType.ParentOf || r.RelationTypeValue == (int)TicketRelationType.ChildOf)))
+            .ToListAsync(ct);
+
+        var childIds = relations
+            .Where(r =>
+                (r.SourceTicketId == id && r.RelationTypeValue == (int)TicketRelationType.ParentOf) ||
+                (r.TargetTicketId == id && r.RelationTypeValue == (int)TicketRelationType.ChildOf))
+            .Select(r => r.SourceTicketId == id ? r.TargetTicketId : r.SourceTicketId)
+            .Distinct()
+            .ToList();
+
+        var parentId = relations
+            .Where(r =>
+                (r.SourceTicketId == id && r.RelationTypeValue == (int)TicketRelationType.ChildOf) ||
+                (r.TargetTicketId == id && r.RelationTypeValue == (int)TicketRelationType.ParentOf))
+            .Select(r => r.SourceTicketId == id ? r.TargetTicketId : r.SourceTicketId)
+            .FirstOrDefault();
+
+        object? parentDto = null;
+        if (parentId != Guid.Empty)
+        {
+            parentDto = await db.Tickets.AsNoTracking()
+                .Where(t => t.Id == parentId)
+                .Select(t => new { id = t.Id, title = t.Title, closedAt = t.ClosedAt })
+                .FirstOrDefaultAsync(ct);
+        }
+
+        var items = childIds.Count == 0
+            ? []
+            : await (
+                from t in db.Tickets.AsNoTracking()
+                where childIds.Contains(t.Id)
+                join s in db.WorkflowStates.AsNoTracking() on t.WorkflowStateId equals s.Id into stateJoin
+                from s in stateJoin.DefaultIfEmpty()
+                join u in db.Users.AsNoTracking() on t.AssignedToUserId equals u.Id into userJoin
+                from u in userJoin.DefaultIfEmpty()
+                orderby t.CreatedAt
+                select new
+                {
+                    id = t.Id,
+                    title = t.Title,
+                    priority = t.Priority.ToString(),
+                    workflowStateName = s != null ? s.Name : null,
+                    workflowStateColor = s != null ? s.Color : null,
+                    isCompleted = t.ClosedAt != null || (s != null && s.IsFinal),
+                    assignedToName = u != null ? (!string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login) : null,
+                    createdAt = t.CreatedAt,
+                    closedAt = t.ClosedAt
+                })
+                .ToListAsync(ct);
+
+        var total = items.Count;
+        var completed = items.Count(i => i.isCompleted);
+        var progressPercent = total == 0 ? 0 : (int)Math.Round(completed * 100.0 / total);
+
+        return Ok(new
+        {
+            parent = parentDto,
+            total,
+            completed,
+            open = total - completed,
+            progressPercent,
+            items
+        });
+    }
+
+    [HttpPost("{id:guid}/subtasks")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> CreateSubtask(
+        Guid id,
+        [FromBody] CreateTicketSubtaskRequestDto body,
+        [FromServices] ITicketCommandService ticketCommandService,
+        [FromServices] ITicketRelationRepository relationRepository,
+        CancellationToken ct = default)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var title = body.Title?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(title) || title.Length > 200)
+            return BadRequest(new { error = "Informe um tÃ­tulo vÃ¡lido (1 a 200 caracteres)." });
+
+        var parent = await ticketRepository.GetByIdAsync(id);
+        if (parent is null)
+            return NotFound();
+
+        var priority = body.Priority.HasValue && Enum.IsDefined(typeof(TicketPriority), body.Priority.Value)
+            ? (TicketPriority)body.Priority.Value
+            : parent.Priority;
+
+        var child = await ticketCommandService.CreateTicketAsync(
+            title: title,
+            description: string.IsNullOrWhiteSpace(body.Description)
+                ? $"Sub-chamado de #{parent.Id.ToString()[..8]} ({parent.Title})."
+                : body.Description.Trim(),
+            priority: priority,
+            clientId: parent.ClientId,
+            siteId: parent.SiteId,
+            agentId: parent.AgentId,
+            departmentId: parent.DepartmentId,
+            workflowProfileId: parent.WorkflowProfileId,
+            assignedToUserId: body.AssignedToUserId ?? parent.AssignedToUserId,
+            category: parent.Category,
+            ct: ct,
+            requesterUserId: parent.RequesterUserId);
+
+        await relationRepository.AddAsync(new TicketRelation
+        {
+            Id = Guid.NewGuid(),
+            SourceTicketId = parent.Id,
+            TargetTicketId = child.Id,
+            RelationTypeValue = (int)TicketRelationType.ParentOf,
+            CreatedBy = Username,
+            CreatedAt = DateTime.UtcNow
+        }, ct);
+
+        return Ok(new
+        {
+            id = child.Id,
+            title = child.Title,
+            priority = child.Priority.ToString(),
+            createdAt = child.CreatedAt
+        });
+    }
+
+    // â”€â”€ KPI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet("kpi")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
@@ -1337,3 +1978,30 @@ public record CompleteUploadRequestDto(
     string ContentType,
     long SizeBytes,
     string? UploadedBy = null);
+
+public record StartTicketRemoteSessionRequestDto(
+    Guid? AgentId = null,
+    string? MeshNodeId = null,
+    string? SessionUrl = null,
+    string? StartedBy = null,
+    string? Note = null);
+
+public record EndTicketRemoteSessionRequestDto(string? Note = null);
+
+public record CreateTicketWorklogRequestDto(
+    int Minutes,
+    string? Description = null,
+    bool IsBillable = true,
+    DateTime? WorkDate = null);
+
+public record UpdateTicketWorklogRequestDto(
+    int? Minutes = null,
+    string? Description = null,
+    bool? IsBillable = null,
+    DateTime? WorkDate = null);
+
+public record CreateTicketSubtaskRequestDto(
+    string Title,
+    string? Description = null,
+    int? Priority = null,
+    Guid? AssignedToUserId = null);

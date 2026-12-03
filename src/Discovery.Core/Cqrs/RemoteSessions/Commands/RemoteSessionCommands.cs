@@ -22,7 +22,8 @@ public sealed record StartRemoteSessionCommand(
     string? RootPath = "C:\\",
     int? MonitorIndex = null,
     /// <summary>Restrições da sessão (RemoteSessionRights): viram ACL NATS na credencial do viewer.</summary>
-    RemoteSessionRights Rights = RemoteSessionRights.None
+    RemoteSessionRights Rights = RemoteSessionRights.None,
+    Guid? TicketId = null
 ) : ICommand<Result<RemoteSessionResponseDto>>;
 
 public sealed record StopRemoteSessionCommand(

@@ -31,6 +31,8 @@ public sealed class TicketCommandService : ITicketCommandService
     private readonly IAgentRepository? _agentRepository;
     private readonly ISiteRepository? _siteRepository;
     private readonly ITicketAccessPolicy? _accessPolicy;
+    private readonly ITicketWatcherRepository? _watcherRepository;
+    private readonly IAgentMessaging? _agentMessaging;
 
     public TicketCommandService(
         ITicketRepository repo,
@@ -47,7 +49,9 @@ public sealed class TicketCommandService : ITicketCommandService
         IDepartmentTeamResolver departmentTeamResolver,
         IAgentRepository? agentRepository = null,
         ISiteRepository? siteRepository = null,
-        ITicketAccessPolicy? accessPolicy = null)
+        ITicketAccessPolicy? accessPolicy = null,
+        ITicketWatcherRepository? watcherRepository = null,
+        IAgentMessaging? agentMessaging = null)
     {
         _repo = repo;
         _activityLog = activityLog;
@@ -64,6 +68,8 @@ public sealed class TicketCommandService : ITicketCommandService
         _agentRepository = agentRepository;
         _siteRepository = siteRepository;
         _accessPolicy = accessPolicy;
+        _watcherRepository = watcherRepository;
+        _agentMessaging = agentMessaging;
     }
 
     public async Task<Ticket> CreateTicketAsync(
@@ -538,7 +544,81 @@ public sealed class TicketCommandService : ITicketCommandService
         }
 
         await _activityLog.LogActivityAsync(ticketId, TicketActivityType.Commented,
-            null, null, null, $"Comment by {comment.Author}");
+            userId, null, null, $"Comment by {comment.Author}");
+
+        // Notificar responsável + watchers (excluindo o autor) + agent (se comentário público).
+        var notifiedUsers = new HashSet<Guid>();
+        if (userId.HasValue) notifiedUsers.Add(userId.Value);
+
+        if (ticket.AssignedToUserId.HasValue && notifiedUsers.Add(ticket.AssignedToUserId.Value))
+        {
+            try
+            {
+                await _notification.PublishAsync(new NotificationPublishRequest(
+                    EventType: "ticket.comment_added",
+                    Topic: "tickets",
+                    Title: isInternal ? "Nova nota interna no chamado" : "Novo comentário no chamado",
+                    Message: $"{comment.Author} comentou em \"{ticket.Title}\".",
+                    Severity: NotificationSeverity.Informational,
+                    Payload: new { ticketId, ticketTitle = ticket.Title, commentId = comment.Id, isInternal },
+                    RecipientUserId: ticket.AssignedToUserId.Value
+                ), ct);
+            }
+            catch { /* notificação nunca deve abortar o comentário */ }
+        }
+
+        if (_watcherRepository is not null)
+        {
+            try
+            {
+                var watchers = await _watcherRepository.GetByTicketAsync(ticketId);
+                foreach (var watcher in watchers)
+                {
+                    if (!notifiedUsers.Add(watcher.UserId)) continue;
+                    if (isInternal && ticket.RequesterUserId.HasValue && watcher.UserId == ticket.RequesterUserId.Value)
+                        continue;
+
+                    await _notification.PublishAsync(new NotificationPublishRequest(
+                        EventType: "ticket.comment_added",
+                        Topic: "tickets",
+                        Title: isInternal ? "Nova nota interna no chamado" : "Novo comentário no chamado",
+                        Message: $"{comment.Author} comentou em \"{ticket.Title}\".",
+                        Severity: NotificationSeverity.Informational,
+                        Payload: new { ticketId, ticketTitle = ticket.Title, commentId = comment.Id, isInternal },
+                        RecipientUserId: watcher.UserId
+                    ), ct);
+                }
+            }
+            catch { /* notificação nunca deve abortar o comentário */ }
+        }
+
+        if (!isInternal && ticket.AgentId.HasValue)
+        {
+            try
+            {
+                await _notification.PublishAsync(new NotificationPublishRequest(
+                    EventType: "ticket.comment_added",
+                    Topic: "tickets",
+                    Title: "Nova resposta no chamado",
+                    Message: $"{comment.Author} respondeu ao chamado \"{ticket.Title}\".",
+                    Severity: NotificationSeverity.Informational,
+                    Payload: new { ticketId, ticketTitle = ticket.Title, commentId = comment.Id },
+                    RecipientAgentId: ticket.AgentId.Value
+                ), ct);
+            }
+            catch { /* não aborta o comentário */ }
+        }
+
+        if (_agentMessaging is not null)
+        {
+            try
+            {
+                await _agentMessaging.PublishDashboardEventAsync(
+                    Discovery.Core.DTOs.DashboardEventMessage.Create("TicketActivity", new { ticketId, action = "comment_added" }, ticket.ClientId, ticket.SiteId),
+                    ct);
+            }
+            catch { /* realtime best-effort */ }
+        }
 
         return comment;
     }

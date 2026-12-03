@@ -265,6 +265,26 @@ public partial class DiscoveryDbContext
                 .HasForeignKey(relation => relation.TargetTicketId).OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<TicketWorklog>(entity =>
+        {
+            entity.ToTable("ticket_worklogs");
+            entity.HasKey(w => w.Id);
+            entity.HasIndex(w => w.TicketId).HasDatabaseName("ix_ticket_worklogs_ticket_id");
+
+            entity.Property(w => w.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(w => w.TicketId).HasColumnName("ticket_id");
+            entity.Property(w => w.UserId).HasColumnName("user_id");
+            entity.Property(w => w.Minutes).HasColumnName("minutes");
+            entity.Property(w => w.Description).HasColumnName("description").HasMaxLength(1000);
+            entity.Property(w => w.IsBillable).HasColumnName("is_billable");
+            entity.Property(w => w.WorkDate).HasColumnName("work_date").HasColumnType("timestamptz");
+            entity.Property(w => w.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(w => w.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+
+            entity.HasOne(w => w.Ticket).WithMany()
+                .HasForeignKey(w => w.TicketId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<TicketMergeRecord>(entity =>
         {
             entity.ToTable("ticket_merge_records");

@@ -1,5 +1,7 @@
 namespace Discovery.Core.Interfaces;
 
+public sealed record TicketViewerPresence(Guid UserId, string DisplayName, DateTime LastSeenAt);
+
 /// <summary>
 /// Presenca de "estou olhando esta conversa" do chat de suporte.
 ///
@@ -36,4 +38,13 @@ public interface ITicketChatPresenceService
 
     /// <summary>True quando a presenca do usuario para a conversa avulsa ainda esta valida.</summary>
     Task<bool> IsViewingSessionAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken = default);
+
+    /// <summary>Marca/renova que um técnico está visualizando o detalhe do chamado (collision detection).</summary>
+    Task TouchTicketViewAsync(Guid userId, string displayName, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Remove a presença de visualização do detalhe do chamado.</summary>
+    Task ClearTicketViewAsync(Guid userId, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Lista os técnicos que estão visualizando este chamado neste momento.</summary>
+    Task<IReadOnlyList<TicketViewerPresence>> GetTicketViewersAsync(Guid ticketId, Guid? excludeUserId = null, CancellationToken cancellationToken = default);
 }

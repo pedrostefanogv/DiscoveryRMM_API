@@ -16,6 +16,7 @@ public partial class DiscoveryDbContext
 
             entity.HasIndex(s => s.AgentId).HasDatabaseName("ix_remote_sessions_agent_id");
             entity.HasIndex(s => s.UserId).HasDatabaseName("ix_remote_sessions_user_id");
+            entity.HasIndex(s => s.TicketId).HasDatabaseName("ix_remote_sessions_ticket_id");
             entity.HasIndex(s => s.Status).HasDatabaseName("ix_remote_sessions_status");
             entity.HasIndex(s => s.ExpiresAt).HasDatabaseName("ix_remote_sessions_expires_at");
 
@@ -24,6 +25,7 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.UserId).HasColumnName("user_id");
             entity.Property(s => s.TenantId).HasColumnName("tenant_id");
             entity.Property(s => s.SiteId).HasColumnName("site_id");
+            entity.Property(s => s.TicketId).HasColumnName("ticket_id");
             entity.Property(s => s.Kind).HasColumnName("kind").HasConversion<int>();
             entity.Property(s => s.Transport).HasColumnName("transport").HasConversion<int>();
             entity.Property(s => s.QualityProfile).HasColumnName("quality_profile").HasConversion<int>();

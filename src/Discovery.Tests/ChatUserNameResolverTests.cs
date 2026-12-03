@@ -234,6 +234,9 @@ public class TicketChatAuthorNameResolutionTests
         public Task TouchSessionAsync(Guid userId, Guid sessionId, string? clientId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task ClearSessionAsync(Guid userId, Guid sessionId, string? clientId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<bool> IsViewingSessionAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task TouchTicketViewAsync(Guid userId, string displayName, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ClearTicketViewAsync(Guid userId, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<TicketViewerPresence>> GetTicketViewersAsync(Guid ticketId, Guid? excludeUserId = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<TicketViewerPresence>>([]);
     }
 
     private static SendTicketChatMessageCommandHandler BuildHandler(FakeTicketChatRepository repository, string resolvedName)

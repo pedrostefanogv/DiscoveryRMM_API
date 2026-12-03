@@ -497,7 +497,8 @@ public class RemoteSessionBandwidthCommandHandlerTests
             string natsSubject, bool force = false, CancellationToken ct = default,
             bool consentRequired = false, DateTime? consentDeadlineAt = null,
             string? consentPolicySource = null, Guid? id = null,
-            RemoteSessionRights rights = RemoteSessionRights.None)
+            RemoteSessionRights rights = RemoteSessionRights.None,
+            Guid? ticketId = null)
             => throw new NotSupportedException();
 
         public Task<RemoteSession> RenewSessionAsync(Guid sessionId, Guid userId, CancellationToken ct = default)

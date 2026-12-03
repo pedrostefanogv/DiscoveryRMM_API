@@ -34,7 +34,8 @@ public sealed class StartRemoteSessionCommandHandler(
     IOptions<RemoteAccessOptions> options,
     IScopeContext scopeContext,
     IConfigurationResolver configurationResolver,
-    ILogger<StartRemoteSessionCommandHandler> logger
+    ILogger<StartRemoteSessionCommandHandler> logger,
+    ITicketRepository? ticketRepo = null
 ) : IRequestHandler<StartRemoteSessionCommand, Result<RemoteSessionResponseDto>>
 {
     public async Task<Result<RemoteSessionResponseDto>> Handle(StartRemoteSessionCommand cmd, CancellationToken ct)
@@ -197,13 +198,25 @@ public sealed class StartRemoteSessionCommandHandler(
         var sessionId = Guid.NewGuid();
         var natsSubject = $"tenant.{tenantId:N}.site.{siteId:N}.agent.{cmd.AgentId:N}.remote.session.{sessionId:N}";
 
+        Guid? linkedTicketId = null;
+        if (cmd.TicketId.HasValue && cmd.TicketId.Value != Guid.Empty)
+        {
+            if (ticketRepo is not null)
+            {
+                var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId.Value);
+                if (ticket is null || ticket.ClientId != tenantId)
+                    return Result<RemoteSessionResponseDto>.Failure(Error.Validation("TicketId", "Chamado inválido ou fora do escopo do agent."));
+            }
+            linkedTicketId = cmd.TicketId.Value;
+        }
+
         RemoteSession session;
         try
         {
             session = await sessionManager.CreateSessionAsync(
                 cmd.AgentId, cmd.UserId, tenantId, siteId,
                 cmd.Kind, cmd.Transport, cmd.Quality, cmd.Codec, natsSubject, cmd.Force, ct,
-                consentRequired, consentDeadline, policy.TopSource(), sessionId, cmd.Rights);
+                consentRequired, consentDeadline, policy.TopSource(), sessionId, cmd.Rights, linkedTicketId);
         }
         catch (InvalidOperationException ex)
         {

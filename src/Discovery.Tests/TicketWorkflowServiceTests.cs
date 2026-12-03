@@ -222,6 +222,102 @@ public class TicketWorkflowServiceTests
         Assert.That(notificationService.PublishedNotifications[0].EventType, Is.EqualTo("ticket.state_changed"));
     }
 
+    [Test]
+    public async Task TransitionAsync_ShouldNotifyWatchersAndAgent_DeduplicatingAssigneeAndActor()
+    {
+        var ticket = CreateTicket();
+        var actorId = Guid.NewGuid();
+        var assigneeId = Guid.NewGuid();
+        var watcherId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        ticket.AssignedToUserId = assigneeId;
+        ticket.AgentId = agentId;
+
+        var repo = new FakeTicketRepositorySingle(ticket);
+        var workflowRepo = new FakeWorkflowRepositorySimple(OldStateId, NewStateId, true);
+        var notificationService = new FakeNotificationService();
+        var watcherRepo = new FakeWatcherRepository([
+            new TicketWatcher { TicketId = ticket.Id, UserId = actorId },
+            new TicketWatcher { TicketId = ticket.Id, UserId = assigneeId },
+            new TicketWatcher { TicketId = ticket.Id, UserId = watcherId },
+        ]);
+
+        var svc = new TicketWorkflowService(
+            repo, workflowRepo, new FakeSlaService(), new FakeActivityLogService(),
+            new FakeTicketAlertRuleRepository(), new FakeAlertDispatchService(),
+            notificationService, NullLogger<TicketWorkflowService>.Instance, watcherRepo);
+
+        await svc.TransitionAsync(ticket.Id, NewStateId, actorId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(notificationService.PublishedNotifications, Has.Count.EqualTo(3));
+            Assert.That(notificationService.PublishedNotifications.Any(n => n.RecipientUserId == actorId), Is.False);
+            Assert.That(notificationService.PublishedNotifications.Count(n => n.RecipientUserId == assigneeId), Is.EqualTo(1));
+            Assert.That(notificationService.PublishedNotifications.Count(n => n.RecipientUserId == watcherId), Is.EqualTo(1));
+            Assert.That(notificationService.PublishedNotifications.Count(n => n.RecipientAgentId == agentId), Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task TransitionAsync_ShouldRejectClosingParent_WhenOpenSubtasksExist()
+    {
+        var parent = CreateTicket();
+        var child = CreateTicket();
+        child.ClosedAt = null;
+
+        var repo = new FakeTicketRepositoryMulti(parent, child);
+        var workflowRepo = new FakeWorkflowRepositorySimple(OldStateId, NewStateId, true);
+        var relationRepo = new FakeRelationRepository([
+            new TicketRelation
+            {
+                Id = Guid.NewGuid(),
+                SourceTicketId = parent.Id,
+                TargetTicketId = child.Id,
+                RelationTypeValue = (int)TicketRelationType.ParentOf
+            }
+        ]);
+
+        var svc = new TicketWorkflowService(
+            repo, workflowRepo, new FakeSlaService(), new FakeActivityLogService(),
+            new FakeTicketAlertRuleRepository(), new FakeAlertDispatchService(),
+            new FakeNotificationService(), NullLogger<TicketWorkflowService>.Instance,
+            relationRepository: relationRepo);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.TransitionAsync(parent.Id, NewStateId, null));
+        Assert.That(ex?.Message, Does.Contain("sub-chamado"));
+    }
+
+    [Test]
+    public async Task TransitionAsync_ShouldAllowClosingParent_WhenAllSubtasksClosed()
+    {
+        var parent = CreateTicket();
+        var child = CreateTicket();
+        child.ClosedAt = DateTime.UtcNow;
+
+        var repo = new FakeTicketRepositoryMulti(parent, child);
+        var workflowRepo = new FakeWorkflowRepositorySimple(OldStateId, NewStateId, true);
+        var relationRepo = new FakeRelationRepository([
+            new TicketRelation
+            {
+                Id = Guid.NewGuid(),
+                SourceTicketId = parent.Id,
+                TargetTicketId = child.Id,
+                RelationTypeValue = (int)TicketRelationType.ParentOf
+            }
+        ]);
+
+        var svc = new TicketWorkflowService(
+            repo, workflowRepo, new FakeSlaService(), new FakeActivityLogService(),
+            new FakeTicketAlertRuleRepository(), new FakeAlertDispatchService(),
+            new FakeNotificationService(), NullLogger<TicketWorkflowService>.Instance,
+            relationRepository: relationRepo);
+
+        var updated = await svc.TransitionAsync(parent.Id, NewStateId, null);
+        Assert.That(updated.WorkflowStateId, Is.EqualTo(NewStateId));
+    }
+
     private static Ticket CreateTicket()
     {
         return new Ticket
@@ -237,6 +333,70 @@ public class TicketWorkflowServiceTests
     }
 
     // ── Fakes ──
+
+    private sealed class FakeTicketRepositoryMulti(params Ticket[] tickets) : ITicketRepository
+    {
+        private readonly Dictionary<Guid, Ticket> _tickets = tickets.ToDictionary(t => t.Id);
+
+        public Task<Ticket?> GetByIdAsync(Guid id) =>
+            Task.FromResult(_tickets.GetValueOrDefault(id));
+        public Task<IEnumerable<Ticket>> GetByClientIdAsync(Guid clientId, Guid? workflowStateId = null) =>
+            Task.FromResult<IEnumerable<Ticket>>(Array.Empty<Ticket>());
+        public Task<IEnumerable<Ticket>> GetByAgentIdAsync(Guid agentId, Guid? workflowStateId = null) =>
+            Task.FromResult<IEnumerable<Ticket>>(Array.Empty<Ticket>());
+        public Task<IEnumerable<Ticket>> GetAllAsync(TicketFilterQuery filter) =>
+            Task.FromResult<IEnumerable<Ticket>>(Array.Empty<Ticket>());
+        public Task<IReadOnlyList<Ticket>> GetAllPageAsync(TicketFilterQuery filter) =>
+            Task.FromResult<IReadOnlyList<Ticket>>(Array.Empty<Ticket>());
+        public Task<Ticket> CreateAsync(Ticket ticket) => Task.FromResult(ticket);
+        public Task UpdateAsync(Ticket ticket) => Task.CompletedTask;
+        public Task DeleteAsync(Guid id) => Task.CompletedTask;
+        public Task RestoreAsync(Guid id) => Task.CompletedTask;
+        public Task<Ticket?> GetByIdIncludingDeletedAsync(Guid id) =>
+            Task.FromResult(_tickets.GetValueOrDefault(id));
+        public Task<IEnumerable<TicketComment>> GetCommentsAsync(Guid ticketId) =>
+            Task.FromResult<IEnumerable<TicketComment>>(Array.Empty<TicketComment>());
+        public Task<IReadOnlyList<TicketComment>> GetCommentsPageAsync(Guid ticketId, string? cursor, int limit) =>
+            Task.FromResult<IReadOnlyList<TicketComment>>(Array.Empty<TicketComment>());
+        public Task<TicketComment> AddCommentAsync(TicketComment comment) => Task.FromResult(comment);
+        public Task<List<Ticket>> GetOpenTicketsWithSlaAsync(int limit = 2000) => Task.FromResult(new List<Ticket>());
+        public Task<List<Ticket>> GetOpenWithoutProfileByDepartmentAsync(Guid departmentId, int limit = 500) => Task.FromResult(new List<Ticket>());
+        public Task UpdateSlaHoldAsync(Guid id, DateTime? slaHoldStartedAt, int slaPausedSeconds) => Task.CompletedTask;
+        public Task UpdateWorkflowStateWithSlaHoldAsync(
+            Guid ticketId, Guid workflowStateId, DateTime? closedAt,
+            DateTime? slaHoldStartedAt, int slaPausedSecondsDelta, bool updateHoldStartedAt)
+        {
+            if (_tickets.TryGetValue(ticketId, out var t))
+            {
+                t.WorkflowStateId = workflowStateId;
+                t.ClosedAt = closedAt;
+            }
+            return Task.CompletedTask;
+        }
+        public Task<TicketKpiResult> GetKpiAsync(TicketFilterQuery filter)
+            => Task.FromResult(new TicketKpiResult(0, 0, 0, 0, 0, 0, 0, 0,
+                Array.Empty<TicketKpiByAssignee>(), Array.Empty<TicketKpiByDepartment>()));
+        public Task UpdateFirstRespondedAtAsync(Guid id, DateTime firstRespondedAt) => Task.CompletedTask;
+        public Task<TicketKpiResult> GetKpiAsync(Guid? clientId, Guid? departmentId, DateTime? since) =>
+            Task.FromResult(new TicketKpiResult(0, 0, 0, 0, 0, 0, 0, 0,
+                Array.Empty<TicketKpiByAssignee>(), Array.Empty<TicketKpiByDepartment>()));
+    }
+
+    private sealed class FakeRelationRepository(IEnumerable<TicketRelation> relations) : ITicketRelationRepository
+    {
+        public Task<IReadOnlyList<TicketRelation>> GetByTicketAsync(Guid ticketId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<TicketRelation>>(
+                relations.Where(r => r.SourceTicketId == ticketId || r.TargetTicketId == ticketId).ToList());
+        public Task<TicketRelation?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+            Task.FromResult<TicketRelation?>(null);
+        public Task<bool> ExistsAsync(Guid sourceTicketId, Guid targetTicketId, TicketRelationType type, CancellationToken ct = default) =>
+            Task.FromResult(false);
+        public Task<bool> ExistsReverseAsync(Guid sourceTicketId, Guid targetTicketId, CancellationToken ct = default) =>
+            Task.FromResult(false);
+        public Task<TicketRelation> AddAsync(TicketRelation relation, CancellationToken ct = default) =>
+            Task.FromResult(relation);
+        public Task RemoveAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
+    }
 
     private sealed class FakeTicketRepositorySingle : ITicketRepository
     {
@@ -462,5 +622,20 @@ public class TicketWorkflowServiceTests
 
         public Task<bool> DeleteAsync(Guid id, Guid? recipientUserId = null, Guid? recipientAgentId = null)
             => Task.FromResult(true);
+    }
+
+    private sealed class FakeWatcherRepository(IEnumerable<TicketWatcher> watchers) : ITicketWatcherRepository
+    {
+        public Task<IEnumerable<TicketWatcher>> GetByTicketAsync(Guid ticketId)
+            => Task.FromResult(watchers.Where(w => w.TicketId == ticketId));
+
+        public Task<TicketWatcher?> GetAsync(Guid ticketId, Guid userId)
+            => Task.FromResult(watchers.FirstOrDefault(w => w.TicketId == ticketId && w.UserId == userId));
+
+        public Task<TicketWatcher> AddAsync(Guid ticketId, Guid userId, string? addedBy)
+            => throw new NotImplementedException();
+
+        public Task RemoveAsync(Guid ticketId, Guid userId)
+            => throw new NotImplementedException();
     }
 }

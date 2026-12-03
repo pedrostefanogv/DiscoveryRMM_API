@@ -13,6 +13,7 @@ public class RemoteSession
     public Guid UserId { get; set; }
     public Guid TenantId { get; set; }
     public Guid SiteId { get; set; }
+    public Guid? TicketId { get; set; }
 
     /// <summary>Tipo de sessão remota.</summary>
     public RemoteSessionKind Kind { get; set; } = RemoteSessionKind.Screen;

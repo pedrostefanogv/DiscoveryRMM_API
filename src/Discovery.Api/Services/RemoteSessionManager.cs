@@ -51,7 +51,8 @@ public sealed class RemoteSessionManager : IRemoteSessionManager
         DateTime? consentDeadlineAt = null,
         string? consentPolicySource = null,
         Guid? id = null,
-        RemoteSessionRights rights = RemoteSessionRights.None)
+        RemoteSessionRights rights = RemoteSessionRights.None,
+        Guid? ticketId = null)
     {
         var activeSessions = (await _repo.GetActiveByAgentAsync(agentId, ct)).ToList();
         // O teto de concorrência é POR KIND (screen/terminal/files/proxy/rdp/all):
@@ -83,6 +84,7 @@ public sealed class RemoteSessionManager : IRemoteSessionManager
         var session = new RemoteSession
         {
             Id = id ?? Guid.NewGuid(),
+            TicketId = ticketId,
             AgentId = agentId,
             UserId = userId,
             TenantId = tenantId,

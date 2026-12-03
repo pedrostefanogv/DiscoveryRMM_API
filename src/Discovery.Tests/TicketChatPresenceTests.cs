@@ -98,6 +98,30 @@ public class TicketChatPresenceTests
     }
 
     [Test]
+    public async Task TicketViewPresence_TracksMultipleViewers_ExcludesSelf_AndExpires()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var presence = new TicketChatPresenceService(clock);
+        var otherUserId = Guid.NewGuid();
+
+        await presence.TouchTicketViewAsync(AttendantUserId, "Ana", TicketId);
+        await presence.TouchTicketViewAsync(otherUserId, "Bruno", TicketId);
+
+        var viewersExcludingAna = await presence.GetTicketViewersAsync(TicketId, excludeUserId: AttendantUserId);
+        Assert.That(viewersExcludingAna, Has.Count.EqualTo(1));
+        Assert.That(viewersExcludingAna[0].UserId, Is.EqualTo(otherUserId));
+        Assert.That(viewersExcludingAna[0].DisplayName, Is.EqualTo("Bruno"));
+
+        await presence.ClearTicketViewAsync(otherUserId, TicketId);
+        var afterClear = await presence.GetTicketViewersAsync(TicketId, excludeUserId: AttendantUserId);
+        Assert.That(afterClear, Is.Empty);
+
+        clock.Advance(TimeSpan.FromSeconds(presence.TtlSeconds + 1));
+        var afterTtl = await presence.GetTicketViewersAsync(TicketId);
+        Assert.That(afterTtl, Is.Empty);
+    }
+
+    [Test]
     public async Task Presence_StaleClear_DoesNotDropNewerWindow()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -204,6 +228,10 @@ public class TicketChatPresenceTests
         public Task ClearSessionAsync(Guid userId, Guid sessionId, string? clientId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<bool> IsViewingSessionAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken = default)
             => Task.FromResult(isViewing);
+        public Task TouchTicketViewAsync(Guid userId, string displayName, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ClearTicketViewAsync(Guid userId, Guid ticketId, string? clientId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<TicketViewerPresence>> GetTicketViewersAsync(Guid ticketId, Guid? excludeUserId = null, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TicketViewerPresence>>([]);
     }
 
     private sealed class RecordingNotificationService : INotificationService

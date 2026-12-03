@@ -1,3 +1,4 @@
+using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
@@ -20,6 +21,9 @@ public class TicketWorkflowService : ITicketWorkflowService
     private readonly IAlertDispatchService _alertDispatchService;
     private readonly INotificationService _notificationService;
     private readonly ILogger<TicketWorkflowService> _logger;
+    private readonly ITicketWatcherRepository? _watcherRepository;
+    private readonly IAgentMessaging? _agentMessaging;
+    private readonly ITicketRelationRepository? _relationRepository;
 
     public TicketWorkflowService(
         ITicketRepository ticketRepo,
@@ -29,7 +33,10 @@ public class TicketWorkflowService : ITicketWorkflowService
         ITicketAlertRuleRepository alertRuleRepo,
         IAlertDispatchService alertDispatchService,
         INotificationService notificationService,
-        ILogger<TicketWorkflowService> logger)
+        ILogger<TicketWorkflowService> logger,
+        ITicketWatcherRepository? watcherRepository = null,
+        IAgentMessaging? agentMessaging = null,
+        ITicketRelationRepository? relationRepository = null)
     {
         _ticketRepo = ticketRepo;
         _workflowRepo = workflowRepo;
@@ -39,6 +46,9 @@ public class TicketWorkflowService : ITicketWorkflowService
         _alertDispatchService = alertDispatchService;
         _notificationService = notificationService;
         _logger = logger;
+        _watcherRepository = watcherRepository;
+        _agentMessaging = agentMessaging;
+        _relationRepository = relationRepository;
     }
 
     public async Task<Ticket> TransitionAsync(
@@ -114,6 +124,31 @@ public class TicketWorkflowService : ITicketWorkflowService
         // ClosedAt
         DateTime? closedAt = newState?.IsFinal == true ? DateTime.UtcNow : null;
 
+        // Bloqueia encerramento do chamado pai enquanto houver sub-chamados abertos.
+        if (newState?.IsFinal == true && _relationRepository is not null)
+        {
+            var relations = await _relationRepository.GetByTicketAsync(ticketId, ct);
+            var childIds = relations
+                .Where(r =>
+                    (r.SourceTicketId == ticketId && r.RelationTypeValue == (int)TicketRelationType.ParentOf) ||
+                    (r.TargetTicketId == ticketId && r.RelationTypeValue == (int)TicketRelationType.ChildOf))
+                .Select(r => r.SourceTicketId == ticketId ? r.TargetTicketId : r.SourceTicketId)
+                .Distinct()
+                .ToList();
+
+            var openChildren = 0;
+            foreach (var childId in childIds)
+            {
+                var child = await _ticketRepo.GetByIdAsync(childId);
+                if (child is not null && !child.ClosedAt.HasValue)
+                    openChildren++;
+            }
+
+            if (openChildren > 0)
+                throw new InvalidOperationException(
+                    $"Não é possível encerrar o chamado pai enquanto houver {openChildren} sub-chamado(s) aberto(s).");
+        }
+
         // --- SLA Hold: pausar/retomar (regra central em SlaHold) ---
         // Aplica na entidade carregada e persiste apenas o DELTA de pausa via
         // ExecuteUpdate (SlaPausedSeconds + delta), para não sobrescrever pausas
@@ -144,20 +179,83 @@ public class TicketWorkflowService : ITicketWorkflowService
 
         // Recarregar do banco
         var updatedTicket = await _ticketRepo.GetByIdAsync(ticketId);
+        var stateLabel = newState?.Name ?? targetStateId.ToString();
+        const string eventType = "ticket.state_changed";
+
+        var notifiedUsers = new HashSet<Guid>();
+        if (changedByUserId.HasValue) notifiedUsers.Add(changedByUserId.Value);
 
         // Notificar assignee
-        if (updatedTicket?.AssignedToUserId.HasValue == true)
+        if (updatedTicket?.AssignedToUserId.HasValue == true && notifiedUsers.Add(updatedTicket.AssignedToUserId.Value))
         {
-            var stateLabel = newState?.Name ?? targetStateId.ToString();
             await _notificationService.PublishAsync(new NotificationPublishRequest(
-                EventType: "ticket.state_changed",
+                EventType: eventType,
                 Topic: "tickets",
-                Title: "Estado do ticket alterado",
+                Title: newState?.IsFinal == true ? "Chamado encerrado" : "Estado do ticket alterado",
                 Message: $"O ticket #{ticketId} '{updatedTicket.Title}' mudou para o estado '{stateLabel}'.",
                 Severity: NotificationSeverity.Informational,
-                Payload: new { ticketId, ticketTitle = updatedTicket.Title, workflowStateId = targetStateId },
+                Payload: new { ticketId, ticketTitle = updatedTicket.Title, workflowStateId = targetStateId, stateName = stateLabel },
                 RecipientUserId: updatedTicket.AssignedToUserId
             ), ct);
+        }
+
+        // Notificar watchers
+        if (updatedTicket is not null && _watcherRepository is not null)
+        {
+            try
+            {
+                var watchers = await _watcherRepository.GetByTicketAsync(ticketId);
+                foreach (var watcher in watchers)
+                {
+                    if (!notifiedUsers.Add(watcher.UserId)) continue;
+                    await _notificationService.PublishAsync(new NotificationPublishRequest(
+                        EventType: eventType,
+                        Topic: "tickets",
+                        Title: newState?.IsFinal == true ? "Chamado encerrado" : "Estado do ticket alterado",
+                        Message: $"O chamado \"{updatedTicket.Title}\" mudou para '{stateLabel}'.",
+                        Severity: NotificationSeverity.Informational,
+                        Payload: new { ticketId, ticketTitle = updatedTicket.Title, workflowStateId = targetStateId, stateName = stateLabel },
+                        RecipientUserId: watcher.UserId
+                    ), ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Falha ao notificar watchers na transição do ticket {TicketId}", ticketId);
+            }
+        }
+
+        // Notificar Agent vinculado
+        if (updatedTicket?.AgentId.HasValue == true)
+        {
+            try
+            {
+                await _notificationService.PublishAsync(new NotificationPublishRequest(
+                    EventType: eventType,
+                    Topic: "tickets",
+                    Title: newState?.IsFinal == true ? "Chamado encerrado" : "Atualização no chamado",
+                    Message: $"O chamado \"{updatedTicket.Title}\" agora está em '{stateLabel}'.",
+                    Severity: NotificationSeverity.Informational,
+                    Payload: new { ticketId, ticketTitle = updatedTicket.Title, workflowStateId = targetStateId, stateName = stateLabel, closed = newState?.IsFinal == true },
+                    RecipientAgentId: updatedTicket.AgentId.Value
+                ), ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Falha ao notificar agent na transição do ticket {TicketId}", ticketId);
+            }
+        }
+
+        // Publicar sinal leve NATS para o Portal Web (realtime TicketDetail)
+        if (updatedTicket is not null && _agentMessaging is not null)
+        {
+            try
+            {
+                await _agentMessaging.PublishDashboardEventAsync(
+                    DashboardEventMessage.Create("TicketActivity", new { ticketId, action = newState?.IsFinal == true ? "closed" : "state_changed" }, updatedTicket.ClientId, updatedTicket.SiteId),
+                    ct);
+            }
+            catch { /* realtime best-effort */ }
         }
 
         return updatedTicket!;
