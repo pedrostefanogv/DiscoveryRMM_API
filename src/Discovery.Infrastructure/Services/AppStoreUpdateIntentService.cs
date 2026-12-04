@@ -398,9 +398,18 @@ public class AppStoreUpdateIntentService : IAppStoreUpdateIntentService
 
         try
         {
-            // Mesma cascata crua que o agent recebe
-            // (site ?? client ?? server — string.Empty num nível de cima BLOQUEIA
-            // o nível de baixo, pois não é null). Null no nível = herda.
+            // Mesma cascata crua que o agent recebe (site ?? client ?? server).
+            //
+            // A cascata usa ?? e portanto só cai para o nível de baixo quando o de
+            // cima é NULL. Como os defaults das entidades passaram a ser null (a
+            // coluna é jsonb e "" não é JSON válido), "não definido neste nível"
+            // agora herda de fato do nível superior.
+            //
+            // Antes o default era string.Empty: "" é não-nulo, então ele VENCIA o
+            // ?? e o nível de baixo era descartado — o servidor tinha uma janela de
+            // manutenção configurada e o agent recebia maintenanceWindow=null
+            // (TryDeserializeJson trata vazio como ausente). Este comentário
+            // descrevia esse comportamento como se fosse intencional.
             var serverJson = (await _configurationResolver.GetServerAsync())?.MaintenanceWindowJson;
             string? clientJson = null;
             string? siteJson = null;

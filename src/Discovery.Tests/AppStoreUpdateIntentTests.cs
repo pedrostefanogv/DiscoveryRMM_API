@@ -480,6 +480,46 @@ public class AppStoreUpdateIntentTests
     }
 
     [Test]
+    public async Task Janela_do_site_nao_configurada_herda_a_do_servidor()
+    {
+        // Regressão do default string.Empty nas entidades de Client/Site.
+        //
+        // A coluna é jsonb e "" não é JSON válido, então o default passou a ser
+        // null. Consequência INTENCIONAL: um cliente/site que nunca configurou a
+        // janela agora HERDA a do servidor, em vez de anular a cascata.
+        //
+        // Antes, o default "" era não-nulo e VENCIA o `??` da cascata crua:
+        // o servidor tinha uma janela configurada e o agent recebia
+        // maintenanceWindow=null (TryDeserializeJson trata vazio como ausente) —
+        // a janela era silenciosamente ignorada naquele escopo.
+        var clientId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
+        var appStore = new FakeAppStoreService { Page = new AppApprovalResolvedPageDto { Items = [Rule("Google.Chrome")] } };
+        var site = new Site { Id = siteId, ClientId = clientId };
+        var config = new FakeConfigurationResolver
+        {
+            Server = new ServerConfiguration
+            {
+                MaintenanceWindowJson = """{"enabled":true,"startUtc":"03:00","durationMinutes":90}"""
+            }
+        };
+        var configService = new FakeConfigurationService
+        {
+            // Sem atribuir MaintenanceWindowJson: é o estado de quem nunca salvou.
+            Site = new SiteConfiguration { SiteId = siteId }
+        };
+        var service = Build(appStore, new FakeAutomationTaskRepository(), config, configService,
+            siteRepo: new FakeSiteRepository { Site = site });
+
+        var page = await service.GetUpdateIntentAsync(AppApprovalScopeType.Site, siteId, Tipo);
+
+        Assert.That(page.MaintenanceWindow.Enabled, Is.True,
+            "site sem janela própria precisa herdar a janela habilitada do servidor");
+        Assert.That(page.MaintenanceWindow.UsesUtc, Is.True);
+    }
+
+
+    [Test]
     public async Task Janela_do_site_vazia_bloqueia_niveis_inferiores()
     {
         var clientId = Guid.NewGuid();

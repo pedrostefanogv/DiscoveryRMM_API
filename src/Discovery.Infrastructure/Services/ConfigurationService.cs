@@ -160,8 +160,12 @@ public class ConfigurationService : IConfigurationService
         // parser tolerante, que cai em bloqueio total — o operador salvaria a
         // política, veria "sucesso" e o proxy continuaria mudo, sem pista do
         // motivo. Recusa o salvamento, como já se faz com IA e sensores.
+        // Normaliza campo jsonb herdável vazio ("" -> null) e recusa JSON
+        // malformado com 400 nomeando o campo: sem isto o banco devolvia
+        // 22P02 e o operador via só "Erro interno do servidor" (500).
+        NormalizeAndValidateJsonbFields(config);
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
-            EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+        EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
 
         // Configuração de e-mail inválida é recusada ANTES de gravar: o operador
         // não pode ver "salvo" e só descobrir o problema num envio real.
@@ -257,8 +261,12 @@ public class ConfigurationService : IConfigurationService
         config.EmailSettingsJson = PrepareEmailJsonForPersist(config.EmailSettingsJson, isOverride: true);
 
         ProtectSensitiveData(config);
+        // Normaliza campo jsonb herdável vazio ("" -> null) e recusa JSON
+        // malformado com 400 nomeando o campo: sem isto o banco devolvia
+        // 22P02 e o operador via só "Erro interno do servidor" (500).
+        NormalizeAndValidateJsonbFields(config);
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
-            EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+        EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
         EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "cliente");
         await ValidateOrThrowAsync(config, [nameof(ClientConfiguration.AgentHomeTab)]);
         await _clientRepo.UpdateAsync(config);
@@ -329,8 +337,12 @@ public class ConfigurationService : IConfigurationService
 
         ProtectSensitiveData(config);
 
+        // Normaliza campo jsonb herdável vazio ("" -> null) e recusa JSON
+        // malformado com 400 nomeando o campo: sem isto o banco devolvia
+        // 22P02 e o operador via só "Erro interno do servidor" (500).
+        NormalizeAndValidateJsonbFields(config);
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
-            EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+        EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
 
         EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "cliente");
 
@@ -443,8 +455,12 @@ public class ConfigurationService : IConfigurationService
         config.EmailSettingsJson = PrepareEmailJsonForPersist(config.EmailSettingsJson, isOverride: true);
 
         ProtectSensitiveData(config);
+        // Normaliza campo jsonb herdável vazio ("" -> null) e recusa JSON
+        // malformado com 400 nomeando o campo: sem isto o banco devolvia
+        // 22P02 e o operador via só "Erro interno do servidor" (500).
+        NormalizeAndValidateJsonbFields(config);
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
-            EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+        EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
         EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "site");
         await ValidateOrThrowAsync(config, [nameof(SiteConfiguration.AgentHomeTab)]);
         await _siteRepo.UpdateAsync(config);
@@ -523,8 +539,12 @@ public class ConfigurationService : IConfigurationService
 
         ProtectSensitiveData(config);
 
+        // Normaliza campo jsonb herdável vazio ("" -> null) e recusa JSON
+        // malformado com 400 nomeando o campo: sem isto o banco devolvia
+        // 22P02 e o operador via só "Erro interno do servidor" (500).
+        NormalizeAndValidateJsonbFields(config);
         EnsureRemoteProxyPolicyJsonValid(config.RemoteProxyPolicyJson);
-            EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
+        EnsureRemoteAccessWebRtcPolicyJsonValid(config.RemoteAccessWebRtcPolicyJson);
 
         EnsureEmailSettingsValid(ReadEmailSettingsForValidation(config, isOverride: true), "site");
 
@@ -902,6 +922,98 @@ public class ConfigurationService : IConfigurationService
         if (!RemoteAccessWebRtcPolicy.TryParseStrict(json, out _, out var error))
         {
             throw new ArgumentException(error);
+        }
+    }
+
+    /// <summary>
+    /// TODOS os campos persistidos em coluna <c>jsonb</c> de Server/Client/Site.
+    ///
+    /// A lista precisa espelhar as colunas jsonb do banco (ver
+    /// DiscoveryDbContext.Configurations.cs): qualquer campo de fora dela
+    /// continua exposto ao 22P02 quando alguém manda "" no PATCH/PUT.
+    ///
+    /// A string VAZIA é tratada como "não definido" e normalizada para
+    /// <c>null</c>. Não é preciosismo: a coluna é <c>jsonb</c> e <c>""</c> NÃO é
+    /// JSON válido — o Postgres recusa o INSERT/UPDATE com
+    /// <c>22P02: invalid input syntax for type json</c>, que o middleware
+    /// converte no genérico "Erro interno do servidor" (500), sem pista do
+    /// campo culpado.
+    ///
+    /// Foi exatamente esse 500 que quebrava o primeiro salvamento de
+    /// configuração de um cliente/site. A correção dos DEFAULTS das entidades
+    /// fechou o caminho que a própria API percorria; esta normalização fecha o
+    /// caminho de quem MANDA "" explicitamente no PATCH/PUT (cliente de API),
+    /// que continuaria produzindo o mesmo 500 opaco.
+    ///
+    /// Semântica: "" e null significam a MESMA coisa ("herda"), então converter
+    /// um no outro não perde informação — só evita o erro no banco.
+    /// </summary>
+    internal static readonly string[] JsonbHereditaryFields =
+    [
+        nameof(ServerConfiguration.AutoTicketPolicyJson),
+        nameof(ServerConfiguration.MaintenanceWindowJson),
+        nameof(ServerConfiguration.McpToolPolicyJson),
+        nameof(ServerConfiguration.EmailSettingsJson),
+        nameof(ServerConfiguration.BackgroundProcessingSettingsJson),
+        nameof(ServerConfiguration.SensorsSettingsJson),
+        nameof(ServerConfiguration.TicketAttachmentSettingsJson),
+        nameof(ClientConfiguration.AutoTicketPolicyJson),
+        nameof(ClientConfiguration.MaintenanceWindowJson),
+        nameof(ClientConfiguration.McpToolPolicyJson),
+        nameof(ClientConfiguration.EmailSettingsJson),
+        nameof(ClientConfiguration.BackgroundProcessingSettingsJson),
+        nameof(SiteConfiguration.AutoTicketPolicyJson),
+        nameof(SiteConfiguration.MaintenanceWindowJson),
+        nameof(SiteConfiguration.McpToolPolicyJson),
+        nameof(SiteConfiguration.EmailSettingsJson),
+    ];
+
+    /// <summary>
+    /// Devolve <c>null</c> para JSON vazio/branco; caso contrário devolve o valor
+    /// original. Aplicado a TODO campo jsonb herdável antes de gravar.
+    /// </summary>
+    private static string? NormalizeJsonbValue(string? json)
+        => string.IsNullOrWhiteSpace(json) ? null : json;
+
+    /// <summary>
+    /// Normaliza os campos jsonb herdáveis da entidade e recusa um JSON que não
+    /// desserializa, para o erro chegar ao operador como 400 explicando QUAL
+    /// campo está malformado — em vez do 500 genérico vindo do banco.
+    ///
+    /// Cobre os três níveis: são a mesma classe de defeito e o mesmo INSERT.
+    /// </summary>
+    internal static void NormalizeAndValidateJsonbFields(object config)
+    {
+        var type = config.GetType();
+
+        foreach (var field in JsonbHereditaryFields)
+        {
+            var prop = type.GetProperty(field);
+            if (prop is null || !prop.CanWrite)
+                continue; // o campo não existe neste nível
+
+            if (prop.GetValue(config) is not string current)
+                continue;
+
+            var normalized = NormalizeJsonbValue(current);
+            if (normalized is null)
+            {
+                // "" -> null: mesma semântica ("herda"), sem o 22P02 no banco.
+                prop.SetValue(config, null);
+                continue;
+            }
+
+            // Valida o que sobrou: JSON malformado aqui viraria 500 no banco
+            // (22P02) em vez de um 400 dizendo qual campo corrigir.
+            try
+            {
+                using var _ = System.Text.Json.JsonDocument.Parse(normalized);
+            }
+            catch (System.Text.Json.JsonException ex)
+            {
+                throw new ArgumentException(
+                    $"O campo '{field}' não contém um JSON válido: {ex.Message}");
+            }
         }
     }
 

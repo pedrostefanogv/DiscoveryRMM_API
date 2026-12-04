@@ -194,7 +194,11 @@ public class SiteConfiguration
     /// Null/vazio = HERDA integralmente do nível superior (Server -> Client -> Site).
     /// Preenchido = sobrescreve apenas os campos presentes no blob.
     /// </summary>
-    public string? AutoTicketPolicyJson { get; set; } = string.Empty;
+    // Default null (e NÃO string.Empty): a coluna é jsonb e "" não é JSON válido.
+    // Com o default vazio, o INSERT da PRIMEIRA configuração do escopo falhava com
+    // 22P02 (invalid input syntax for type json): o operador via 500 ao salvar
+    // qualquer campo em um cliente/site ainda sem linha de configuração.
+    public string? AutoTicketPolicyJson { get; set; } = null;
 
 
     // ============ Auditoria ============
@@ -210,7 +214,11 @@ public class SiteConfiguration
     /// { enabled, daysOfWeek, startUtc, durationMinutes, rebootGraceSeconds }.
     /// Null/vazio = herda/usa default (desligado).
     /// </summary>
-    public string? MaintenanceWindowJson { get; set; } = string.Empty;
+    // Default null (e NÃO string.Empty): a coluna é jsonb e "" não é JSON válido.
+    // Com o default vazio, o INSERT da PRIMEIRA configuração do escopo falhava com
+    // 22P02 (invalid input syntax for type json): o operador via 500 ao salvar
+    // qualquer campo em um cliente/site ainda sem linha de configuração.
+    public string? MaintenanceWindowJson { get; set; } = null;
 
     /// <summary>
     /// [LEGADO] Política de tools MCP do chat do agent (M243): JSON
@@ -220,7 +228,11 @@ public class SiteConfiguration
     /// da qual o servidor deriva a allowlist enviada ao agent. A coluna
     /// permanece apenas para histórico; uma migração futura pode removê-la.
     /// </summary>
-    public string? McpToolPolicyJson { get; set; } = string.Empty;
+    // Default null (e NÃO string.Empty): a coluna é jsonb e "" não é JSON válido.
+    // Com o default vazio, o INSERT da PRIMEIRA configuração do escopo falhava com
+    // 22P02 (invalid input syntax for type json): o operador via 500 ao salvar
+    // qualquer campo em um cliente/site ainda sem linha de configuração.
+    public string? McpToolPolicyJson { get; set; } = null;
 
     // ============ Envio de e-mail (SMTP) — herda do cliente/servidor ============
 
