@@ -96,6 +96,18 @@ public class TicketsController(
         return decision;
     }
 
+    private async Task<bool> HasTicketDeletePermissionAsync(Ticket ticket, CancellationToken ct)
+    {
+        var deleteAccess = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.Delete);
+        if (deleteAccess is null) return false;
+
+        var hasDeleteScope = deleteAccess.HasGlobalAccess
+            || deleteAccess.AllowedClientIds.Contains(ticket.ClientId)
+            || (ticket.SiteId.HasValue && deleteAccess.AllowedSiteIds.Contains(ticket.SiteId.Value));
+
+        return hasDeleteScope && (await ResolveTicketAccessAsync(ticket.Id, ActionType.Delete, ct)).Allowed;
+    }
+
     // â”€â”€ Listagem com paginaÃ§Ã£o cursor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [HttpGet]
@@ -1949,6 +1961,67 @@ public class TicketsController(
 
     // ── Aprovações ───────────────────────────────────────────────────────
 
+    [HttpGet("approvers")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> ListApprovers(
+        [FromServices] DiscoveryDbContext db,
+        [FromQuery] Guid? ticketId = null,
+        [FromQuery] string? search = null,
+        [FromQuery] int limit = 100,
+        CancellationToken ct = default)
+    {
+        Ticket? ticket = null;
+        if (ticketId.HasValue)
+        {
+            if (!await CanAccessTicketAsync(ticketId.Value, ActionType.Edit, ct))
+                return NotFound();
+
+            ticket = await ticketRepository.GetByIdAsync(ticketId.Value);
+            if (ticket is null)
+                return NotFound();
+        }
+
+        var effectiveLimit = Math.Clamp(limit, 1, 200);
+        var query = db.Users.AsNoTracking().Where(u => u.IsActive);
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(u =>
+                (!string.IsNullOrEmpty(u.FullName) && u.FullName.ToLower().Contains(term)) ||
+                u.Login.ToLower().Contains(term));
+        }
+
+        var candidates = await query
+            .OrderBy(u => u.FullName != null && u.FullName != "" ? u.FullName : u.Login)
+            .Take(ticket is null ? effectiveLimit : Math.Min(effectiveLimit * 3, 500))
+            .Select(u => new
+            {
+                id = u.Id,
+                fullName = u.FullName,
+                login = u.Login,
+                isActive = u.IsActive
+            })
+            .ToListAsync(ct);
+
+        if (ticket is null)
+            return Ok(candidates);
+
+        var eligible = new List<object>(Math.Min(candidates.Count, effectiveLimit));
+        foreach (var candidate in candidates)
+        {
+            var decision = await accessPolicy.CanViewAsync(candidate.id, ticket, ct);
+            if (decision.Allowed)
+            {
+                eligible.Add(candidate);
+                if (eligible.Count >= effectiveLimit)
+                    break;
+            }
+        }
+
+        return Ok(eligible);
+    }
+
     [HttpGet("{id:guid}/approvals")]
     [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> ListApprovals(
@@ -1969,7 +2042,7 @@ public class TicketsController(
         var templateInfo = ticket.TemplateId.HasValue
             ? await db.TicketTemplates.AsNoTracking()
                 .Where(tpl => tpl.Id == ticket.TemplateId.Value && tpl.DeletedAt == null)
-                .Select(tpl => new { tpl.RequiresApproval, tpl.ApprovalPrompt })
+                .Select(tpl => new { tpl.RequiresApproval, tpl.BlockCloseUntilApproved, tpl.ApprovalPrompt })
                 .FirstOrDefaultAsync(ct)
             : null;
 
@@ -2015,11 +2088,15 @@ public class TicketsController(
         }).ToList();
 
         var pendingCount = rows.Count(a => a.Status == TicketApprovalStatus.Pending);
-        var blocksClose = rows.Any(a => a.Status == TicketApprovalStatus.Pending && a.BlockCloseUntilApproved);
+        var hasDecidedApproval = rows.Any(a => a.Status is TicketApprovalStatus.Approved or TicketApprovalStatus.Rejected);
+        var templateBlocksClose = templateInfo is { RequiresApproval: true, BlockCloseUntilApproved: true } && !hasDecidedApproval;
+        var blocksClose = rows.Any(a => a.Status == TicketApprovalStatus.Pending && a.BlockCloseUntilApproved) || templateBlocksClose;
+        var templateNeedsApprovalRequest = (templateInfo?.RequiresApproval ?? false) && pendingCount == 0 && !hasDecidedApproval;
 
         return Ok(new
         {
             templateRequiresApproval = templateInfo?.RequiresApproval ?? false,
+            templateNeedsApprovalRequest,
             templateApprovalPrompt = templateInfo?.ApprovalPrompt,
             pendingCount,
             blocksClose,
@@ -2045,6 +2122,10 @@ public class TicketsController(
         if (string.IsNullOrWhiteSpace(title) || title.Length > 200)
             return BadRequest(new { error = "Informe um título válido para a aprovação (1 a 200 caracteres)." });
 
+        var reason = string.IsNullOrWhiteSpace(body.Reason) ? null : body.Reason.Trim();
+        if (reason is { Length: > 1000 })
+            return BadRequest(new { error = "O motivo/detalhes da aprovação deve ter no máximo 1000 caracteres." });
+
         var approverIds = new List<Guid>();
         if (body.ApproverUserId.HasValue && body.ApproverUserId.Value != Guid.Empty)
             approverIds.Add(body.ApproverUserId.Value);
@@ -2067,8 +2148,17 @@ public class TicketsController(
         if (ticket is null)
             return NotFound();
 
+        if (ticket.ClosedAt.HasValue)
+            return Conflict(new { error = "Não é possível solicitar aprovação em um chamado encerrado." });
+
+        foreach (var approver in validApprovers)
+        {
+            var canView = await accessPolicy.CanViewAsync(approver.Id, ticket, ct);
+            if (!canView.Allowed)
+                return BadRequest(new { error = $"O aprovador '{approver.Name}' não possui acesso a este chamado." });
+        }
+
         var now = DateTime.UtcNow;
-        var reason = string.IsNullOrWhiteSpace(body.Reason) ? null : body.Reason.Trim();
         var created = new List<TicketApproval>();
 
         foreach (var approver in validApprovers)
@@ -2094,13 +2184,13 @@ public class TicketsController(
 
         if (body.PauseSla && !ticket.SlaHoldStartedAt.HasValue)
         {
-            await ticketRepository.UpdateSlaHoldAsync(id, now, ticket.SlaPausedSeconds);
+            await ticketRepository.TryStartSlaHoldAsync(id, now, ct);
         }
 
         var approverNamesText = string.Join(", ", validApprovers.Select(a => a.Name));
         await activityLog.LogActivityAsync(
             id,
-            TicketActivityType.Commented,
+            TicketActivityType.ApprovalRequested,
             CurrentUserId,
             null,
             "Pending",
@@ -2163,7 +2253,16 @@ public class TicketsController(
         if (!CurrentUserId.HasValue || CurrentUserId.Value == Guid.Empty)
             return Unauthorized();
 
+        var comment = string.IsNullOrWhiteSpace(body.Comment) ? null : body.Comment.Trim();
+        if (comment is { Length: > 1000 })
+            return BadRequest(new { error = "O comentário da decisão deve ter no máximo 1000 caracteres." });
+
+        var ticket = await ticketRepository.GetByIdAsync(id);
+        if (ticket is null)
+            return NotFound();
+
         var approval = await db.TicketApprovals
+            .AsNoTracking()
             .FirstOrDefaultAsync(a => a.Id == approvalId && a.TicketId == id, ct);
         if (approval is null)
             return NotFound();
@@ -2171,71 +2270,67 @@ public class TicketsController(
         if (approval.Status != TicketApprovalStatus.Pending)
             return Conflict(new { error = "Esta aprovação já foi finalizada." });
 
-        if (approval.ApproverUserId != CurrentUserId.Value && !await CanAccessTicketAsync(id, ActionType.Delete, ct))
+        if (approval.ApproverUserId != CurrentUserId.Value && !await HasTicketDeletePermissionAsync(ticket, ct))
             return Forbid();
 
         var now = DateTime.UtcNow;
-        approval.Status = body.Approved ? TicketApprovalStatus.Approved : TicketApprovalStatus.Rejected;
-        approval.DecidedByUserId = CurrentUserId.Value;
-        approval.DecidedAt = now;
-        approval.DecisionComment = string.IsNullOrWhiteSpace(body.Comment) ? null : body.Comment.Trim();
-        await db.SaveChangesAsync(ct);
+        var newStatus = body.Approved ? TicketApprovalStatus.Approved : TicketApprovalStatus.Rejected;
+        var updated = await approvalRepository.TryDecideAsync(
+            approvalId, id, newStatus, CurrentUserId.Value, comment, now, ct);
+        if (!updated)
+            return Conflict(new { error = "Esta aprovação já foi finalizada." });
 
-        var ticket = await ticketRepository.GetByIdAsync(id);
-        if (ticket is not null)
+        await TryResumeSlaAfterApprovalChangeAsync(ticket, db, approvalRepository, now, ct);
+
+        var actionLabel = body.Approved ? "aprovada" : "rejeitada";
+        var commentSuffix = string.IsNullOrWhiteSpace(comment) ? "" : $" — {comment}";
+        await activityLog.LogActivityAsync(
+            id,
+            body.Approved ? TicketActivityType.ApprovalApproved : TicketActivityType.ApprovalRejected,
+            CurrentUserId,
+            "Pending",
+            newStatus.ToString(),
+            $"Aprovação '{approval.Title}' {actionLabel} por {Username}{commentSuffix}");
+
+        var notifyUsers = new HashSet<Guid>();
+        if (ticket.AssignedToUserId.HasValue && ticket.AssignedToUserId.Value != CurrentUserId.Value)
+            notifyUsers.Add(ticket.AssignedToUserId.Value);
+        if (approval.RequestedByUserId.HasValue && approval.RequestedByUserId.Value != CurrentUserId.Value)
+            notifyUsers.Add(approval.RequestedByUserId.Value);
+
+        foreach (var targetUserId in notifyUsers)
         {
-            await TryResumeSlaAfterApprovalChangeAsync(ticket, db, approvalRepository, now, ct);
+            await notificationService.PublishAsync(new NotificationPublishRequest(
+                EventType: body.Approved ? "ticket.approval_approved" : "ticket.approval_rejected",
+                Topic: "tickets",
+                Title: body.Approved ? "Aprovação concedida" : "Aprovação rejeitada",
+                Message: $"{Username} {(body.Approved ? "aprovou" : "rejeitou")} '{approval.Title}' no chamado \"{ticket.Title}\"{commentSuffix}.",
+                Severity: body.Approved ? NotificationSeverity.Informational : NotificationSeverity.Warning,
+                Payload: new { ticketId = id, ticketTitle = ticket.Title, approvalId = approval.Id, approved = body.Approved },
+                RecipientUserId: targetUserId), ct);
+        }
 
-            var actionLabel = body.Approved ? "aprovada" : "rejeitada";
-            var commentSuffix = string.IsNullOrWhiteSpace(approval.DecisionComment) ? "" : $" — {approval.DecisionComment}";
-            await activityLog.LogActivityAsync(
-                id,
-                TicketActivityType.Commented,
-                CurrentUserId,
-                "Pending",
-                approval.Status.ToString(),
-                $"Aprovação '{approval.Title}' {actionLabel} por {Username}{commentSuffix}");
-
-            var notifyUsers = new HashSet<Guid>();
-            if (ticket.AssignedToUserId.HasValue && ticket.AssignedToUserId.Value != CurrentUserId.Value)
-                notifyUsers.Add(ticket.AssignedToUserId.Value);
-            if (approval.RequestedByUserId.HasValue && approval.RequestedByUserId.Value != CurrentUserId.Value)
-                notifyUsers.Add(approval.RequestedByUserId.Value);
-
-            foreach (var targetUserId in notifyUsers)
+        if (agentMessaging is not null)
+        {
+            try
             {
-                await notificationService.PublishAsync(new NotificationPublishRequest(
-                    EventType: body.Approved ? "ticket.approval_approved" : "ticket.approval_rejected",
-                    Topic: "tickets",
-                    Title: body.Approved ? "Aprovação concedida" : "Aprovação rejeitada",
-                    Message: $"{Username} {(body.Approved ? "aprovou" : "rejeitou")} '{approval.Title}' no chamado \"{ticket.Title}\"{commentSuffix}.",
-                    Severity: body.Approved ? NotificationSeverity.Informational : NotificationSeverity.Warning,
-                    Payload: new { ticketId = id, ticketTitle = ticket.Title, approvalId = approval.Id, approved = body.Approved },
-                    RecipientUserId: targetUserId), ct);
+                await agentMessaging.PublishDashboardEventAsync(
+                    Discovery.Core.DTOs.DashboardEventMessage.Create(
+                        "TicketActivity",
+                        new { ticketId = id, action = body.Approved ? "approval_approved" : "approval_rejected" },
+                        ticket.ClientId,
+                        ticket.SiteId),
+                    ct);
             }
-
-            if (agentMessaging is not null)
-            {
-                try
-                {
-                    await agentMessaging.PublishDashboardEventAsync(
-                        Discovery.Core.DTOs.DashboardEventMessage.Create(
-                            "TicketActivity",
-                            new { ticketId = id, action = body.Approved ? "approval_approved" : "approval_rejected" },
-                            ticket.ClientId,
-                            ticket.SiteId),
-                        ct);
-                }
-                catch { /* realtime best-effort */ }
-            }
+            catch { /* realtime best-effort */ }
         }
 
         return Ok(new
         {
             id = approval.Id,
-            status = approval.Status.ToString(),
-            decidedAt = approval.DecidedAt,
-            decisionComment = approval.DecisionComment
+            status = newStatus.ToString(),
+            decidedAt = now,
+            decisionComment = comment
         });
     }
 
@@ -2253,7 +2348,15 @@ public class TicketsController(
         if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
             return NotFound();
 
+        if (!CurrentUserId.HasValue || CurrentUserId.Value == Guid.Empty)
+            return Unauthorized();
+
+        var ticket = await ticketRepository.GetByIdAsync(id);
+        if (ticket is null)
+            return NotFound();
+
         var approval = await db.TicketApprovals
+            .AsNoTracking()
             .FirstOrDefaultAsync(a => a.Id == approvalId && a.TicketId == id, ct);
         if (approval is null)
             return NotFound();
@@ -2261,42 +2364,37 @@ public class TicketsController(
         if (approval.Status != TicketApprovalStatus.Pending)
             return Conflict(new { error = "Apenas aprovações pendentes podem ser canceladas." });
 
-        if (approval.RequestedByUserId != CurrentUserId && !await CanAccessTicketAsync(id, ActionType.Delete, ct))
+        if (approval.RequestedByUserId != CurrentUserId && !await HasTicketDeletePermissionAsync(ticket, ct))
             return Forbid();
 
         var now = DateTime.UtcNow;
-        approval.Status = TicketApprovalStatus.Cancelled;
-        approval.DecidedByUserId = CurrentUserId;
-        approval.DecidedAt = now;
-        await db.SaveChangesAsync(ct);
+        var cancelled = await approvalRepository.TryCancelAsync(approvalId, id, CurrentUserId.Value, now, ct);
+        if (!cancelled)
+            return Conflict(new { error = "Apenas aprovações pendentes podem ser canceladas." });
 
-        var ticket = await ticketRepository.GetByIdAsync(id);
-        if (ticket is not null)
+        await TryResumeSlaAfterApprovalChangeAsync(ticket, db, approvalRepository, now, ct);
+
+        await activityLog.LogActivityAsync(
+            id,
+            TicketActivityType.ApprovalCancelled,
+            CurrentUserId,
+            "Pending",
+            "Cancelled",
+            $"Solicitação de aprovação '{approval.Title}' cancelada por {Username}.");
+
+        if (agentMessaging is not null)
         {
-            await TryResumeSlaAfterApprovalChangeAsync(ticket, db, approvalRepository, now, ct);
-
-            await activityLog.LogActivityAsync(
-                id,
-                TicketActivityType.Commented,
-                CurrentUserId,
-                "Pending",
-                "Cancelled",
-                $"Solicitação de aprovação '{approval.Title}' cancelada por {Username}.");
-
-            if (agentMessaging is not null)
+            try
             {
-                try
-                {
-                    await agentMessaging.PublishDashboardEventAsync(
-                        Discovery.Core.DTOs.DashboardEventMessage.Create(
-                            "TicketActivity",
-                            new { ticketId = id, action = "approval_cancelled" },
-                            ticket.ClientId,
-                            ticket.SiteId),
-                        ct);
-                }
-                catch { /* realtime best-effort */ }
+                await agentMessaging.PublishDashboardEventAsync(
+                    Discovery.Core.DTOs.DashboardEventMessage.Create(
+                        "TicketActivity",
+                        new { ticketId = id, action = "approval_cancelled" },
+                        ticket.ClientId,
+                        ticket.SiteId),
+                    ct);
             }
+            catch { /* realtime best-effort */ }
         }
 
         return NoContent();
@@ -2309,7 +2407,7 @@ public class TicketsController(
         CancellationToken ct = default)
     {
         if (!CurrentUserId.HasValue || CurrentUserId.Value == Guid.Empty)
-            return Ok(Array.Empty<object>());
+            return Ok(new { totalCount = 0, items = Array.Empty<object>() });
 
         var access = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.View);
         if (access is null)
@@ -2323,6 +2421,7 @@ public class TicketsController(
             where a.ApproverUserId == CurrentUserId.Value
                && a.Status == TicketApprovalStatus.Pending
                && t.DeletedAt == null
+               && t.ClosedAt == null
             select new { a, t, u };
 
         if (!access.HasGlobalAccess)
@@ -2333,6 +2432,8 @@ public class TicketsController(
                 allowedClients.Contains(x.t.ClientId) ||
                 (x.t.SiteId.HasValue && allowedSites.Contains(x.t.SiteId.Value)));
         }
+
+        var totalCount = await query.CountAsync(ct);
 
         var items = await query
             .OrderByDescending(x => x.a.CreatedAt)
@@ -2349,7 +2450,7 @@ public class TicketsController(
             })
             .ToListAsync(ct);
 
-        return Ok(items);
+        return Ok(new { totalCount, items });
     }
 
     private async Task TryResumeSlaAfterApprovalChangeAsync(
@@ -2373,7 +2474,7 @@ public class TicketsController(
             return;
 
         var elapsed = Discovery.Core.Helpers.SlaHold.ElapsedSeconds(ticket.SlaHoldStartedAt, now);
-        await ticketRepository.UpdateSlaHoldAsync(ticket.Id, null, ticket.SlaPausedSeconds + elapsed);
+        await ticketRepository.TryResumeSlaHoldAsync(ticket.Id, ticket.SlaHoldStartedAt.Value, elapsed, ct);
     }
 
     // â”€â”€ KPI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

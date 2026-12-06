@@ -416,6 +416,10 @@ public class TicketWorkflowServiceTests
             => Task.FromResult(approval);
         public Task UpdateAsync(TicketApproval approval, CancellationToken ct = default)
             => Task.CompletedTask;
+        public Task<bool> TryDecideAsync(Guid id, Guid ticketId, TicketApprovalStatus newStatus, Guid decidedByUserId, string? comment, DateTime decidedAt, CancellationToken ct = default)
+            => Task.FromResult(true);
+        public Task<bool> TryCancelAsync(Guid id, Guid ticketId, Guid cancelledByUserId, DateTime cancelledAt, CancellationToken ct = default)
+            => Task.FromResult(true);
         public Task<int> CountPendingBlockingCloseAsync(Guid ticketId, CancellationToken ct = default)
             => Task.FromResult(blockingCount);
         public Task<bool> HasPendingSlaPauseAsync(Guid ticketId, CancellationToken ct = default)
@@ -452,6 +456,8 @@ public class TicketWorkflowServiceTests
         public Task<List<Ticket>> GetOpenTicketsWithSlaAsync(int limit = 2000) => Task.FromResult(new List<Ticket>());
         public Task<List<Ticket>> GetOpenWithoutProfileByDepartmentAsync(Guid departmentId, int limit = 500) => Task.FromResult(new List<Ticket>());
         public Task UpdateSlaHoldAsync(Guid id, DateTime? slaHoldStartedAt, int slaPausedSeconds) => Task.CompletedTask;
+        public Task<bool> TryStartSlaHoldAsync(Guid id, DateTime holdStartedAt, CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> TryResumeSlaHoldAsync(Guid id, DateTime expectedHoldStartedAt, int elapsedSecondsDelta, CancellationToken ct = default) => Task.FromResult(true);
         public Task UpdateWorkflowStateWithSlaHoldAsync(
             Guid ticketId, Guid workflowStateId, DateTime? closedAt,
             DateTime? slaHoldStartedAt, int slaPausedSecondsDelta, bool updateHoldStartedAt)
@@ -535,6 +541,30 @@ public class TicketWorkflowServiceTests
             SlaHoldStartedAt = slaHoldStartedAt;
             SlaPausedSeconds = slaPausedSeconds;
             return Task.CompletedTask;
+        }
+
+        public Task<bool> TryStartSlaHoldAsync(Guid id, DateTime holdStartedAt, CancellationToken ct = default)
+        {
+            if (_ticket is not null && _ticket.SlaHoldStartedAt is null && !_ticket.ClosedAt.HasValue)
+            {
+                _ticket.SlaHoldStartedAt = holdStartedAt;
+                SlaHoldStartedAt = holdStartedAt;
+                return Task.FromResult(true);
+            }
+            return Task.FromResult(false);
+        }
+
+        public Task<bool> TryResumeSlaHoldAsync(Guid id, DateTime expectedHoldStartedAt, int elapsedSecondsDelta, CancellationToken ct = default)
+        {
+            if (_ticket is not null && _ticket.SlaHoldStartedAt == expectedHoldStartedAt)
+            {
+                _ticket.SlaHoldStartedAt = null;
+                _ticket.SlaPausedSeconds += Math.Max(0, elapsedSecondsDelta);
+                SlaHoldStartedAt = null;
+                SlaPausedSeconds = _ticket.SlaPausedSeconds;
+                return Task.FromResult(true);
+            }
+            return Task.FromResult(false);
         }
 
         public Task UpdateWorkflowStateWithSlaHoldAsync(Guid id, Guid workflowStateId, DateTime? closedAt, DateTime? slaHoldStartedAt, int slaPausedSecondsDelta, bool updateSlaHold)

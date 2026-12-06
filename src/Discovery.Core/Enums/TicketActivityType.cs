@@ -55,5 +55,17 @@ public enum TicketActivityType
     /// histórico (comentários, anexos, timeline) nunca sai do banco, então um
     /// engano ao excluir precisa poder ser desfeito — e ficar auditado.
     /// </summary>
-    Restored = 32
+    Restored = 32,
+
+    /// <summary>Solicitação de aprovação criada (manual ou automática via modelo).</summary>
+    ApprovalRequested = 33,
+
+    /// <summary>Solicitação de aprovação concedida.</summary>
+    ApprovalApproved = 34,
+
+    /// <summary>Solicitação de aprovação rejeitada.</summary>
+    ApprovalRejected = 35,
+
+    /// <summary>Solicitação de aprovação cancelada.</summary>
+    ApprovalCancelled = 36
 }

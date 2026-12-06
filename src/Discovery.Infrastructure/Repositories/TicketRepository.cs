@@ -407,6 +407,28 @@ public class TicketRepository : ITicketRepository
                 .SetProperty(t => t.UpdatedAt, _ => DateTime.UtcNow));
     }
 
+    public async Task<bool> TryStartSlaHoldAsync(Guid id, DateTime holdStartedAt, CancellationToken ct = default)
+    {
+        var affected = await _db.Tickets
+            .Where(t => t.Id == id && t.SlaHoldStartedAt == null && t.ClosedAt == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(t => t.SlaHoldStartedAt, _ => holdStartedAt)
+                .SetProperty(t => t.UpdatedAt, _ => DateTime.UtcNow), ct);
+        return affected > 0;
+    }
+
+    public async Task<bool> TryResumeSlaHoldAsync(Guid id, DateTime expectedHoldStartedAt, int elapsedSecondsDelta, CancellationToken ct = default)
+    {
+        var delta = Math.Max(0, elapsedSecondsDelta);
+        var affected = await _db.Tickets
+            .Where(t => t.Id == id && t.SlaHoldStartedAt == expectedHoldStartedAt)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(t => t.SlaHoldStartedAt, _ => (DateTime?)null)
+                .SetProperty(t => t.SlaPausedSeconds, t => t.SlaPausedSeconds + delta)
+                .SetProperty(t => t.UpdatedAt, _ => DateTime.UtcNow), ct);
+        return affected > 0;
+    }
+
     public async Task UpdateFirstRespondedAtAsync(Guid id, DateTime firstRespondedAt)
     {
         await _db.Tickets

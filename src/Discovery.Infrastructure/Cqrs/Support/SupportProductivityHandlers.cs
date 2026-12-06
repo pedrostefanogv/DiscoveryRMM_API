@@ -171,6 +171,28 @@ public sealed class CreateTicketTemplateCommandHandler(DiscoveryDbContext db)
         if (questionErrors.Count > 0)
             return Result<TicketTemplateDto>.Failure(Error.Validation(questionErrors[0].Key, questionErrors[0].Message));
 
+        var approvalPrompt = cmd.RequiresApproval && !string.IsNullOrWhiteSpace(cmd.ApprovalPrompt)
+            ? cmd.ApprovalPrompt.Trim()
+            : null;
+        if (approvalPrompt is { Length: > 500 })
+            return Result<TicketTemplateDto>.Failure(Error.Validation("ApprovalPrompt", "A instrução de aprovação deve ter no máximo 500 caracteres."));
+
+        string? defaultApproverName = null;
+        if (cmd.RequiresApproval && cmd.DefaultApproverUserId.HasValue)
+        {
+            if (cmd.DefaultApproverUserId.Value == Guid.Empty)
+                return Result<TicketTemplateDto>.Failure(Error.Validation("DefaultApproverUserId", "O aprovador padrão selecionado não existe ou está inativo."));
+
+            var approver = await db.Users.AsNoTracking()
+                .Where(u => u.Id == cmd.DefaultApproverUserId.Value && u.IsActive)
+                .Select(u => new { u.FullName, u.Login })
+                .FirstOrDefaultAsync(ct);
+            if (approver is null)
+                return Result<TicketTemplateDto>.Failure(Error.Validation("DefaultApproverUserId", "O aprovador padrão selecionado não existe ou está inativo."));
+
+            defaultApproverName = !string.IsNullOrWhiteSpace(approver.FullName) ? approver.FullName : approver.Login;
+        }
+
         var template = new TicketTemplate
         {
             Id = Guid.NewGuid(),
@@ -188,24 +210,25 @@ public sealed class CreateTicketTemplateCommandHandler(DiscoveryDbContext db)
             DefaultApproverUserId = cmd.RequiresApproval ? cmd.DefaultApproverUserId : null,
             PauseSlaOnApproval = cmd.PauseSlaOnApproval,
             BlockCloseUntilApproved = cmd.BlockCloseUntilApproved,
-            ApprovalPrompt = cmd.RequiresApproval && !string.IsNullOrWhiteSpace(cmd.ApprovalPrompt) ? cmd.ApprovalPrompt.Trim() : null,
+            ApprovalPrompt = approvalPrompt,
             CreatedBy = cmd.CreatedBy,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         };
         db.TicketTemplates.Add(template);
         await db.SaveChangesAsync(ct);
-        return Result<TicketTemplateDto>.Success(MapTemplate(template));
+        return Result<TicketTemplateDto>.Success(MapTemplate(template, defaultApproverName));
     }
 
     internal static TicketPriority? ParsePriority(string? value)
         => Enum.TryParse<TicketPriority>(value, ignoreCase: true, out var p) ? p : null;
 
-    internal static TicketTemplateDto MapTemplate(TicketTemplate t) => new(
+    internal static TicketTemplateDto MapTemplate(TicketTemplate t, string? defaultApproverName = null) => new(
         t.Id, t.ClientId, t.DepartmentId, t.Name, t.Title, t.Description,
         t.Priority?.ToString(), t.Category, t.CustomFieldDefaultsJson, t.QuestionsJson, t.IsActive,
         t.CreatedBy, t.CreatedAt, t.UpdatedAt, t.DeletedAt, t.DeletedBy,
-        t.RequiresApproval, t.DefaultApproverUserId, t.PauseSlaOnApproval, t.BlockCloseUntilApproved, t.ApprovalPrompt);
+        t.RequiresApproval, t.DefaultApproverUserId, t.PauseSlaOnApproval, t.BlockCloseUntilApproved, t.ApprovalPrompt,
+        defaultApproverName);
 }
 
 public sealed class UpdateTicketTemplateCommandHandler(DiscoveryDbContext db)
@@ -237,6 +260,28 @@ public sealed class UpdateTicketTemplateCommandHandler(DiscoveryDbContext db)
         if (questionErrors.Count > 0)
             return Result<TicketTemplateDto>.Failure(Error.Validation(questionErrors[0].Key, questionErrors[0].Message));
 
+        var approvalPrompt = cmd.RequiresApproval && !string.IsNullOrWhiteSpace(cmd.ApprovalPrompt)
+            ? cmd.ApprovalPrompt.Trim()
+            : null;
+        if (approvalPrompt is { Length: > 500 })
+            return Result<TicketTemplateDto>.Failure(Error.Validation("ApprovalPrompt", "A instrução de aprovação deve ter no máximo 500 caracteres."));
+
+        string? defaultApproverName = null;
+        if (cmd.RequiresApproval && cmd.DefaultApproverUserId.HasValue)
+        {
+            if (cmd.DefaultApproverUserId.Value == Guid.Empty)
+                return Result<TicketTemplateDto>.Failure(Error.Validation("DefaultApproverUserId", "O aprovador padrão selecionado não existe ou está inativo."));
+
+            var approver = await db.Users.AsNoTracking()
+                .Where(u => u.Id == cmd.DefaultApproverUserId.Value && u.IsActive)
+                .Select(u => new { u.FullName, u.Login })
+                .FirstOrDefaultAsync(ct);
+            if (approver is null)
+                return Result<TicketTemplateDto>.Failure(Error.Validation("DefaultApproverUserId", "O aprovador padrão selecionado não existe ou está inativo."));
+
+            defaultApproverName = !string.IsNullOrWhiteSpace(approver.FullName) ? approver.FullName : approver.Login;
+        }
+
         template.ClientId = cmd.ClientId;
         template.DepartmentId = cmd.DepartmentId;
         template.Name = key;
@@ -251,10 +296,10 @@ public sealed class UpdateTicketTemplateCommandHandler(DiscoveryDbContext db)
         template.DefaultApproverUserId = cmd.RequiresApproval ? cmd.DefaultApproverUserId : null;
         template.PauseSlaOnApproval = cmd.PauseSlaOnApproval;
         template.BlockCloseUntilApproved = cmd.BlockCloseUntilApproved;
-        template.ApprovalPrompt = cmd.RequiresApproval && !string.IsNullOrWhiteSpace(cmd.ApprovalPrompt) ? cmd.ApprovalPrompt.Trim() : null;
+        template.ApprovalPrompt = approvalPrompt;
         template.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
-        return Result<TicketTemplateDto>.Success(CreateTicketTemplateCommandHandler.MapTemplate(template));
+        return Result<TicketTemplateDto>.Success(CreateTicketTemplateCommandHandler.MapTemplate(template, defaultApproverName));
     }
 }
 
@@ -357,8 +402,28 @@ public sealed class ListTicketTemplatesQueryHandler(DiscoveryDbContext db)
             .OrderBy(t => t.Title)
             .ThenBy(t => t.Name)
             .ToListAsync(ct);
+
+        var approverIds = items
+            .Where(t => t.DefaultApproverUserId.HasValue)
+            .Select(t => t.DefaultApproverUserId!.Value)
+            .Distinct()
+            .ToList();
+
+        var approverNames = approverIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => approverIds.Contains(u.Id))
+                .ToDictionaryAsync(
+                    u => u.Id,
+                    u => !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login,
+                    ct);
+
         return Result<IReadOnlyList<TicketTemplateDto>>.Success(
-            items.Select(CreateTicketTemplateCommandHandler.MapTemplate).ToList());
+            items.Select(t => CreateTicketTemplateCommandHandler.MapTemplate(
+                t,
+                t.DefaultApproverUserId.HasValue && approverNames.TryGetValue(t.DefaultApproverUserId.Value, out var name)
+                    ? name
+                    : null)).ToList());
     }
 }
 

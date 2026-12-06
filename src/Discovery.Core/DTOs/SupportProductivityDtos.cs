@@ -12,7 +12,7 @@ public sealed record TicketTemplateDto(
     DateTime? DeletedAt = null, string? DeletedBy = null,
     bool RequiresApproval = false, Guid? DefaultApproverUserId = null,
     bool PauseSlaOnApproval = true, bool BlockCloseUntilApproved = true,
-    string? ApprovalPrompt = null);
+    string? ApprovalPrompt = null, string? DefaultApproverName = null);
 
 public sealed record NotificationChannelDto(
     Guid Id, string Name, string Type, bool IsActive, string EventsJson, string ConfigJson,

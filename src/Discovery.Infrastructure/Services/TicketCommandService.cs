@@ -7,6 +7,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using MediatR;
+using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Services;
 
@@ -34,6 +35,7 @@ public sealed class TicketCommandService : ITicketCommandService
     private readonly ITicketWatcherRepository? _watcherRepository;
     private readonly IAgentMessaging? _agentMessaging;
     private readonly ITicketApprovalRepository? _approvalRepository;
+    private readonly ILogger<TicketCommandService>? _logger;
 
     public TicketCommandService(
         ITicketRepository repo,
@@ -53,7 +55,8 @@ public sealed class TicketCommandService : ITicketCommandService
         ITicketAccessPolicy? accessPolicy = null,
         ITicketWatcherRepository? watcherRepository = null,
         IAgentMessaging? agentMessaging = null,
-        ITicketApprovalRepository? approvalRepository = null)
+        ITicketApprovalRepository? approvalRepository = null,
+        ILogger<TicketCommandService>? logger = null)
     {
         _repo = repo;
         _activityLog = activityLog;
@@ -73,6 +76,7 @@ public sealed class TicketCommandService : ITicketCommandService
         _watcherRepository = watcherRepository;
         _agentMessaging = agentMessaging;
         _approvalRepository = approvalRepository;
+        _logger = logger;
     }
 
     public async Task<Ticket> CreateTicketAsync(
@@ -221,13 +225,13 @@ public sealed class TicketCommandService : ITicketCommandService
 
                         if (template.PauseSlaOnApproval && !ticket.SlaHoldStartedAt.HasValue)
                         {
-                            ticket.SlaHoldStartedAt = now;
-                            await _repo.UpdateSlaHoldAsync(ticket.Id, now, ticket.SlaPausedSeconds);
+                            if (await _repo.TryStartSlaHoldAsync(ticket.Id, now, ct))
+                                ticket.SlaHoldStartedAt = now;
                         }
 
                         await _activityLog.LogActivityAsync(
                             ticket.Id,
-                            TicketActivityType.Commented,
+                            TicketActivityType.ApprovalRequested,
                             requesterUserId,
                             null,
                             "Pending",
@@ -242,11 +246,21 @@ public sealed class TicketCommandService : ITicketCommandService
                             Payload: new { ticketId = ticket.Id, ticketTitle = ticket.Title, approvalId = approval.Id },
                             RecipientUserId: approverId), ct);
                     }
+                    else
+                    {
+                        _logger?.LogWarning(
+                            "Aprovação automática ignorada no chamado {TicketId}: aprovador padrão {ApproverId} do modelo {TemplateId} não existe ou está inativo.",
+                            ticket.Id, approverId, templateId.Value);
+                    }
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 // Falha na criação automática de aprovação não deve bloquear a abertura do chamado
+                _logger?.LogWarning(
+                    ex,
+                    "Falha ao criar aprovação automática para o chamado {TicketId} usando o modelo {TemplateId}.",
+                    ticket.Id, templateId.Value);
             }
         }
 

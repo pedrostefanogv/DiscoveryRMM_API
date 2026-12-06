@@ -51,6 +51,17 @@ public interface ITicketRepository
     Task UpdateSlaHoldAsync(Guid id, DateTime? slaHoldStartedAt, int slaPausedSeconds);
 
     /// <summary>
+    /// Inicia o hold de SLA apenas se o chamado estiver aberto e ainda não estiver em hold.
+    /// </summary>
+    Task<bool> TryStartSlaHoldAsync(Guid id, DateTime holdStartedAt, CancellationToken ct = default);
+
+    /// <summary>
+    /// Retoma o hold de SLA somando o delta de segundos pausados atomicamente,
+    /// apenas se <c>SlaHoldStartedAt</c> ainda corresponder ao valor esperado.
+    /// </summary>
+    Task<bool> TryResumeSlaHoldAsync(Guid id, DateTime expectedHoldStartedAt, int elapsedSecondsDelta, CancellationToken ct = default);
+
+    /// <summary>
     /// Persiste a transição de estado e o ajuste de SLA-hold ATOMICAMENTE
     /// (um único ExecuteUpdate), eliminando a corrida com close/reabertura.
     /// </summary>
