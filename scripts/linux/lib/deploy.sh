@@ -826,8 +826,8 @@ TURNSTILE_ALLOWED_HOSTNAMES=${TURNSTILE_ALLOWED_HOSTNAMES:-}
 Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )
 Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
 Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
-Security__Turnstile__ExpectedAction=login
-${turnstile_hostname_lines}EOF
+${turnstile_hostname_lines}Security__Turnstile__ExpectedAction=login
+EOF
 
   sudo chmod 640 /etc/discovery-api/discovery.env
   sudo chown root:discovery-api /etc/discovery-api/discovery.env
@@ -1734,10 +1734,12 @@ build_turnstile_allowed_hostnames_lines() {
   fi
 
   local out="" i=0 h=""
-  for h in "${hosts[@]}"; do
-    out+="Security__Turnstile__AllowedHostnames__${i}=${h}"$'\n'
-    i=$((i + 1))
-  done
+  if (( ${#hosts[@]} > 0 )); then
+    for h in "${hosts[@]}"; do
+      out+="Security__Turnstile__AllowedHostnames__${i}=${h}"$'\n'
+      i=$((i + 1))
+    done
+  fi
   printf '%s' "$out"
 }
 
@@ -1772,8 +1774,8 @@ TURNSTILE_ALLOWED_HOSTNAMES=${TURNSTILE_ALLOWED_HOSTNAMES:-}
 Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )
 Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
 Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
-Security__Turnstile__ExpectedAction=login
-${turnstile_hostname_lines}EOF
+${turnstile_hostname_lines}Security__Turnstile__ExpectedAction=login
+EOF
 
   sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
   rm -f "$tmp_file"
@@ -1856,8 +1858,8 @@ TURNSTILE_ALLOWED_HOSTNAMES=${TURNSTILE_ALLOWED_HOSTNAMES:-}
 Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )
 Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
 Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
-Security__Turnstile__ExpectedAction=login
-${turnstile_hostname_lines}EOF
+${turnstile_hostname_lines}Security__Turnstile__ExpectedAction=login
+EOF
 
   # Idempotencia: se o bloco gerado e byte-identico ao arquivo atual, nao
   # regrava (o update chama esta funcao em toda execucao). `cmp` e coreutils;
