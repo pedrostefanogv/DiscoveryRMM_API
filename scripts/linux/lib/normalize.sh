@@ -611,6 +611,7 @@ select_operation_mode() {
   local default_option="1"
   [[ "$installed" -eq 1 ]] && default_option="3"
 
+  local menu_notice=""
   while true; do
     wizard_header "Modo de Operacao" ""
     render_server_status_panel
@@ -625,6 +626,10 @@ select_operation_mode() {
     printf '  %s4)%s Ver dados do servidor (instalacao atual, usuario, chaves e certificados)\n' "$UI_BOLD" "$UI_RESET"
     printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$UI_BOLD" "$UI_RESET"
     ui_divider
+    if [[ -n "$menu_notice" ]]; then
+      printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
+      menu_notice=""
+    fi
 
     local selected_option=""
     if ! safe_read "Opcao [${default_option}]: " selected_option; then
@@ -640,13 +645,13 @@ select_operation_mode() {
           printf '%sSistema ja instalado.%s Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero.\n' "$UI_YELLOW" "$UI_RESET"
           local confirm=""
           if ! safe_read "Digite 'full' para confirmar a reinstalacao completa (Enter cancela): " confirm; then
-            echo "Reinstalacao cancelada. Voltando ao menu..."
+            menu_notice="Reinstalacao cancelada."
             continue
           fi
           confirm="$(trim_lower "${confirm:-}")"
           case "$confirm" in
             full) ;;
-            *) echo "Reinstalacao cancelada. Voltando ao menu..."; continue ;;
+            *) menu_notice="Reinstalacao cancelada."; continue ;;
           esac
         fi
         UPDATE_NATS_CONFIG_ONLY=0
@@ -669,7 +674,7 @@ select_operation_mode() {
         UPDATE_STACK_ONLY=0
         MAINTENANCE_MODE=1
         return ;;
-      *) echo "Opcao invalida: $selected_option" >&2 ;;
+      *) menu_notice="Opcao invalida: '$selected_option'" ;;
     esac
   done
 }

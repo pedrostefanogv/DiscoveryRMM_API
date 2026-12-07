@@ -353,27 +353,31 @@ prompt_update_scope() {
     return 0
   fi
 
+  local menu_notice=""
   while true; do
-    echo >&2
-    echo "----------------------------------------" >&2
-    echo " Escopo do update" >&2
-    echo "----------------------------------------" >&2
+    wizard_header_stderr "Escopo do update" "Update"
     echo "Escolha quais componentes atualizar:" >&2
-    echo "1) Tudo (API + portal web + agent)" >&2
-    echo "2) Somente API (backend .NET)" >&2
-    echo "3) Somente portal web (frontend)" >&2
-    echo "4) Somente agent (repositorio do instalador Windows + rebuild via API sem downtime)" >&2
-    echo "0) Voltar ao menu anterior" >&2
-    echo "Dica: digite '0', 'voltar' (ou '<') para retornar ao menu anterior." >&2
-    echo "----------------------------------------" >&2
+    printf '  %s1)%s Tudo (API + portal web + agent)\n' "$UI_BOLD" "$UI_RESET" >&2
+    printf '  %s2)%s Somente API (backend .NET)\n' "$UI_BOLD" "$UI_RESET" >&2
+    printf '  %s3)%s Somente portal web (frontend)\n' "$UI_BOLD" "$UI_RESET" >&2
+    printf '  %s4)%s Somente agent (repositorio do instalador Windows + rebuild via API sem downtime)\n' "$UI_BOLD" "$UI_RESET" >&2
+    echo >&2
+    printf '  %s0)%s Voltar ao menu anterior\n' "$UI_DIM" "$UI_RESET" >&2
+    printf ' %sDica: digite '\''0'\'', '\''voltar'\'' (ou '\''<'\'') para retornar ao menu anterior.%s\n' "$UI_DIM" "$UI_RESET" >&2
+    ui_divider 2
+    if [[ -n "$menu_notice" ]]; then
+      printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET" >&2
+      menu_notice=""
+    fi
 
-    local selected_option
-    read -r -p "Opcao [1]: " selected_option
+    local selected_option=""
+    if ! safe_read "Opcao [1]: " selected_option; then
+      return "${WIZARD_BACK_RC:-10}"
+    fi
     if is_wizard_back_input "$selected_option"; then
       return "${WIZARD_BACK_RC:-10}"
     fi
-    selected_option="${selected_option:-1}"
-    selected_option="$(printf '%s' "$selected_option" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    selected_option="$(trim_lower "${selected_option:-1}")"
 
     case "$selected_option" in
       1|all|tudo)         printf 'all';   return 0 ;;
@@ -381,7 +385,7 @@ prompt_update_scope() {
       3|site|portal|web)  printf 'site';  return 0 ;;
       4|agent)            printf 'agent'; return 0 ;;
       0)                  return "${WIZARD_BACK_RC:-10}" ;;
-      *) echo "Opcao invalida: $selected_option. Use 1-4 ou 0/voltar." >&2 ;;
+      *) menu_notice="Opcao invalida: '$selected_option'. Use 1-4 ou 0/voltar." ;;
     esac
   done
 }
@@ -729,6 +733,7 @@ apply_maintenance_mode() {
     fail "Modo de manutencao exige terminal interativo. Remova --non-interactive para usar esse menu."
   fi
 
+  local menu_notice=""
   while true; do
     wizard_header "Manutencao avancada" ""
     render_server_status_panel
@@ -753,6 +758,10 @@ apply_maintenance_mode() {
     echo
     printf '  %sv)%s Voltar ao menu principal   %s0)%s Sair\n' "$UI_DIM" "$UI_RESET" "$UI_DIM" "$UI_RESET"
     ui_divider
+    if [[ -n "$menu_notice" ]]; then
+      printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
+      menu_notice=""
+    fi
 
     local selected_option=""
     if ! safe_read "Opcao [v]: " selected_option; then
@@ -800,7 +809,7 @@ apply_maintenance_mode() {
             run_recover_admin_maintenance "admin" "" "1" "1" "1" || true
             pause_maintenance_menu ;;
           *)
-            log "Acao cancelada." ;;
+            menu_notice="Acao cancelada." ;;
         esac ;;
       5)
         print_recover_admin_help
@@ -821,7 +830,7 @@ apply_maintenance_mode() {
         log "Saindo do modo de manutencao"
         return 0 ;;
       *)
-        echo "Opcao invalida: $selected_option" >&2 ;;
+        menu_notice="Opcao invalida: '$selected_option'" ;;
     esac
   done
 }
@@ -910,14 +919,20 @@ switch_tls_provider() {
 
   local current_provider="${TLS_CERT_PROVIDER:-self-signed}"
   local new_provider=""
+  local menu_notice=""
   while true; do
+    wizard_header "Trocar provedor TLS" "Manutencao"
+    printf ' %sProvedor atual:%s %s\n\n' "$UI_DIM" "$UI_RESET" "$current_provider"
+    printf '  %s1)%s self-signed      - certificado local gerado pelo instalador\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s2)%s zerossl-acme     - ZeroSSL via ACME com validacao DNS\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s3)%s letsencrypt-acme - Let'\''s Encrypt via ACME com validacao DNS\n' "$UI_BOLD" "$UI_RESET"
     echo
-    echo "Provedor de certificado TLS atual: $current_provider"
-    echo "1) self-signed  - certificado local gerado pelo instalador"
-    echo "2) zerossl-acme - ZeroSSL via ACME com validacao DNS"
-    echo "3) letsencrypt-acme - Let's Encrypt via ACME com validacao DNS"
-    echo "0) Cancelar"
+    printf '  %s0)%s Cancelar\n' "$UI_DIM" "$UI_RESET"
     ui_divider
+    if [[ -n "$menu_notice" ]]; then
+      printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
+      menu_notice=""
+    fi
 
     safe_read "Novo provedor [0]: " new_provider || { log "Troca de TLS cancelada."; return 0; }
     if is_wizard_back_input "$new_provider"; then
@@ -931,7 +946,7 @@ switch_tls_provider() {
       2|zerossl|zerossl-acme) new_provider="zerossl-acme"; break ;;
       3|letsencrypt|lets-encrypt|letsencrypt-acme) new_provider="letsencrypt-acme"; break ;;
       0|cancelar|sair|exit|q|quit) log "Troca de TLS cancelada."; return 0 ;;
-      *) echo "Opcao invalida: $new_provider" >&2 ;;
+      *) menu_notice="Opcao invalida: '$new_provider'" ;;
     esac
   done
 
@@ -1004,16 +1019,22 @@ switch_tls_provider() {
 # ── Limpeza de dados (M-fix: menu de manutenção, opção 7) ──────────────────
 
 data_cleanup_menu() {
+  local menu_notice=""
   while true; do
     wizard_header "Limpeza de dados" "Manutencao"
     echo "Selecione o que deseja limpar:"
-    echo "1) Builds antigos do agente (agent-update-builds)"
-    echo "2) Journal do systemd (logs do systemd-journald)"
-    echo "3) Cache do Go build (GOCACHE)"
-    echo "4) Temp files (/tmp e staging)"
-    echo "T) TODOS os itens de uma vez"
-    echo "0) Voltar"
+    printf '  %s1)%s Builds antigos do agente (agent-update-builds)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s2)%s Journal do systemd (logs do systemd-journald)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s3)%s Cache do Go build (GOCACHE)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s4)%s Temp files (/tmp e staging)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %sT)%s TODOS os itens de uma vez\n' "$UI_BOLD" "$UI_RESET"
+    echo
+    printf '  %s0)%s Voltar\n' "$UI_DIM" "$UI_RESET"
     ui_divider
+    if [[ -n "$menu_notice" ]]; then
+      printf '%s%s%s\n' "$UI_YELLOW" "$menu_notice" "$UI_RESET"
+      menu_notice=""
+    fi
 
     local selected_option=""
     if ! safe_read "Opcao [0]: " selected_option; then
@@ -1052,12 +1073,12 @@ data_cleanup_menu() {
             echo "--- Limpeza completa concluida ---"
             pause_maintenance_menu ;;
           *)
-            log "Limpeza completa cancelada." ;;
+            menu_notice="Limpeza completa cancelada." ;;
         esac ;;
       0)
         return 0 ;;
       *)
-        echo "Opcao invalida: $selected_option" >&2 ;;
+        menu_notice="Opcao invalida: '$selected_option'" ;;
     esac
   done
 }
@@ -1183,6 +1204,7 @@ configure_update_build_settings() {
   clean_build_initial="$(_read_env_or_default "DISCOVERY_CLEAN_BUILD" "1")"
   local clean_build_changed=0
 
+  local menu_notice=""
   while true; do
     local cur_clean cur_os_updates cur_branch cur_nginx cur_keep cur_timeout
     cur_clean="$(_read_env_or_default "DISCOVERY_CLEAN_BUILD" "1")"
@@ -1200,18 +1222,23 @@ configure_update_build_settings() {
     [[ "$cur_nginx" == "0" ]] && nginx_label="Nao (0)"
 
     wizard_header "Configuracoes avancadas de build e update" "Manutencao"
-    echo "Arquivo: $env_file"
-    echo "1) Modo de build (API/portal/Go): $clean_label"
-    echo "2) Updates automaticos do SO (apt): $os_label"
-    echo "3) Canal/branch de update: $cur_branch"
-    echo "4) Regenerar config do Nginx no update: $nginx_label"
-    echo "5) Releases antigas mantidas para rollback: $cur_keep"
-    echo "6) Timeout de espera do rebuild do agente (s): $cur_timeout"
-    echo "0) Voltar"
-    echo "----------------------------------------"
+    printf ' %sArquivo:%s %s\n\n' "$UI_DIM" "$UI_RESET" "$env_file"
+    printf '  %s1)%s Modo de build (API/portal/Go): %s\n' "$UI_BOLD" "$UI_RESET" "$clean_label"
+    printf '  %s2)%s Updates automaticos do SO (apt): %s\n' "$UI_BOLD" "$UI_RESET" "$os_label"
+    printf '  %s3)%s Canal/branch de update: %s\n' "$UI_BOLD" "$UI_RESET" "$cur_branch"
+    printf '  %s4)%s Regenerar config do Nginx no update: %s\n' "$UI_BOLD" "$UI_RESET" "$nginx_label"
+    printf '  %s5)%s Releases antigas mantidas para rollback: %s\n' "$UI_BOLD" "$UI_RESET" "$cur_keep"
+    printf '  %s6)%s Timeout de espera do rebuild do agente (s): %s\n' "$UI_BOLD" "$UI_RESET" "$cur_timeout"
+    echo
+    printf '  %s0)%s Voltar\n' "$UI_DIM" "$UI_RESET"
+    ui_divider
+    if [[ -n "$menu_notice" ]]; then
+      printf '%s%s%s\n' "$UI_CYAN" "$menu_notice" "$UI_RESET"
+      menu_notice=""
+    fi
 
-    local opt
-    read -r -p "Opcao [0]: " opt
+    local opt=""
+    safe_read "Opcao [0]: " opt || break
     if is_wizard_back_input "$opt"; then
       break
     fi
@@ -1225,9 +1252,9 @@ configure_update_build_settings() {
         DISCOVERY_CLEAN_BUILD="$new_clean"
         clean_build_changed=1
         if [[ "$new_clean" == "0" ]]; then
-          log "Modo de build alterado para Incremental (DISCOVERY_CLEAN_BUILD=0)."
+          menu_notice="[OK] Modo de build alterado para Incremental (DISCOVERY_CLEAN_BUILD=0)."
         else
-          log "Modo de build alterado para Limpo (DISCOVERY_CLEAN_BUILD=1)."
+          menu_notice="[OK] Modo de build alterado para Limpo (DISCOVERY_CLEAN_BUILD=1)."
         fi
         ;;
       2)
@@ -1235,18 +1262,20 @@ configure_update_build_settings() {
         [[ "$cur_os_updates" == "0" ]] && new_os="1"
         _persist_env_updates "DISCOVERY_APPLY_SYSTEM_UPDATES" "$new_os"
         DISCOVERY_APPLY_SYSTEM_UPDATES="$new_os"
-        log "Updates automaticos do SO alterado para: $new_os"
+        menu_notice="[OK] Updates automaticos do SO alterado para: $new_os"
         ;;
       3)
-        local new_branch
-        read -r -p "Nova branch/canal [$cur_branch]: " new_branch
-        new_branch="$(printf '%s' "${new_branch:-$cur_branch}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        local new_branch=""
+        safe_read "Nova branch/canal [$cur_branch]: " new_branch || continue
+        new_branch="${new_branch:-$cur_branch}"
+        new_branch="${new_branch#"${new_branch%%[![:space:]]*}"}"
+        new_branch="${new_branch%"${new_branch##*[![:space:]]}"}"
         if [[ "$new_branch" =~ ^[A-Za-z0-9._/-]+$ ]]; then
           _persist_env_updates "DISCOVERY_GIT_BRANCH" "$new_branch"
           DISCOVERY_GIT_BRANCH="$new_branch"
-          log "Branch de update alterada para: $new_branch"
+          menu_notice="[OK] Branch de update alterada para: $new_branch"
         else
-          warn "Branch invalida: '$new_branch'. Use apenas letras, numeros, '.', '_', '/' ou '-'."
+          menu_notice="[aviso] Branch invalida: '$new_branch'. Use apenas letras, numeros, '.', '_', '/' ou '-'."
         fi
         ;;
       4)
@@ -1254,37 +1283,37 @@ configure_update_build_settings() {
         [[ "$cur_nginx" == "0" ]] && new_nginx="1"
         _persist_env_updates "DISCOVERY_REFRESH_INFRA_CONFIG" "$new_nginx"
         DISCOVERY_REFRESH_INFRA_CONFIG="$new_nginx"
-        log "Regenerar Nginx no update alterado para: $new_nginx"
+        menu_notice="[OK] Regenerar Nginx no update alterado para: $new_nginx"
         ;;
       5)
-        local new_keep
-        read -r -p "Quantidade de releases para manter (>= 2) [$cur_keep]: " new_keep
+        local new_keep=""
+        safe_read "Quantidade de releases para manter (>= 2) [$cur_keep]: " new_keep || continue
         new_keep="${new_keep:-$cur_keep}"
         if [[ "$new_keep" =~ ^[0-9]+$ ]] && (( new_keep >= 2 )); then
           _persist_env_updates "DISCOVERY_KEEP_RELEASES" "$new_keep"
           DISCOVERY_KEEP_RELEASES="$new_keep"
-          log "Retencao de releases alterada para: $new_keep"
+          menu_notice="[OK] Retencao de releases alterada para: $new_keep"
         else
-          warn "Valor invalido: '$new_keep'. Informe um inteiro >= 2."
+          menu_notice="[aviso] Valor invalido: '$new_keep'. Informe um inteiro >= 2."
         fi
         ;;
       6)
-        local new_timeout
-        read -r -p "Timeout do rebuild do agente em segundos (>= 120) [$cur_timeout]: " new_timeout
+        local new_timeout=""
+        safe_read "Timeout do rebuild do agente em segundos (>= 120) [$cur_timeout]: " new_timeout || continue
         new_timeout="${new_timeout:-$cur_timeout}"
         if [[ "$new_timeout" =~ ^[0-9]+$ ]] && (( new_timeout >= 120 )); then
           _persist_env_updates "DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS" "$new_timeout"
           DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS="$new_timeout"
-          log "Timeout de rebuild do agente alterado para: ${new_timeout}s"
+          menu_notice="[OK] Timeout de rebuild do agente alterado para: ${new_timeout}s"
         else
-          warn "Valor invalido: '$new_timeout'. Informe um inteiro >= 120."
+          menu_notice="[aviso] Valor invalido: '$new_timeout'. Informe um inteiro >= 120."
         fi
         ;;
       0)
         break
         ;;
       *)
-        echo "Opcao invalida: $opt" >&2
+        menu_notice="[aviso] Opcao invalida: $opt"
         ;;
     esac
   done
@@ -1334,17 +1363,18 @@ configure_turnstile_settings() {
     local hostnames_label="${TURNSTILE_ALLOWED_HOSTNAMES:-<automatico>}"
 
     wizard_header "Cloudflare Turnstile (CAPTCHA no login)" "Manutencao"
-    echo "Arquivo: $env_file"
-    echo "1) Status: $status_label (ativar / desativar)"
-    echo "2) Site Key: $site_key_label"
-    echo "3) Secret Key: $secret_label"
-    echo "4) Hostnames permitidos: $hostnames_label"
-    echo "5) Ver orientacoes de configuracao na Cloudflare"
-    echo "0) Voltar"
-    echo "----------------------------------------"
+    printf ' %sArquivo:%s %s\n\n' "$UI_DIM" "$UI_RESET" "$env_file"
+    printf '  %s1)%s Status: %s (ativar / desativar)\n' "$UI_BOLD" "$UI_RESET" "$status_label"
+    printf '  %s2)%s Site Key: %s\n' "$UI_BOLD" "$UI_RESET" "$site_key_label"
+    printf '  %s3)%s Secret Key: %s\n' "$UI_BOLD" "$UI_RESET" "$secret_label"
+    printf '  %s4)%s Hostnames permitidos: %s\n' "$UI_BOLD" "$UI_RESET" "$hostnames_label"
+    printf '  %s5)%s Ver orientacoes de configuracao na Cloudflare\n' "$UI_BOLD" "$UI_RESET"
+    echo
+    printf '  %s0)%s Voltar\n' "$UI_DIM" "$UI_RESET"
+    ui_divider
 
     local opt=""
-    read -r -p "Opcao [0]: " opt
+    safe_read "Opcao [0]: " opt || break
     if is_wizard_back_input "$opt"; then
       break
     fi

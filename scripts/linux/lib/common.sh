@@ -75,8 +75,28 @@ ui_section() {
   printf '\n%s%s%s\n' "${UI_BOLD}${UI_CYAN}" "$*" "$UI_RESET"
 }
 
+ui_clear_screen() {
+  local fd="${1:-1}"
+  if [[ "${NON_INTERACTIVE:-0}" -eq 0 && -t "$fd" && "${TERM:-dumb}" != "dumb" && -z "${DISCOVERY_NO_CLEAR:-}" ]]; then
+    if [[ "$fd" == "2" ]]; then
+      printf '\033[2J\033[H' >&2
+    else
+      clear 2>/dev/null || printf '\033[2J\033[H'
+    fi
+  fi
+}
+
 ui_divider() {
-  printf '%s----------------------------------------%s\n' "$UI_DIM" "$UI_RESET"
+  local fd="${1:-1}"
+  local thin_line="----------------------------------------"
+  if [[ -t "$fd" && "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]; then
+    thin_line="────────────────────────────────────────────────────────────"
+  fi
+  if [[ "$fd" == "2" ]]; then
+    printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET" >&2
+  else
+    printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
+  fi
 }
 
 trim_lower() {
@@ -195,29 +215,40 @@ wizard_step_label() {
   printf '%s' "$step_label"
 }
 
-wizard_header() {
-  local title="$1"
-  local step_label="${2:-}"
+_render_wizard_header() {
+  local fd="$1"
+  local title="$2"
+  local step_label="${3:-}"
   local heavy_line="========================================"
   local thin_line="----------------------------------------"
-  if [[ -t 1 && "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]; then
+  if [[ -t "$fd" && "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]; then
     heavy_line="════════════════════════════════════════════════════════════"
     thin_line="────────────────────────────────────────────────────────────"
   fi
 
-  echo
-  printf '%s%s%s\n' "$UI_CYAN" "$heavy_line" "$UI_RESET"
-  if [[ -n "$step_label" ]]; then
-    printf ' %sDiscovery RMM%s %s· Etapa %s%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$step_label" "$UI_RESET"
-  else
-    printf ' %sDiscovery RMM%s %s· Assistente%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$UI_RESET"
-  fi
-  printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
-  printf ' %s%s%s\n' "$UI_BOLD" "$title" "$UI_RESET"
-  printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
-  if [[ "${NON_INTERACTIVE:-0}" -eq 0 && "${WIZARD_SHOW_BACK_HINT:-0}" -eq 1 ]]; then
-    printf ' %sDica: digite '\''voltar'\'' (ou '\''<'\'') para retornar a etapa anterior.%s\n' "$UI_DIM" "$UI_RESET"
-  fi
+  ui_clear_screen "$fd"
+  {
+    printf '%s%s%s\n' "$UI_CYAN" "$heavy_line" "$UI_RESET"
+    if [[ -n "$step_label" ]]; then
+      printf ' %sDiscovery RMM%s %s· Etapa %s%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$step_label" "$UI_RESET"
+    else
+      printf ' %sDiscovery RMM%s %s· Assistente%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$UI_RESET"
+    fi
+    printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
+    printf ' %s%s%s\n' "$UI_BOLD" "$title" "$UI_RESET"
+    printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
+    if [[ "${NON_INTERACTIVE:-0}" -eq 0 && "${WIZARD_SHOW_BACK_HINT:-0}" -eq 1 ]]; then
+      printf ' %sDica: digite '\''voltar'\'' (ou '\''<'\'') para retornar a etapa anterior.%s\n' "$UI_DIM" "$UI_RESET"
+    fi
+  } >&"$fd"
+}
+
+wizard_header() {
+  _render_wizard_header 1 "$1" "${2:-}"
+}
+
+wizard_header_stderr() {
+  _render_wizard_header 2 "$1" "${2:-}"
 }
 
 refresh_sudo_credentials() {

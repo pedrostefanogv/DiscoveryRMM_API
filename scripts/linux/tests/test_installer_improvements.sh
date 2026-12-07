@@ -240,6 +240,8 @@ sed -n '/^BOOTSTRAP_BACK_RC=/,/^choose_operation_mode_interactive()/p' "$LINUX_D
   | sed '$d' > "$BOOTSTRAP_HELPERS"
 # Stubs minimos para carregar helpers do bootstrap
 bootstrap_header() { :; }
+bootstrap_divider() { :; }
+BS_RESET="" BS_BOLD="" BS_DIM="" BS_RED="" BS_GREEN="" BS_YELLOW="" BS_CYAN=""
 fail() { echo "FAIL: $*" >&2; return 1; }
 source "$BOOTSTRAP_HELPERS"
 

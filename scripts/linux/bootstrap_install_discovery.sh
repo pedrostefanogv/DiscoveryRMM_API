@@ -8,16 +8,60 @@ if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
   LOCAL_INSTALLER_PATH="$SCRIPT_DIR/install_discovery_server.sh"
 fi
 
+BS_RESET=""
+BS_BOLD=""
+BS_DIM=""
+BS_RED=""
+BS_GREEN=""
+BS_YELLOW=""
+BS_CYAN=""
+
+init_bootstrap_ui_colors() {
+  if [[ -t 2 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+    BS_RESET=$'\033[0m'
+    BS_BOLD=$'\033[1m'
+    BS_DIM=$'\033[2m'
+    BS_RED=$'\033[31m'
+    BS_GREEN=$'\033[32m'
+    BS_YELLOW=$'\033[33m'
+    BS_CYAN=$'\033[36m'
+  else
+    BS_RESET=""
+    BS_BOLD=""
+    BS_DIM=""
+    BS_RED=""
+    BS_GREEN=""
+    BS_YELLOW=""
+    BS_CYAN=""
+  fi
+}
+
+init_bootstrap_ui_colors
+
+bootstrap_clear_screen() {
+  if [[ "${non_interactive:-0}" -eq 0 && -t 2 && "${TERM:-dumb}" != "dumb" && -z "${DISCOVERY_NO_CLEAR:-}" ]]; then
+    printf '\033[2J\033[H' >&2
+  fi
+}
+
+bootstrap_divider() {
+  local thin_line="----------------------------------------"
+  if [[ -t 2 && "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]; then
+    thin_line="────────────────────────────────────────────────────────────"
+  fi
+  printf '%s%s%s\n' "$BS_DIM" "$thin_line" "$BS_RESET" >&2
+}
+
 log() {
-  printf '[bootstrap] %s\n' "$*"
+  printf '%s[bootstrap]%s %s\n' "$BS_CYAN" "$BS_RESET" "$*"
 }
 
 warn() {
-  printf '[bootstrap][aviso] %s\n' "$*" >&2
+  printf '%s[bootstrap][aviso]%s %s\n' "$BS_YELLOW" "$BS_RESET" "$*" >&2
 }
 
 fail() {
-  printf '[bootstrap][erro] %s\n' "$*" >&2
+  printf '%s[bootstrap][erro]%s %s\n' "$BS_RED" "$BS_RESET" "$*" >&2
   exit 1
 }
 
@@ -184,14 +228,77 @@ exec_installer() {
 
 bootstrap_header() {
   local title="$1"
-  local step_label="$2"
+  local step_label="${2:-}"
+  local heavy_line="========================================"
+  local thin_line="----------------------------------------"
+  if [[ -t 2 && "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]; then
+    heavy_line="════════════════════════════════════════════════════════════"
+    thin_line="────────────────────────────────────────────────────────────"
+  fi
 
-  echo >&2
-  echo "========================================" >&2
-  echo " Discovery RMM - Etapa $step_label" >&2
-  echo "----------------------------------------" >&2
-  echo " $title" >&2
-  echo "----------------------------------------" >&2
+  bootstrap_clear_screen
+  printf '%s%s%s\n' "$BS_CYAN" "$heavy_line" "$BS_RESET" >&2
+  if [[ -n "$step_label" ]]; then
+    printf ' %sDiscovery RMM%s %s· Etapa %s%s\n' "$BS_BOLD" "$BS_RESET" "$BS_DIM" "$step_label" "$BS_RESET" >&2
+  else
+    printf ' %sDiscovery RMM%s %s· Assistente%s\n' "$BS_BOLD" "$BS_RESET" "$BS_DIM" "$BS_RESET" >&2
+  fi
+  printf '%s%s%s\n' "$BS_DIM" "$thin_line" "$BS_RESET" >&2
+  printf ' %s%s%s\n' "$BS_BOLD" "$title" "$BS_RESET" >&2
+  printf '%s%s%s\n' "$BS_DIM" "$thin_line" "$BS_RESET" >&2
+}
+
+_bootstrap_svc_badge() {
+  local svc="$1"
+  local state="unknown"
+  state="$(systemctl is-active "$svc" 2>/dev/null || true)"
+  case "$state" in
+    active) printf '%s●%s %s' "$BS_GREEN" "$BS_RESET" "$svc" ;;
+    activating|reloading) printf '%s◐%s %s' "$BS_YELLOW" "$BS_RESET" "$svc" ;;
+    *) printf '%s○%s %s' "$BS_RED" "$BS_RESET" "$svc" ;;
+  esac
+}
+
+bootstrap_render_status_panel() {
+  local env_file="/etc/discovery-api/discovery.env"
+  local branch="" storage_mode=""
+  if run_privileged test -f "$env_file" 2>/dev/null; then
+    while IFS='=' read -r k v; do
+      case "$k" in
+        DISCOVERY_GIT_BRANCH) branch="$v" ;;
+        DISCOVERY_OBJECT_STORAGE_MODE) storage_mode="$v" ;;
+      esac
+    done < <(run_privileged awk '
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+      {
+        sub(/\r$/, "")
+        eq = index($0, "=")
+        if (eq <= 1) next
+        k = substr($0, 1, eq - 1)
+        if (k == "DISCOVERY_GIT_BRANCH" || k == "DISCOVERY_OBJECT_STORAGE_MODE") {
+          print k "=" substr($0, eq + 1)
+        }
+      }
+    ' "$env_file" 2>/dev/null || true)
+  fi
+
+  local svc_line="" svc
+  for svc in discovery-api nginx nats-server postgresql redis-server; do
+    svc_line+="$(_bootstrap_svc_badge "$svc")  "
+  done
+  if [[ "$storage_mode" == "rustfs" ]] || systemctl list-unit-files rustfs.service --no-legend 2>/dev/null | grep -q .; then
+    svc_line+="$(_bootstrap_svc_badge "rustfs")  "
+  fi
+  if systemctl list-unit-files cloudflared.service --no-legend 2>/dev/null | grep -q .; then
+    svc_line+="$(_bootstrap_svc_badge "cloudflared")  "
+  fi
+
+  local disk_free="n/d"
+  [[ -d /opt ]] && disk_free="$(df -hP /opt 2>/dev/null | awk 'NR==2 {print $4 " livre (" $5 " usado)"}' || true)"
+
+  printf '%s Status do servidor:%s %s\n' "$BS_BOLD" "$BS_RESET" "$svc_line" >&2
+  printf ' %sBranch:%s %s | %sDisco /opt:%s %s\n' "$BS_DIM" "$BS_RESET" "${branch:-n/d}" "$BS_DIM" "$BS_RESET" "${disk_free:-n/d}" >&2
+  bootstrap_divider
 }
 
 choose_branch_interactive() {
@@ -202,15 +309,15 @@ choose_branch_interactive() {
   local default_idx="2"
 
   if [[ "$current_mode" == "update" || "$current_mode" == "nats" ]]; then
-    if command -v sudo >/dev/null 2>&1 && sudo test -f /etc/discovery-api/discovery.env 2>/dev/null; then
-      detected_branch="$(sudo awk -F= '/^DISCOVERY_GIT_BRANCH=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
+    if run_privileged test -f /etc/discovery-api/discovery.env 2>/dev/null; then
+      detected_branch="$(run_privileged awk -F= '/^DISCOVERY_GIT_BRANCH=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
       if [[ -z "$detected_branch" ]]; then
-        detected_branch="$(sudo awk -F= '/^DISCOVERY_RELEASE_CHANNEL=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
+        detected_branch="$(run_privileged awk -F= '/^DISCOVERY_RELEASE_CHANNEL=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
       fi
       if [[ -z "$detected_branch" ]]; then
         local api_source="/opt/discovery-api/source"
-        if sudo test -d "$api_source/.git" 2>/dev/null; then
-          detected_branch="$(sudo git -C "$api_source" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        if run_privileged test -d "$api_source/.git" 2>/dev/null; then
+          detected_branch="$(run_privileged git -C "$api_source" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
           [[ "$detected_branch" == "HEAD" ]] && detected_branch=""
         fi
       fi
@@ -230,26 +337,30 @@ choose_branch_interactive() {
     fi
   fi
 
+  local menu_notice=""
   while true; do
     bootstrap_header "Canal/branch de instalacao" "2/2"
     echo "Selecione o canal/branch:" >&2
-    echo " 1) lts     - suporte longo prazo" >&2
-    echo " 2) release - canal estavel" >&2
-    echo " 3) beta    - novidades em teste" >&2
-    echo " 4) dev     - desenvolvimento" >&2
-    echo " 5) custom  - informar branch manualmente" >&2
-    echo "----------------------------------------" >&2
+    printf '  %s1)%s lts     - suporte longo prazo\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s2)%s release - canal estavel\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s3)%s beta    - novidades em teste\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s4)%s dev     - desenvolvimento\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s5)%s custom  - informar branch manualmente\n' "$BS_BOLD" "$BS_RESET" >&2
+    bootstrap_divider
     if [[ -n "$detected_branch" ]]; then
-      echo "Branch atual detectado: ${detected_label}" >&2
-      echo "Pressione Enter para manter ou digite nova opcao para alterar." >&2
+      printf ' %sBranch atual detectado:%s %s\n' "$BS_DIM" "$BS_RESET" "${detected_label}" >&2
+      printf ' %sPressione Enter para manter ou digite nova opcao para alterar.%s\n' "$BS_DIM" "$BS_RESET" >&2
     else
-      echo "Dica: digite o numero ou o nome (ex: release)." >&2
+      printf ' %sDica: digite o numero ou o nome (ex: release).%s\n' "$BS_DIM" "$BS_RESET" >&2
     fi
-    echo "Dica: digite 'voltar' (ou '<') para retornar ao modo de operacao." >&2
-    echo "Padrao: [${default_idx}] (pressione Enter)." >&2
+    printf ' %sDica: digite '\''voltar'\'' (ou '\''<'\'') para retornar ao modo de operacao. Padrao: [%s].%s\n' "$BS_DIM" "${default_idx}" "$BS_RESET" >&2
+    if [[ -n "$menu_notice" ]]; then
+      printf '\n%s%s%s\n' "$BS_YELLOW" "$menu_notice" "$BS_RESET" >&2
+      menu_notice=""
+    fi
 
-    local selected_option
-    read -r -p "Opcao [${default_idx}]: " selected_option
+    local selected_option=""
+    read -r -p "Opcao [${default_idx}]: " selected_option || return "$BOOTSTRAP_BACK_RC"
     if is_bootstrap_back_input "$selected_option"; then
       return "$BOOTSTRAP_BACK_RC"
     fi
@@ -274,33 +385,33 @@ choose_branch_interactive() {
         return 0
         ;;
       5|custom)
-        local custom_branch
+        local custom_branch=""
         if [[ -n "$detected_branch" && "$default_idx" == "5" ]]; then
-          read -r -p "Informe a branch custom [${detected_branch}]: " custom_branch
+          read -r -p "Informe a branch custom [${detected_branch}]: " custom_branch || return "$BOOTSTRAP_BACK_RC"
           if is_bootstrap_back_input "$custom_branch"; then
             return "$BOOTSTRAP_BACK_RC"
           fi
           custom_branch="$(printf '%s' "${custom_branch:-$detected_branch}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         else
-          read -r -p "Informe a branch custom: " custom_branch
+          read -r -p "Informe a branch custom: " custom_branch || return "$BOOTSTRAP_BACK_RC"
           if is_bootstrap_back_input "$custom_branch"; then
             return "$BOOTSTRAP_BACK_RC"
           fi
           custom_branch="$(printf '%s' "$custom_branch" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         fi
-        [[ -n "$custom_branch" ]] || {
-          echo "Branch custom nao informada. Tente novamente." >&2
+        if [[ -z "$custom_branch" ]]; then
+          menu_notice="Branch custom nao informada. Tente novamente."
           continue
-        }
+        fi
         if ! is_valid_branch_syntax "$custom_branch"; then
-          echo "Branch invalida: '$custom_branch'. Use letras, digitos, '.', '_', '/' ou '-' (sem '..' e sem iniciar com '-')." >&2
+          menu_notice="Branch invalida: '$custom_branch'. Use letras, digitos, '.', '_', '/' ou '-'."
           continue
         fi
         printf '%s' "$(normalize_branch "$custom_branch")"
         return 0
         ;;
       *)
-        echo "Opcao invalida: $selected_option. Use 1-5, o nome da branch (lts/release/beta/dev) ou 'voltar'." >&2
+        menu_notice="Opcao invalida: '$selected_option'. Use 1-5, o nome da branch ou 'voltar'."
         ;;
     esac
   done
@@ -308,28 +419,35 @@ choose_branch_interactive() {
 
 choose_operation_mode_interactive() {
   local installed=0
-  # `systemctl list-unit-files PATTERN` sai 0 mesmo sem match — testar o unit file.
-  if command -v sudo >/dev/null 2>&1 && sudo test -f /etc/discovery-api/discovery.env 2>/dev/null \
-     && sudo test -e /etc/systemd/system/discovery-api.service 2>/dev/null; then
+  if run_privileged test -f /etc/discovery-api/discovery.env 2>/dev/null \
+     && run_privileged test -e /etc/systemd/system/discovery-api.service 2>/dev/null; then
     installed=1
   fi
 
   local default_option="1"
   [[ "$installed" -eq 1 ]] && default_option="3"
 
+  local menu_notice=""
   while true; do
     bootstrap_header "Modo de Operacao" "1/2"
+    if [[ "$installed" -eq 1 ]]; then
+      bootstrap_render_status_panel
+    fi
     echo "Escolha o que sera executado neste momento:" >&2
     if [[ "$installed" -eq 1 ]]; then
-      echo "1) Instalacao completa (API + portal web + Postgres + NATS + servicos) [ja instalado]" >&2
+      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos) %s[ja instalado]%s\n' "$BS_BOLD" "$BS_RESET" "$BS_YELLOW" "$BS_RESET" >&2
     else
-      echo "1) Instalacao completa (API + portal web + Postgres + NATS + servicos)" >&2
+      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos)\n' "$BS_BOLD" "$BS_RESET" >&2
     fi
-    echo "2) Atualizar somente configuracao do NATS (inclui issuer/auth_callout)" >&2
-    echo "3) Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)" >&2
-    echo "4) Ver dados do servidor (instalacao atual, usuario, senha, chaves e afins)" >&2
-    echo "5) Manutencao avancada (reset senha/MFA e recovery de usuario admin)" >&2
-    echo "----------------------------------------" >&2
+    printf '  %s2)%s Atualizar somente configuracao do NATS (inclui issuer/auth_callout)\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s3)%s Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s4)%s Ver dados do servidor (instalacao atual, usuario, chaves e certificados)\n' "$BS_BOLD" "$BS_RESET" >&2
+    printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$BS_BOLD" "$BS_RESET" >&2
+    bootstrap_divider
+    if [[ -n "$menu_notice" ]]; then
+      printf '%s%s%s\n' "$BS_YELLOW" "$menu_notice" "$BS_RESET" >&2
+      menu_notice=""
+    fi
 
     local selected_option=""
     read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; exit 0; }
@@ -339,13 +457,13 @@ choose_operation_mode_interactive() {
     case "$(printf '%s' "$selected_option" | tr '[:upper:]' '[:lower:]')" in
       1|full|install|complete)
         if [[ "$installed" -eq 1 ]]; then
-          echo "Sistema ja instalado. Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero." >&2
+          printf '%sSistema ja instalado.%s Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero.\n' "$BS_YELLOW" "$BS_RESET" >&2
           local confirm=""
-          read -r -p "Digite 'full' para confirmar a reinstalacao completa (Enter cancela): " confirm || { echo "Reinstalacao cancelada. Voltando ao menu..." >&2; continue; }
+          read -r -p "Digite 'full' para confirmar a reinstalacao completa (Enter cancela): " confirm || { menu_notice="Reinstalacao cancelada."; continue; }
           confirm="$(printf '%s' "${confirm:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           case "$confirm" in
             full) printf 'full'; return ;;
-            *) echo "Reinstalacao cancelada. Voltando ao menu..." >&2 ;;
+            *) menu_notice="Reinstalacao cancelada." ;;
           esac
         else
           printf 'full'
@@ -361,8 +479,7 @@ choose_operation_mode_interactive() {
         return
         ;;
       4|info|server|dados)
-        echo >&2
-        echo "========== Dados locais (/etc/discovery-api) ==========" >&2
+        bootstrap_header "Dados locais (/etc/discovery-api)" "Info"
         if run_privileged test -f /etc/discovery-api/discovery.env 2>/dev/null; then
           run_privileged awk -F= '
             {
@@ -376,16 +493,15 @@ choose_operation_mode_interactive() {
         else
           echo "  Arquivo /etc/discovery-api/discovery.env nao encontrado." >&2
         fi
-        echo "=======================================================" >&2
-        echo "Pressione Enter para voltar ao menu..." >&2
-        read -r _ || true
+        bootstrap_divider
+        read -r -p "Pressione Enter para voltar ao menu..." _ || true
         ;;
       5|maintenance|advanced|manutencao)
         printf 'maintenance'
         return
         ;;
       *)
-        echo "Opcao invalida: $selected_option. Use 1-5." >&2
+        menu_notice="Opcao invalida: '$selected_option'. Use 1-5."
         ;;
     esac
   done
