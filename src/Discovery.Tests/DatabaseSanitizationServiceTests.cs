@@ -303,6 +303,31 @@ public class DatabaseSanitizationServiceTests
         Assert.That(check.Samples.Count, Is.EqualTo(1));
     }
 
+    [Test]
+    public async Task RunAsync_SlaCheck_IgnoresAlreadyRespondedTicketWithoutFrtStart()
+    {
+        var db = CreateDb();
+        db.WorkflowStates.Add(Initial(ClientId));
+        var ticket = TicketWithState(InitialStateId);
+        ticket.SlaFirstResponseExpiresAt = DateTime.UtcNow.AddHours(4);
+        ticket.FirstResponseSlaStartedAt = null;
+        ticket.FirstRespondedAt = DateTime.UtcNow.AddMinutes(-10);
+        ticket.ClosedAt = null;
+        db.Tickets.Add(ticket);
+        await db.SaveChangesAsync();
+
+        var activityLog = new FakeActivityLogService();
+        var svc = BuildService(db, activityLog, new FakeWorkflowRepository(InitialStateId));
+
+        var preview = await svc.RunAsync(dryRun: true, checks: [DatabaseSanitizationChecks.SlaInconsistent]);
+        Assert.That(preview.Checks.Single().Found, Is.EqualTo(0));
+
+        var applied = await svc.RunAsync(dryRun: false, checks: [DatabaseSanitizationChecks.SlaInconsistent]);
+        Assert.That(applied.Checks.Single().Found, Is.EqualTo(0));
+        Assert.That(applied.Checks.Single().Fixed, Is.EqualTo(0));
+        Assert.That(activityLog.RecordedActivities, Is.Empty);
+    }
+
     // ── Helpers ──
 
     private static WorkflowState Initial(Guid clientId) =>

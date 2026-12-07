@@ -206,6 +206,15 @@ public sealed class DataRetentionJob : IJob
             logger.LogInformation("DataRetention: deleted {Count} sensor rollup row(s).", sensorRollupsDeleted);
         results["sensorRollups"] = sensorRollupsDeleted;
 
+        // 12. Histórico de execuções de manutenção física do banco.
+        var maintenanceRunCutoff = now.AddDays(-Math.Clamp(settings.MaintenanceRunRetentionDays, 7, 3650));
+        var maintenanceRunsDeleted = await db.DatabaseMaintenanceRuns
+            .Where(r => r.StartedAtUtc < maintenanceRunCutoff)
+            .ExecuteDeleteAsync(ct);
+        if (maintenanceRunsDeleted > 0)
+            logger.LogInformation("DataRetention: deleted {Count} database maintenance run(s).", maintenanceRunsDeleted);
+        results["databaseMaintenanceRuns"] = maintenanceRunsDeleted;
+
         var totalDeleted = results.Values.Sum();
         logger.LogInformation("DataRetention completed. Total purged: {Total} records across {Tables} tables.",
             totalDeleted, results.Count(r => r.Value > 0));

@@ -607,7 +607,7 @@ public sealed class DatabaseSanitizationService(
         var candidates = await baseQuery
             .Where(t => t.SlaPausedSeconds < 0
                 || (t.SlaHoldStartedAt != null && t.ClosedAt != null)
-                || (t.SlaFirstResponseExpiresAt != null && t.FirstResponseSlaStartedAt == null && t.ClosedAt == null)
+                || (t.SlaFirstResponseExpiresAt != null && t.FirstResponseSlaStartedAt == null && t.ClosedAt == null && t.FirstRespondedAt == null)
                 || t.UpdatedAt < t.CreatedAt
                 || (t.ClosedAt != null && t.ClosedAt < t.CreatedAt))
             .OrderByDescending(t => t.CreatedAt).ThenBy(t => t.Id)
@@ -624,7 +624,7 @@ public sealed class DatabaseSanitizationService(
         var ids = candidates.Select(t => t.Id).ToList();
         var tickets = await db.Tickets.Where(t => ids.Contains(t.Id)).ToListAsync(ct);
         var now = DateTime.UtcNow;
-        var repaired = 0;
+        var changedTicketIds = new HashSet<Guid>();
 
         await using var tx = await BeginTransactionAsync(ct);
         foreach (var ticket in tickets)
@@ -666,16 +666,16 @@ public sealed class DatabaseSanitizationService(
                 changed = true;
             }
 
-            if (changed) repaired++;
+            if (changed) changedTicketIds.Add(ticket.Id);
         }
         await db.SaveChangesAsync(ct);
 
-        foreach (var ticket in tickets)
+        foreach (var ticket in tickets.Where(t => changedTicketIds.Contains(t.Id)))
             await activityLog.LogActivityAsync(ticket.Id, TicketActivityType.StateChanged, null, null, null,
                 "Campos de SLA normalizados (sanitização)");
         if (tx is not null) await tx.CommitAsync(ct);
 
-        return new(key, TitleOf(key), examined, candidates.Count, repaired, 0, hasMore, null, samples);
+        return new(key, TitleOf(key), examined, candidates.Count, changedTicketIds.Count, 0, hasMore, null, samples);
     }
 
     // ── Avaliações inválidas ────────────────────────────────────────────────
@@ -703,7 +703,7 @@ public sealed class DatabaseSanitizationService(
 
         var ids = candidates.Select(t => t.Id).ToList();
         var tickets = await db.Tickets.Where(t => ids.Contains(t.Id)).ToListAsync(ct);
-        var repaired = 0;
+        var changedTicketIds = new HashSet<Guid>();
 
         await using var tx = await BeginTransactionAsync(ct);
         foreach (var ticket in tickets)
@@ -714,24 +714,24 @@ public sealed class DatabaseSanitizationService(
                 ticket.RatedAt = null;
                 ticket.RatedBy = null;
                 ticket.UpdatedAt = DateTime.UtcNow;
-                repaired++;
+                changedTicketIds.Add(ticket.Id);
             }
             else if (ticket.Rating is null && (ticket.RatedAt != null || ticket.RatedBy != null))
             {
                 ticket.RatedAt = null;
                 ticket.RatedBy = null;
                 ticket.UpdatedAt = DateTime.UtcNow;
-                repaired++;
+                changedTicketIds.Add(ticket.Id);
             }
         }
         await db.SaveChangesAsync(ct);
 
-        foreach (var ticket in tickets)
+        foreach (var ticket in tickets.Where(t => changedTicketIds.Contains(t.Id)))
             await activityLog.LogActivityAsync(ticket.Id, TicketActivityType.Rated, null, null, null,
                 "Avaliação inválida normalizada (sanitização)");
         if (tx is not null) await tx.CommitAsync(ct);
 
-        return new(key, TitleOf(key), examined, candidates.Count, repaired, 0, hasMore, null, samples);
+        return new(key, TitleOf(key), examined, candidates.Count, changedTicketIds.Count, 0, hasMore, null, samples);
     }
 
     // ── Transições de workflow órfãs ────────────────────────────────────────

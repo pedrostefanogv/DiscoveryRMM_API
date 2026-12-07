@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Discovery.Core.Configuration;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -21,7 +22,8 @@ namespace Discovery.Infrastructure.Services;
 /// </summary>
 public sealed class DatabaseHealthService(
     DiscoveryDbContext db,
-    ILogger<DatabaseHealthService> logger) : IDatabaseHealthService
+    ILogger<DatabaseHealthService> logger,
+    IServerConfigurationRepository? serverRepo = null) : IDatabaseHealthService
 {
     private const int MaxSamples = 20;
     private const long UnusedIndexMinBytes = 1_048_576;      // 1 MiB
@@ -42,10 +44,17 @@ public sealed class DatabaseHealthService(
             await connection.OpenAsync(ct);
 
         var generatedAt = DateTime.UtcNow;
+        var maintenanceSettings = serverRepo is not null
+            ? DatabaseMaintenanceSettings.Parse((await serverRepo.GetOrCreateDefaultAsync()).RetentionSettingsJson)
+            : new DatabaseMaintenanceSettings();
+
+        var bloatMinPercent = (double)maintenanceSettings.VacuumFullBloatPercent;
+        var staleStatsAfter = TimeSpan.FromDays(Math.Max(1, maintenanceSettings.AnalyzeStaleAfterDays));
+
         var databaseSize = await ScalarLongAsync(connection, "SELECT pg_database_size(current_database())", ct) ?? 0;
         var freezeMaxAge = await ScalarLongAsync(connection,
             "SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_freeze_max_age'", ct) ?? 200_000_000L;
-        var xidWarnThreshold = (long)(freezeMaxAge * 0.5d);
+        var xidWarnThreshold = Math.Min(maintenanceSettings.FreezeMinXidAge, (long)(freezeMaxAge * 0.5d));
 
         var tables = await QueryAsync(connection, """
             SELECT c.relname,
@@ -57,7 +66,7 @@ public sealed class DatabaseHealthService(
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
-            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'm')
+            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             ORDER BY total_bytes DESC
             """, reader => new DatabaseTableStat(
                 reader.GetString(0),
@@ -94,7 +103,7 @@ public sealed class DatabaseHealthService(
 
         // Bloat: tuplas mortas em relação às vivas.
         var bloated = tables
-            .Where(t => t.DeadTuples >= BloatMinDeadTuples && t.DeadPercent >= BloatMinPercent)
+            .Where(t => t.DeadTuples >= BloatMinDeadTuples && t.DeadPercent >= bloatMinPercent)
             .ToList();
         issues.Add(new DatabaseHealthIssue(
             DatabaseHealthIssueKeys.BloatedTables,
@@ -106,7 +115,7 @@ public sealed class DatabaseHealthService(
         // Estatísticas velhas.
         var stale = tables
             .Where(t => t.LiveTuples > 0
-                && (t.LastAnalyzeUtc is null || generatedAt - t.LastAnalyzeUtc.Value > StaleStatsAfter))
+                && (t.LastAnalyzeUtc is null || generatedAt - t.LastAnalyzeUtc.Value > staleStatsAfter))
             .ToList();
         issues.Add(new DatabaseHealthIssue(
             DatabaseHealthIssueKeys.StaleStatistics,
@@ -206,12 +215,93 @@ public sealed class DatabaseHealthService(
             longTransactions.Count,
             longTransactions.Take(MaxSamples).Select(t => $"pid {t.Pid} ({t.State}) há {t.Age.TotalMinutes:0.#} min").ToList()));
 
+        // Métricas operacionais de runtime do PostgreSQL.
+        var cacheHitRatio = await ScalarDoubleAsync(connection, """
+            SELECT CASE WHEN COALESCE(blks_hit, 0) + COALESCE(blks_read, 0) = 0
+                        THEN 100.0
+                        ELSE ROUND(100.0 * blks_hit / (blks_hit + blks_read), 2)
+                   END
+            FROM pg_stat_database
+            WHERE datname = current_database()
+            """, ct);
+
+        var connStats = (await QueryAsync(connection, """
+            SELECT COUNT(*) FILTER (WHERE state = 'active')::int,
+                   COUNT(*) FILTER (WHERE state = 'idle in transaction')::int
+            FROM pg_stat_activity
+            WHERE datname = current_database()
+            """, reader => (Active: reader.GetInt32(0), IdleInTx: reader.GetInt32(1)), ct)).FirstOrDefault();
+
+        var maxConnections = (int)(await ScalarLongAsync(connection,
+            "SELECT setting::bigint FROM pg_settings WHERE name = 'max_connections'", ct) ?? 0);
+
+        var autovacuumSetting = await ScalarStringAsync(connection,
+            "SELECT setting FROM pg_settings WHERE name = 'autovacuum'", ct);
+        bool? autovacuumEnabled = autovacuumSetting is null
+            ? null
+            : string.Equals(autovacuumSetting, "on", StringComparison.OrdinalIgnoreCase);
+
+        var activeVacuumWorkers = (int)(await ScalarLongAsync(connection,
+            "SELECT COUNT(*)::bigint FROM pg_stat_progress_vacuum", ct) ?? 0);
+
+        var blockedQueries = await QueryAsync(connection, """
+            SELECT pid, COALESCE(state, 'unknown'), pg_blocking_pids(pid) AS blockers
+            FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND cardinality(pg_blocking_pids(pid)) > 0
+            LIMIT 50
+            """, reader => new
+            {
+                Pid = reader.GetInt32(0),
+                State = reader.GetString(1),
+                Blockers = reader.IsDBNull(2) ? [] : reader.GetFieldValue<int[]>(2),
+            }, ct);
+
+        if (autovacuumEnabled == false)
+        {
+            issues.Add(new DatabaseHealthIssue(
+                DatabaseHealthIssueKeys.AutovacuumDisabled,
+                "Autovacuum desativado no PostgreSQL",
+                "critical",
+                1,
+                ["autovacuum = off (risco de bloat severo e wraparound de XID)"]));
+        }
+
+        if (blockedQueries.Count > 0)
+        {
+            issues.Add(new DatabaseHealthIssue(
+                DatabaseHealthIssueKeys.BlockedQueries,
+                "Consultas bloqueadas por locks",
+                "warning",
+                blockedQueries.Count,
+                blockedQueries.Take(MaxSamples)
+                    .Select(b => $"pid {b.Pid} ({b.State}) bloqueado por [{string.Join(", ", b.Blockers)}]")
+                    .ToList()));
+        }
+
+        if (maxConnections > 0 && connStats.Active >= (int)Math.Ceiling(maxConnections * 0.85d))
+        {
+            issues.Add(new DatabaseHealthIssue(
+                DatabaseHealthIssueKeys.ConnectionSaturation,
+                "Conexões próximas do limite (max_connections)",
+                "warning",
+                connStats.Active,
+                [$"{connStats.Active} ativas de {maxConnections} máximas"]));
+        }
+
         return new DatabaseHealthReport(
             generatedAt,
             databaseSize,
             tables.Sum(t => t.TotalBytes),
             tables,
-            issues);
+            issues,
+            cacheHitRatio,
+            connStats.Active,
+            connStats.IdleInTx,
+            maxConnections,
+            autovacuumEnabled,
+            activeVacuumWorkers,
+            blockedQueries.Count);
     }
 
     private sealed record FkRow(string Table, string Constraint, string Columns);
@@ -272,6 +362,38 @@ public sealed class DatabaseHealthService(
             cmd.CommandText = sql;
             var value = await cmd.ExecuteScalarAsync(ct);
             return value is null or DBNull ? null : Convert.ToInt64(value);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Diagnóstico do banco: consulta escalar falhou ({Sql}).", Trim(sql));
+            return null;
+        }
+    }
+
+    private async Task<double?> ScalarDoubleAsync(DbConnection connection, string sql, CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            var value = await cmd.ExecuteScalarAsync(ct);
+            return value is null or DBNull ? null : Convert.ToDouble(value);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Diagnóstico do banco: consulta escalar falhou ({Sql}).", Trim(sql));
+            return null;
+        }
+    }
+
+    private async Task<string?> ScalarStringAsync(DbConnection connection, string sql, CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            var value = await cmd.ExecuteScalarAsync(ct);
+            return value is null or DBNull ? null : Convert.ToString(value);
         }
         catch (Exception ex)
         {

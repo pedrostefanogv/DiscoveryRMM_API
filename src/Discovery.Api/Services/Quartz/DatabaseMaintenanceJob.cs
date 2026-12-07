@@ -51,7 +51,8 @@ public sealed class DatabaseMaintenanceJob : IJob
         var server = await serverRepo.GetOrCreateDefaultAsync();
 
         var settings = DatabaseMaintenanceSettings.Parse(server.RetentionSettingsJson);
-        if (!settings.Enabled)
+        var force = context.MergedJobDataMap.ContainsKey("force") && context.MergedJobDataMap.GetBoolean("force");
+        if (!settings.Enabled && !force)
         {
             logger.LogInformation("Database maintenance is disabled in RetentionSettings.");
             return;
@@ -64,11 +65,8 @@ public sealed class DatabaseMaintenanceJob : IJob
 
         var sizeBefore = await ScalarLongAsync(connection, "SELECT pg_database_size(current_database())", ct) ?? 0;
 
-        await ApplySessionSettingsAsync(connection, settings, ct);
-
         var tables = await DiscoverTablesAsync(connection, ct);
         var invalidIndexes = await DiscoverInvalidIndexesAsync(connection, ct);
-        var invalidIndexNames = invalidIndexes.Select(i => i.Index).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var foreignKeysWithoutIndex = settings.CreateMissingForeignKeyIndexes
             ? await DiscoverForeignKeysWithoutIndexAsync(connection, ct)
             : new List<ForeignKeyInfo>();
@@ -81,70 +79,88 @@ public sealed class DatabaseMaintenanceJob : IJob
         var neverVacuumed = targets.Where(t => t.IsNeverVacuumed).ToList();
 
         logger.LogInformation(
-            "Database maintenance: {Tables} tabelas descobertas ({NeverVacuumed} nunca vacuumadas), {Invalid} índices inválidos, {MissingFkIndexes} FKs sem índice. VacuumAnalyze={VA}, VacuumFull={VF}/{Scope}, Reindex={RI}/{RScope}, Analyze={AN}, Freeze={FZ}",
+            "Database maintenance: {Tables} tabelas descobertas ({NeverVacuumed} nunca vacuumadas), {Invalid} índices inválidos, {MissingFkIndexes} FKs sem índice. VacuumAnalyze={VA}, VacuumFull={VF}/{Scope}, Reindex={RI}/{RScope}, Analyze={AN}, Freeze={FZ}, Force={Force}",
             tables.Count, neverVacuumed.Count, invalidIndexes.Count, foreignKeysWithoutIndex.Count,
             settings.VacuumAnalyze, settings.VacuumFull, settings.VacuumFullScope,
-            settings.Reindex, settings.ReindexScope, settings.Analyze, settings.VacuumFreeze);
+            settings.Reindex, settings.ReindexScope, settings.Analyze, settings.VacuumFreeze, force);
 
         var operations = new List<MaintenanceOperation>();
         var fullyVacuumed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var analyzedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var createdForeignKeyIndexes = 0;
 
-        // ── Fase 1: tabelas NUNCA vacuumadas (garantia explícita) ───────────
-        // A manutenção tem de zerar o achado "nunca vacuumada" do diagnóstico,
-        // mesmo que a rotina leve esteja desligada na configuração.
-        var alreadyVacuumed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var table in neverVacuumed)
+        await ApplySessionSettingsAsync(connection, settings, ct);
+        try
         {
-            if (ct.IsCancellationRequested) break;
-            if (await RunOperationAsync(operations, connection, "vacuum-stale", table.Name,
-                    $"VACUUM (ANALYZE) {Quote(table.Name)}", logger, ct))
-                alreadyVacuumed.Add(table.Name);
-        }
-
-        // ── Fase 1b: VACUUM ANALYZE (rotina leve, não bloqueia escrita) ─────
-        if (settings.VacuumAnalyze)
-        {
-            foreach (var table in targets)
+            // ── Fase 1: tabelas NUNCA vacuumadas (garantia explícita) ───────────
+            // A manutenção tem de zerar o achado "nunca vacuumada" do diagnóstico,
+            // mesmo que a rotina leve esteja desligada na configuração.
+            var alreadyVacuumed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var table in neverVacuumed)
             {
                 if (ct.IsCancellationRequested) break;
-                if (alreadyVacuumed.Contains(table.Name)) continue;
-                await RunOperationAsync(operations, connection, "vacuum-analyze", table.Name,
-                    $"VACUUM (ANALYZE) {Quote(table.Name)}", logger, ct);
+                if (await RunOperationAsync(operations, connection, "vacuum-stale", table.Name,
+                        $"VACUUM (ANALYZE) {Quote(table.Name)}", logger, ct))
+                {
+                    alreadyVacuumed.Add(table.Name);
+                    analyzedTables.Add(table.Name);
+                }
             }
-        }
 
-        // ── Fase 2: VACUUM FULL (reescrita; só bloat ou escopo "all") ───────
-        if (settings.VacuumFull && settings.VacuumFullScope != DatabaseMaintenanceScopes.None)
-        {
-            var fullTargets = settings.VacuumFullScope == DatabaseMaintenanceScopes.All
-                ? targets
-                : targets.Where(t => t.DeadPercent >= settings.VacuumFullBloatPercent && t.DeadTuples >= 1_000).ToList();
-
-            foreach (var table in fullTargets)
+            // ── Fase 1b: VACUUM ANALYZE (rotina leve, não bloqueia escrita) ─────
+            if (settings.VacuumAnalyze)
             {
-                if (ct.IsCancellationRequested) break;
-                if (await RunOperationAsync(operations, connection, "vacuum-full", table.Name,
-                        $"VACUUM (FULL, ANALYZE) {Quote(table.Name)}", logger, ct))
-                    fullyVacuumed.Add(table.Name);
+                foreach (var table in targets)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (alreadyVacuumed.Contains(table.Name)) continue;
+                    if (await RunOperationAsync(operations, connection, "vacuum-analyze", table.Name,
+                            $"VACUUM (ANALYZE) {Quote(table.Name)}", logger, ct))
+                        analyzedTables.Add(table.Name);
+                }
             }
-        }
 
-        // ── Fase 3: VACUUM FREEZE (proteção contra wraparound de XID) ───────
-        if (settings.VacuumFreeze)
-        {
-            foreach (var table in targets)
+            // ── Fase 2: VACUUM FULL (reescrita; só bloat ou escopo "all") ───────
+            if (settings.VacuumFull && settings.VacuumFullScope != DatabaseMaintenanceScopes.None)
             {
-                if (ct.IsCancellationRequested) break;
-                if (table.XidAge < settings.FreezeMinXidAge) continue;
-                if (fullyVacuumed.Contains(table.Name)) continue; // FULL já congela
-                await RunOperationAsync(operations, connection, "vacuum-freeze", table.Name,
-                    $"VACUUM (FREEZE, ANALYZE) {Quote(table.Name)}", logger, ct);
-            }
-        }
+                var fullTargets = settings.VacuumFullScope == DatabaseMaintenanceScopes.All
+                    ? targets
+                    : targets.Where(t => t.DeadPercent >= settings.VacuumFullBloatPercent && t.DeadTuples >= 1_000).ToList();
 
-        // ── Fase 4: REINDEX (inválidos SEMPRE; "all" sob configuração) ──────
-        if (settings.ReindexScope != DatabaseReindexScopes.None)
-        {
+                foreach (var table in fullTargets)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (await RunOperationAsync(operations, connection, "vacuum-full", table.Name,
+                            $"VACUUM (FULL, ANALYZE) {Quote(table.Name)}", logger, ct))
+                    {
+                        fullyVacuumed.Add(table.Name);
+                        analyzedTables.Add(table.Name);
+                    }
+                }
+            }
+
+            // ── Fase 3: VACUUM FREEZE (proteção contra wraparound de XID) ───────
+            if (settings.VacuumFreeze)
+            {
+                foreach (var table in targets)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (table.XidAge < settings.FreezeMinXidAge) continue;
+                    if (fullyVacuumed.Contains(table.Name)) continue; // FULL já congela
+                    if (await RunOperationAsync(operations, connection, "vacuum-freeze", table.Name,
+                            $"VACUUM (FREEZE, ANALYZE) {Quote(table.Name)}", logger, ct))
+                        analyzedTables.Add(table.Name);
+                }
+            }
+
+            // ── Fase 4: REINDEX (inválidos SEMPRE; "all" sob configuração) ──────
+            if (invalidIndexes.Count > 0 && settings.ReindexScope == DatabaseReindexScopes.None)
+            {
+                logger.LogWarning(
+                    "REINDEX desligado, mas {Count} índice(s) inválido(s) serão reparados (integridade).",
+                    invalidIndexes.Count);
+            }
+
             foreach (var index in invalidIndexes)
             {
                 if (ct.IsCancellationRequested) break;
@@ -153,59 +169,57 @@ public sealed class DatabaseMaintenanceJob : IJob
                     plainSql: $"REINDEX INDEX {Quote(index.Index)}",
                     useConcurrently: settings.ReindexConcurrently, logger, ct);
             }
-        }
 
-        if (settings.Reindex && settings.ReindexScope == DatabaseReindexScopes.All)
-        {
-            foreach (var table in targets)
+            if (settings.Reindex && settings.ReindexScope == DatabaseReindexScopes.All)
             {
-                if (ct.IsCancellationRequested) break;
-                await RunReindexAsync(operations, connection, "reindex-table", table.Name,
-                    concurrentlySql: $"REINDEX TABLE CONCURRENTLY {Quote(table.Name)}",
-                    plainSql: $"REINDEX TABLE {Quote(table.Name)}",
-                    useConcurrently: settings.ReindexConcurrently, logger, ct);
-            }
-        }
-        else if (invalidIndexNames.Count > 0 && settings.ReindexScope == DatabaseReindexScopes.None)
-        {
-            logger.LogWarning(
-                "REINDEX desligado, mas {Count} índices inválidos foram reparados (integridade).",
-                invalidIndexNames.Count);
-        }
-
-        // ── Fase 4b: índices de FK ausentes (opt-in: muda schema) ───────────
-        var createdForeignKeyIndexes = 0;
-        if (settings.CreateMissingForeignKeyIndexes)
-        {
-            foreach (var fk in foreignKeysWithoutIndex)
-            {
-                if (ct.IsCancellationRequested) break;
-                if (fk.Columns.Length == 0 || fk.Columns.Any(c => !SafeIdentifier.IsMatch(c))) continue;
-
-                var indexName = BuildIndexName(settings.ForeignKeyIndexPrefix, fk.Table, fk.Columns);
-                var columns = string.Join(", ", fk.Columns.Select(Quote));
-                var ok = await RunOperationAsync(operations, connection, "create-fk-index", fk.Table,
-                    $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {Quote(indexName)} ON {Quote(fk.Table)} ({columns})",
-                    logger, ct);
-                if (ok) createdForeignKeyIndexes++;
+                foreach (var table in targets)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    await RunReindexAsync(operations, connection, "reindex-table", table.Name,
+                        concurrentlySql: $"REINDEX TABLE CONCURRENTLY {Quote(table.Name)}",
+                        plainSql: $"REINDEX TABLE {Quote(table.Name)}",
+                        useConcurrently: settings.ReindexConcurrently, logger, ct);
+                }
             }
 
-            logger.LogInformation(
-                "Database maintenance: {Created}/{Total} índices de FK ausentes criados.",
-                createdForeignKeyIndexes, foreignKeysWithoutIndex.Count);
-        }
-
-        // ── Fase 5: ANALYZE (só estatística velha) ──────────────────────────
-        if (settings.Analyze)
-        {
-            var staleBefore = DateTime.UtcNow.AddDays(-settings.AnalyzeStaleAfterDays);
-            foreach (var table in targets)
+            // ── Fase 4b: índices de FK ausentes (opt-in: muda schema) ───────────
+            if (settings.CreateMissingForeignKeyIndexes)
             {
-                if (ct.IsCancellationRequested) break;
-                if (table.LastAnalyzeUtc is { } last && last >= staleBefore) continue;
-                await RunOperationAsync(operations, connection, "analyze", table.Name,
-                    $"ANALYZE {Quote(table.Name)}", logger, ct);
+                foreach (var fk in foreignKeysWithoutIndex)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (fk.Columns.Length == 0 || fk.Columns.Any(c => !SafeIdentifier.IsMatch(c))) continue;
+
+                    var indexName = BuildIndexName(settings.ForeignKeyIndexPrefix, fk.Table, fk.Columns);
+                    var columns = string.Join(", ", fk.Columns.Select(Quote));
+                    var ok = await RunOperationAsync(operations, connection, "create-fk-index", fk.Table,
+                        $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {Quote(indexName)} ON {Quote(fk.Table)} ({columns})",
+                        logger, ct);
+                    if (ok) createdForeignKeyIndexes++;
+                }
+
+                logger.LogInformation(
+                    "Database maintenance: {Created}/{Total} índices de FK ausentes criados.",
+                    createdForeignKeyIndexes, foreignKeysWithoutIndex.Count);
             }
+
+            // ── Fase 5: ANALYZE (só estatística velha e ainda não analisada nesta execução) ──
+            if (settings.Analyze)
+            {
+                var staleBefore = DateTime.UtcNow.AddDays(-settings.AnalyzeStaleAfterDays);
+                foreach (var table in targets)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (analyzedTables.Contains(table.Name)) continue;
+                    if (table.LastAnalyzeUtc is { } last && last >= staleBefore) continue;
+                    await RunOperationAsync(operations, connection, "analyze", table.Name,
+                        $"ANALYZE {Quote(table.Name)}", logger, ct);
+                }
+            }
+        }
+        finally
+        {
+            await ResetSessionSettingsAsync(connection, logger);
         }
 
         var sizeAfter = await ScalarLongAsync(connection, "SELECT pg_database_size(current_database())", ct) ?? sizeBefore;
@@ -392,6 +406,22 @@ public sealed class DatabaseMaintenanceJob : IJob
         await ExecuteRawAsync(connection, $"SET maintenance_work_mem = '{settings.MaintenanceWorkMemMb}MB'", ct);
     }
 
+    private static async Task ResetSessionSettingsAsync(DbConnection connection, ILogger logger)
+    {
+        try
+        {
+            if (connection.State == ConnectionState.Open)
+            {
+                await ExecuteRawAsync(connection, "RESET lock_timeout", CancellationToken.None);
+                await ExecuteRawAsync(connection, "RESET maintenance_work_mem", CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Database maintenance: falha ao resetar parâmetros de sessão.");
+        }
+    }
+
     private static async Task<bool> RunOperationAsync(
         List<MaintenanceOperation> operations, DbConnection connection,
         string phase, string target, string sql, ILogger logger, CancellationToken ct)
@@ -417,7 +447,8 @@ public sealed class DatabaseMaintenanceJob : IJob
     /// <summary>
     /// REINDEX com fallback: <c>CONCURRENTLY</c> não é suportado em alguns casos
     /// (ex.: índice de tabela particionada). Se falhar, tenta a forma bloqueante
-    /// para não deixar o índice inválido sem reparo.
+    /// para não deixar o índice inválido sem reparo, sem poluir o resultado com
+    /// erro falso quando o fallback resolve.
     /// </summary>
     private static async Task RunReindexAsync(
         List<MaintenanceOperation> operations, DbConnection connection,
@@ -430,14 +461,29 @@ public sealed class DatabaseMaintenanceJob : IJob
             return;
         }
 
-        if (!await RunOperationAsync(operations, connection, phase, target, concurrentlySql, logger, ct))
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await ExecuteRawAsync(connection, concurrentlySql, ct);
+            sw.Stop();
+            operations.Add(new MaintenanceOperation(phase, target, true, sw.ElapsedMilliseconds, null));
+            logger.LogDebug("Database maintenance: {Phase} {Target} ok em {Ms}ms.", phase, target, sw.ElapsedMilliseconds);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            logger.LogWarning(ex, "Database maintenance: {Phase} CONCURRENTLY para {Target} falhou; tentando fallback.", phase, target);
             await RunOperationAsync(operations, connection, phase + "-fallback", target, plainSql, logger, ct);
+        }
     }
 
     private static async Task ExecuteRawAsync(DbConnection connection, string sql, CancellationToken ct)
     {
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = sql;
+        // Operações DDL/VACUUM/REINDEX em tabelas grandes podem exceder 30s;
+        // o lock_timeout da sessão continua protegendo contra travamentos.
+        cmd.CommandTimeout = 0;
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

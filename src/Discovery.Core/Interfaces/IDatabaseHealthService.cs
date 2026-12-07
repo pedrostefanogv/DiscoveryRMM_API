@@ -34,7 +34,14 @@ public sealed record DatabaseHealthReport(
     long DatabaseSizeBytes,
     long TotalTableSizeBytes,
     IReadOnlyList<DatabaseTableStat> Tables,
-    IReadOnlyList<DatabaseHealthIssue> Issues);
+    IReadOnlyList<DatabaseHealthIssue> Issues,
+    double? CacheHitRatioPercent = null,
+    int ActiveConnections = 0,
+    int IdleInTransactionConnections = 0,
+    int MaxConnections = 0,
+    bool? AutovacuumEnabled = null,
+    int ActiveVacuumWorkers = 0,
+    int BlockedQueriesCount = 0);
 
 /// <summary>
 /// Chaves estáveis das constatações de saúde física, usadas pela tela de
@@ -51,6 +58,9 @@ public static class DatabaseHealthIssueKeys
     public const string XidAge = "xid-age";
     public const string LongRunningTransactions = "long-running-transactions";
     public const string NeverVacuumed = "never-vacuumed";
+    public const string BlockedQueries = "blocked-queries";
+    public const string AutovacuumDisabled = "autovacuum-disabled";
+    public const string ConnectionSaturation = "connection-saturation";
 }
 
 /// <summary>

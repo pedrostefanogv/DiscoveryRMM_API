@@ -76,6 +76,9 @@ public class RetentionSettings
     /// <summary>Grace period after soft delete before hard delete. Default: 30.</summary>
     public int AiChatGraceDays { get; set; } = 30;
 
+    /// <summary>Days to keep database maintenance run history. Default: 180.</summary>
+    public int MaintenanceRunRetentionDays { get; set; } = 180;
+
     // ── Database Maintenance ──
 
     public DatabaseMaintenanceSettings? DatabaseMaintenance { get; set; }
@@ -189,6 +192,9 @@ public class DatabaseMaintenanceSettings
     /// <summary>Prefixo dos índices de FK criados. Default: "ix".</summary>
     public string ForeignKeyIndexPrefix { get; set; } = "ix";
 
+    private static readonly System.Text.RegularExpressions.Regex SafePrefixRegex =
+        new("^[a-z_][a-z0-9_]*$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     /// <summary>
     /// Normaliza os valores para faixas seguras. Nunca lança: configuração
     /// corrompida cai no default do campo.
@@ -206,9 +212,10 @@ public class DatabaseMaintenanceSettings
         LockTimeoutSeconds = Math.Clamp(LockTimeoutSeconds, 0, 3600);
         MaintenanceWorkMemMb = Math.Clamp(MaintenanceWorkMemMb, 16, 4096);
         MaxTablesPerRun = Math.Max(0, MaxTablesPerRun);
-        ForeignKeyIndexPrefix = string.IsNullOrWhiteSpace(ForeignKeyIndexPrefix)
-            ? "ix"
+        var trimmedPrefix = string.IsNullOrWhiteSpace(ForeignKeyIndexPrefix)
+            ? string.Empty
             : ForeignKeyIndexPrefix.Trim().ToLowerInvariant();
+        ForeignKeyIndexPrefix = SafePrefixRegex.IsMatch(trimmedPrefix) ? trimmedPrefix : "ix";
         return this;
     }
 

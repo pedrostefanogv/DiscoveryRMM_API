@@ -114,4 +114,20 @@ public class DatabaseMaintenanceSettingsTests
         Assert.That(settings.CreateMissingForeignKeyIndexes, Is.True);
         Assert.That(settings.ForeignKeyIndexPrefix, Is.EqualTo("idx_fk"));
     }
+
+    [Test]
+    public void Parse_WithUnsafeForeignKeyIndexPrefix_FallsBackToDefault()
+    {
+        var json = """
+            {
+              "databaseMaintenance": {
+                "foreignKeyIndexPrefix": "ix-bad; DROP TABLE tickets"
+              }
+            }
+            """;
+
+        var settings = DatabaseMaintenanceSettings.Parse(json);
+
+        Assert.That(settings.ForeignKeyIndexPrefix, Is.EqualTo("ix"));
+    }
 }
