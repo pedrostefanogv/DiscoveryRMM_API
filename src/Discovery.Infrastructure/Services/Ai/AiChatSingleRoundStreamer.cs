@@ -224,6 +224,8 @@ public class AiChatSingleRoundStreamer
         // emitido, o agent exibia a mensagem genérica e o servidor persistia
         // uma resposta que o usuário nunca viu).
         bool anyTokenYielded = false;
+        bool needsRoundSeparator = false;
+        bool lastEmittedEndsWithNewline = false;
         // B16-r2: erro estruturado do provider (objeto "error" no stream do LLM).
         string? providerError = null;
 
@@ -337,8 +339,15 @@ public class AiChatSingleRoundStreamer
                         var safeToken = streamFilter.Push(evt.Content);
                         if (!string.IsNullOrEmpty(safeToken))
                         {
+                            if (needsRoundSeparator)
+                            {
+                                if (!safeToken.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                                    yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                                needsRoundSeparator = false;
+                            }
                             yield return new AiChatStreamChunk(Type: "token", Content: safeToken);
                             anyTokenYielded = true;
+                            lastEmittedEndsWithNewline = safeToken.EndsWith('\n');
                         }
                     }
                     else if (evt.Type == "tool_calls" && evt.ToolCalls is { Count: > 0 })
@@ -411,6 +420,9 @@ public class AiChatSingleRoundStreamer
 
                             var toolResult = await _mcpToolExecutor.ExecuteAsync(toolCall.Name, toolCall.ArgumentsJson,
                                 scopeClientId, scopeSiteId, agentId, aiSettings, null, departmentId, session.Id, ct);
+
+                            yield return new AiChatStreamChunk(Type: "tool_result",
+                                ToolCallId: toolCall.Id, ToolName: toolCall.Name, ToolResult: toolResult);
 
                             if (toolCall.Name == "knowledge_search" && toolResult.Contains("\"found\":false"))
                                 consecutiveEmptyKbSearches++;
@@ -496,9 +508,18 @@ public class AiChatSingleRoundStreamer
                 var tailSafe = streamFilter.Flush();
                 if (!string.IsNullOrEmpty(tailSafe))
                 {
+                    if (needsRoundSeparator)
+                    {
+                        if (!tailSafe.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                            yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                        needsRoundSeparator = false;
+                    }
                     yield return new AiChatStreamChunk(Type: "token", Content: tailSafe);
                     anyTokenYielded = true;
+                    lastEmittedEndsWithNewline = tailSafe.EndsWith('\n');
                 }
+                if (hasToolCalls && anyTokenYielded)
+                    needsRoundSeparator = true;
             }
             else
             {
@@ -508,15 +529,29 @@ public class AiChatSingleRoundStreamer
                     var safeToken = streamFilter.Push(token);
                     if (!string.IsNullOrEmpty(safeToken))
                     {
+                        if (needsRoundSeparator)
+                        {
+                            if (!safeToken.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                                yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                            needsRoundSeparator = false;
+                        }
                         yield return new AiChatStreamChunk(Type: "token", Content: safeToken);
                         anyTokenYielded = true;
+                        lastEmittedEndsWithNewline = safeToken.EndsWith('\n');
                     }
                 }
                 var tailSafe = streamFilter.Flush();
                 if (!string.IsNullOrEmpty(tailSafe))
                 {
+                    if (needsRoundSeparator)
+                    {
+                        if (!tailSafe.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                            yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                        needsRoundSeparator = false;
+                    }
                     yield return new AiChatStreamChunk(Type: "token", Content: tailSafe);
                     anyTokenYielded = true;
+                    lastEmittedEndsWithNewline = tailSafe.EndsWith('\n');
                 }
             }
 

@@ -77,7 +77,7 @@ public class KnowledgeMcpTool(
         // ── Tentativa de busca híbrida (semântica + keyword com RRF) ──
         try
         {
-            var embedding = await embeddingProvider.GenerateEmbeddingAsync(
+            var embedding = await embeddingProvider.GenerateQueryEmbeddingAsync(
                 query,
                 settings.EmbeddingModel,
                 embApiKey,

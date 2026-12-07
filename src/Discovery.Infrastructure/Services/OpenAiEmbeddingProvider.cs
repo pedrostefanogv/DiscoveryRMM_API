@@ -73,7 +73,32 @@ public class OpenAiEmbeddingProvider : IEmbeddingProvider
             : AIIntegrationSettings.OpenAiDefaultBaseUrl;
     }
 
-    public async Task<float[]> GenerateEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default)
+    internal static string BuildEmbeddingRequestBody(string model, object input, string inputType = "document")
+    {
+        if (model.Contains("perplexity", StringComparison.OrdinalIgnoreCase))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                model,
+                input,
+                input_type = inputType
+            });
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            model,
+            input
+        });
+    }
+
+    public Task<float[]> GenerateEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default)
+        => GenerateEmbeddingInternalAsync(text, "document", modelOverride, apiKeyOverride, baseUrlOverride, ct);
+
+    public Task<float[]> GenerateQueryEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default)
+        => GenerateEmbeddingInternalAsync(text, "query", modelOverride, apiKeyOverride, baseUrlOverride, ct);
+
+    private async Task<float[]> GenerateEmbeddingInternalAsync(string text, string inputType, string? modelOverride, string? apiKeyOverride, string? baseUrlOverride, CancellationToken ct)
     {
         var embeddingModel = string.IsNullOrWhiteSpace(modelOverride)
             ? DefaultEmbeddingModel
@@ -85,11 +110,7 @@ public class OpenAiEmbeddingProvider : IEmbeddingProvider
         // Trunca texto se muito longo (segurança)
         var input = text.Length > MaxInputChars ? text[..MaxInputChars] : text;
 
-        var requestBody = JsonSerializer.Serialize(new
-        {
-            model = embeddingModel,
-            input
-        });
+        var requestBody = BuildEmbeddingRequestBody(embeddingModel, input, inputType);
 
         var resolvedBaseUrl = ResolveEmbeddingBaseUrl(baseUrlOverride, apiKeyOverride);
 
@@ -159,11 +180,7 @@ public class OpenAiEmbeddingProvider : IEmbeddingProvider
             .Select(t => t.Length > MaxInputChars ? t[..MaxInputChars] : t)
             .ToList();
 
-        var requestBody = JsonSerializer.Serialize(new
-        {
-            model = embeddingModel,
-            input = truncated
-        });
+        var requestBody = BuildEmbeddingRequestBody(embeddingModel, truncated, "document");
 
         var resolvedBaseUrl = ResolveEmbeddingBaseUrl(baseUrlOverride, apiKeyOverride);
 

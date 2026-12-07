@@ -113,6 +113,7 @@ public class McpToolExecutor : IMcpToolExecutor
     private readonly IConfigurationResolver? _configurationResolver;
     private readonly IRedisService? _redis;
     private readonly IMcpToolAuditService? _auditService;
+    private readonly ITicketQueryService? _ticketQueryService;
 
     private readonly ConcurrentDictionary<string, Func<McpToolCallContext, Task<string>>> _handlers = new(StringComparer.OrdinalIgnoreCase);
 
@@ -138,7 +139,8 @@ public class McpToolExecutor : IMcpToolExecutor
         ILogger<McpToolExecutor> logger,
         IConfigurationResolver? configurationResolver = null,
         IRedisService? redis = null,
-        IMcpToolAuditService? auditService = null)
+        IMcpToolAuditService? auditService = null,
+        ITicketQueryService? ticketQueryService = null)
     {
         _policyRepo = policyRepo;
         _knowledgeMcpTool = knowledgeMcpTool;
@@ -151,6 +153,7 @@ public class McpToolExecutor : IMcpToolExecutor
         _configurationResolver = configurationResolver;
         _redis = redis;
         _auditService = auditService;
+        _ticketQueryService = ticketQueryService;
 
         // Handlers padrão da KB: busca por assunto + catálogo.
         RegisterHandler("knowledge_search", HandleKnowledgeSearchAsync);
@@ -234,7 +237,7 @@ public class McpToolExecutor : IMcpToolExecutor
     public void RegisterHandler(string toolName, Func<McpToolCallContext, Task<string>> handler)
     {
         _handlers[toolName] = handler;
-        _logger.LogInformation("MCP tool handler registrado: {ToolName}", toolName);
+        _logger.LogDebug("MCP tool handler registrado: {ToolName}", toolName);
     }
 
     public async Task<string> ExecuteAsync(
@@ -1405,17 +1408,31 @@ public class McpToolExecutor : IMcpToolExecutor
         if (limit < 1) limit = 1;
         if (limit > 50) limit = 50;
 
-        var res = await _mediator.Send(new ListTicketsQuery(new TicketFilterQuery(
+        var filter = new TicketFilterQuery(
             ClientId: ctx.ClientId.Value,
             AgentId: ctx.AgentId.Value,
             IsClosed: isClosed,
             Text: string.IsNullOrWhiteSpace(text) ? null : text.Trim(),
-            Limit: limit)), ctx.CancellationToken);
+            Limit: limit,
+            HasGlobalAccess: false,
+            AllowedClientIds: [ctx.ClientId.Value]);
 
-        if (!res.IsSuccess)
-            return JsonSerializer.Serialize(new { error = res.Errors.FirstOrDefault()?.Message ?? "Falha ao listar chamados." });
-
-        var page = res.Value!;
+        CursorPageDto<Discovery.Core.Cqrs.Tickets.Dtos.TicketListItemDto> page;
+        if (_ticketQueryService is not null)
+        {
+            // Chat do agente não tem UserId humano no ScopeContext; consultar o
+            // ITicketQueryService diretamente evita que ListTicketsQueryHandler
+            // aplique RLS de usuário (UserId=null -> página vazia) mantendo
+            // isolamento explícito por ClientId + AgentId.
+            page = await _ticketQueryService.ListTicketsAsync(filter, ctx.CancellationToken);
+        }
+        else
+        {
+            var res = await _mediator.Send(new ListTicketsQuery(filter), ctx.CancellationToken);
+            if (!res.IsSuccess)
+                return JsonSerializer.Serialize(new { error = res.Errors.FirstOrDefault()?.Message ?? "Falha ao listar chamados." });
+            page = res.Value!;
+        }
         var items = page.Items.Select(t => new
         {
             id = t.Id,

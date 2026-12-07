@@ -63,10 +63,35 @@ public class AiModelCatalogService : IAiModelCatalogService
         CancellationToken ct = default)
     {
         var resolved = await _credentialResolver.ResolveAsync(clientId, siteId, ct);
-        var provider = !string.IsNullOrWhiteSpace(request.Provider) ? request.Provider : resolved?.Provider ?? "openai";
-
-        var baseUrl = resolved?.BaseUrl ?? ResolveDefaultBaseUrl(provider);
         var apiKey = resolved?.ApiKey;
+        var rawBaseUrl = resolved?.BaseUrl;
+        var provider = !string.IsNullOrWhiteSpace(request.Provider)
+            ? request.Provider
+            : resolved?.Provider ?? AIIntegrationSettings.ProviderOpenAi;
+
+        var isOpenRouterCredential = !string.IsNullOrWhiteSpace(apiKey)
+            && apiKey.StartsWith("sk-or-", StringComparison.OrdinalIgnoreCase);
+        var isOpenRouterBaseUrl = !string.IsNullOrWhiteSpace(rawBaseUrl)
+            && rawBaseUrl.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase);
+
+        if (string.IsNullOrWhiteSpace(request.Provider) && (isOpenRouterCredential || isOpenRouterBaseUrl))
+        {
+            provider = AIIntegrationSettings.ProviderOpenRouter;
+        }
+
+        string baseUrl;
+        if (string.Equals(provider, AIIntegrationSettings.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = OpenAiProvider.IsUsableOpenRouterBaseUrl(rawBaseUrl)
+                ? rawBaseUrl!
+                : AIIntegrationSettings.OpenRouterDefaultBaseUrl;
+        }
+        else
+        {
+            baseUrl = !string.IsNullOrWhiteSpace(rawBaseUrl)
+                ? rawBaseUrl
+                : ResolveDefaultBaseUrl(provider);
+        }
 
         var cacheKey = BuildCacheKey(provider, apiKey);
         var memCacheKey = $"ai_model_catalog:{cacheKey}";

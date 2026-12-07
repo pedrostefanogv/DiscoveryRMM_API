@@ -473,6 +473,8 @@ public class AiChatMultiRoundStreamer
         bool hasToolCalls = false;
         // B16: rastreia se algum token visível já foi transmitido ao cliente.
         bool anyTokenYielded = false;
+        bool needsRoundSeparator = false;
+        bool lastEmittedEndsWithNewline = false;
         // B16-r2: erro estruturado do provider (objeto "error" no stream do LLM).
         string? providerError = null;
         var agentToolCallNames = new HashSet<string>(agentTools?.Select(at => at.Name) ?? [], StringComparer.OrdinalIgnoreCase);
@@ -566,8 +568,15 @@ public class AiChatMultiRoundStreamer
                         var safeToken = streamFilter.Push(evt.Content);
                         if (!string.IsNullOrEmpty(safeToken))
                         {
+                            if (needsRoundSeparator)
+                            {
+                                if (!safeToken.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                                    yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                                needsRoundSeparator = false;
+                            }
                             yield return new AiChatStreamChunk(Type: "token", Content: safeToken);
                             anyTokenYielded = true;
+                            lastEmittedEndsWithNewline = safeToken.EndsWith('\n');
                         }
                     }
                     else if (evt.Type == "tool_calls" && evt.ToolCalls is { Count: > 0 })
@@ -601,6 +610,8 @@ public class AiChatMultiRoundStreamer
                                             traceId, tc.Name, errCount, AiChatCapabilityResolver.Shorten(tc.ArgumentsJson, 300));
                                         contentBuilder.Clear();
                                         hasToolCalls = false;
+                                        if (anyTokenYielded)
+                                            needsRoundSeparator = true;
                                         goto streamMultiRoundDone;
                                     }
                                     llmMessages.Add(new LlmMessage("tool", errorJson!, tc.Id, tc.Name));
@@ -642,7 +653,7 @@ public class AiChatMultiRoundStreamer
                                         "[{TraceId}] Tool {ToolName} falhou por indisponibilidade LOCAL do canal de gravação (retryable=false) — encerrando o loop de ferramentas do turno",
                                         traceId, tc.Name);
                                 }
-                                yield return new AiChatStreamChunk(Type: "tool_result", ToolCallId: tc.Id, ToolResult: toolResult);
+                                yield return new AiChatStreamChunk(Type: "tool_result", ToolCallId: tc.Id, ToolName: tc.Name, ToolResult: toolResult);
                                 llmMessages.Add(new LlmMessage("tool", toolResult, tc.Id, tc.Name));
                                 // B14: sucesso reseta o contador de erros da tool.
                                 consecutiveToolErrors.Remove(tc.Name);
@@ -789,9 +800,18 @@ public class AiChatMultiRoundStreamer
                 var tailSafe = streamFilter.Flush();
                 if (!string.IsNullOrEmpty(tailSafe))
                 {
+                    if (needsRoundSeparator)
+                    {
+                        if (!tailSafe.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                            yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                        needsRoundSeparator = false;
+                    }
                     yield return new AiChatStreamChunk(Type: "token", Content: tailSafe);
                     anyTokenYielded = true;
+                    lastEmittedEndsWithNewline = tailSafe.EndsWith('\n');
                 }
+                if (hasToolCalls && anyTokenYielded)
+                    needsRoundSeparator = true;
             }
 
             // budgetExhausted: garante que o while rode o round sem tools mesmo
@@ -954,15 +974,29 @@ public class AiChatMultiRoundStreamer
                     var safeToken = synthFilter.Push(token);
                     if (!string.IsNullOrEmpty(safeToken))
                     {
+                        if (needsRoundSeparator)
+                        {
+                            if (!safeToken.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                                yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                            needsRoundSeparator = false;
+                        }
                         yield return new AiChatStreamChunk(Type: "token", Content: safeToken);
                         anyTokenYielded = true;
+                        lastEmittedEndsWithNewline = safeToken.EndsWith('\n');
                     }
                 }
                 var synthTail = synthFilter.Flush();
                 if (!string.IsNullOrEmpty(synthTail))
                 {
+                    if (needsRoundSeparator)
+                    {
+                        if (!synthTail.StartsWith('\n') && !lastEmittedEndsWithNewline)
+                            yield return new AiChatStreamChunk(Type: "token", Content: "\n\n");
+                        needsRoundSeparator = false;
+                    }
                     yield return new AiChatStreamChunk(Type: "token", Content: synthTail);
                     anyTokenYielded = true;
+                    lastEmittedEndsWithNewline = synthTail.EndsWith('\n');
                 }
                 fullContent = contentBuilder.ToString();
                 // A pergunta de autorização é uma única chamada: não repete em loop.

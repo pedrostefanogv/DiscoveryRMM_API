@@ -95,7 +95,7 @@ public class KnowledgeSearchService(
 
             var embBaseUrl = string.IsNullOrWhiteSpace(settings.EmbeddingBaseUrl) ? settings.BaseUrl : settings.EmbeddingBaseUrl;
             var embApiKey = string.IsNullOrWhiteSpace(settings.EmbeddingApiKey) ? settings.ApiKey : settings.EmbeddingApiKey;
-            var embedding = await embeddingProvider.GenerateEmbeddingAsync(query, settings.EmbeddingModel, embApiKey, embBaseUrl, ct);
+            var embedding = await embeddingProvider.GenerateQueryEmbeddingAsync(query, settings.EmbeddingModel, embApiKey, embBaseUrl, ct);
             var vector = new Vector(embedding);
 
             var chunks = request.UseUserScope

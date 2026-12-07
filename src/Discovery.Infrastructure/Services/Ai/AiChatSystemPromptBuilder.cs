@@ -462,7 +462,7 @@ Leia code, scope e retryable SEMPRE que uma ferramenta retornar erro. A resposta
 
             var embBaseUrl = string.IsNullOrWhiteSpace(aiSettings.EmbeddingBaseUrl) ? aiSettings.BaseUrl : aiSettings.EmbeddingBaseUrl;
             var embApiKey = string.IsNullOrWhiteSpace(aiSettings.EmbeddingApiKey) ? aiSettings.ApiKey : aiSettings.EmbeddingApiKey;
-            var embedding = await _embeddingProvider.GenerateEmbeddingAsync(
+            var embedding = await _embeddingProvider.GenerateQueryEmbeddingAsync(
                 userMessage, aiSettings.EmbeddingModel, embApiKey, embBaseUrl, ct);
             var kbChunks = await _chunkRepository.SearchSemanticAsync(
                 new Pgvector.Vector(embedding),

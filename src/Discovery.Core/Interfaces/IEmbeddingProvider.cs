@@ -9,6 +9,14 @@ public interface IEmbeddingProvider
     Task<float[]> GenerateEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default);
 
     /// <summary>
+    /// Gera embedding de texto para consulta/busca semântica.
+    /// Provedores como Perplexity exigem <c>input_type = "query"</c> em buscas
+    /// e <c>"document"</c> na indexação.
+    /// </summary>
+    Task<float[]> GenerateQueryEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default)
+        => GenerateEmbeddingAsync(text, modelOverride, apiKeyOverride, baseUrlOverride, ct);
+
+    /// <summary>
     /// Gera embeddings em batch (um vetor por string de input).
     /// Muito mais eficiente que chamar GenerateEmbeddingAsync individualmente.
     /// </summary>
