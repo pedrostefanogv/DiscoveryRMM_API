@@ -7,6 +7,7 @@ public class LoginRequestDto
     /// <summary>Login (username) ou email do usuário.</summary>
     public string LoginOrEmail { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
+    public string? CaptchaToken { get; set; }
 }
 
 public class LoginResponseDto

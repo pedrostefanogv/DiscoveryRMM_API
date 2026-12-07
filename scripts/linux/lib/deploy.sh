@@ -239,6 +239,8 @@ publish_site() {
     VITE_NATS_URL="$DISCOVERY_SITE_NATS_URL" \
     VITE_NATS_AUTH_MODE="$DISCOVERY_SITE_NATS_AUTH_MODE" \
     VITE_AGENT_OFFLINE_FALLBACK_MS="${DISCOVERY_SITE_AGENT_OFFLINE_FALLBACK_MS:-60000}" \
+    VITE_TURNSTILE_ENABLED="$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )" \
+    VITE_TURNSTILE_SITE_KEY="${TURNSTILE_SITE_KEY:-}" \
     npm --prefix "$DISCOVERY_SITE_SOURCE" run build
 
   if ! sudo -u discovery-api test -f "$DISCOVERY_SITE_SOURCE/dist/index.html"; then
@@ -585,6 +587,12 @@ write_environment_file() {
   # deixariam de valer (o provedor passaria a responder 401/403).
   resolve_vapid_push_config "${fido2_server_domain:-}"
 
+  # Cloudflare Turnstile: preserva configuracao existente e resolve hostnames permitidos.
+  load_existing_turnstile_defaults
+  normalize_turnstile_settings
+  local turnstile_hostname_lines; turnstile_hostname_lines="$(build_turnstile_allowed_hostnames_lines)"
+  [[ -n "$turnstile_hostname_lines" ]] && turnstile_hostname_lines+=$'\n'
+
   # Backup do env anterior ANTES de sobrescrever: o arquivo agora guarda o par
   # VAPID, entao "backup de tudo junto" precisa incluir as chaves. A retencao no
   # fim da funcao mantem apenas os DISCOVERY_KEEP_ENV_BACKUPS mais recentes.
@@ -810,7 +818,16 @@ ObjectStorage__UsePathStyle=true
 ObjectStorage__SslVerify=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
 ObjectStorage__UrlTtlHours=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
 # <<< DISCOVERY_OBJECT_STORAGE_END
-EOF
+# ── Cloudflare Turnstile (CAPTCHA no login) ────────────────────────────────
+TURNSTILE_ENABLED=${TURNSTILE_ENABLED:-0}
+TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
+TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
+TURNSTILE_ALLOWED_HOSTNAMES=${TURNSTILE_ALLOWED_HOSTNAMES:-}
+Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )
+Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
+Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
+Security__Turnstile__ExpectedAction=login
+${turnstile_hostname_lines}EOF
 
   sudo chmod 640 /etc/discovery-api/discovery.env
   sudo chown root:discovery-api /etc/discovery-api/discovery.env
@@ -1641,6 +1658,127 @@ EOF
   rm -f "$tmp_file"
   log "Variaveis RemoteAccess atualizadas no $env_file"
 }
+
+load_existing_turnstile_defaults() {
+  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
+  if ! sudo test -f "$env_file" 2>/dev/null; then
+    return 0
+  fi
+
+  local existing_enabled existing_site_key existing_secret_key existing_hostnames
+  existing_enabled="$(sudo awk -F= '/^TURNSTILE_ENABLED=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  if [[ -z "$existing_enabled" ]]; then
+    existing_enabled="$(sudo awk -F= '/^Security__Turnstile__Enabled=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  fi
+  existing_site_key="$(sudo awk -F= '/^TURNSTILE_SITE_KEY=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  if [[ -z "$existing_site_key" ]]; then
+    existing_site_key="$(sudo awk -F= '/^Security__Turnstile__SiteKey=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  fi
+  existing_secret_key="$(sudo awk -F= '/^TURNSTILE_SECRET_KEY=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  if [[ -z "$existing_secret_key" ]]; then
+    existing_secret_key="$(sudo awk -F= '/^Security__Turnstile__SecretKey=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+  fi
+  existing_hostnames="$(sudo awk -F= '/^TURNSTILE_ALLOWED_HOSTNAMES=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+
+  if [[ -z "${TURNSTILE_ENABLED:-}" && -n "$existing_enabled" ]]; then
+    TURNSTILE_ENABLED="$existing_enabled"
+  fi
+  if [[ -z "${TURNSTILE_SITE_KEY:-}" && -n "$existing_site_key" ]]; then
+    TURNSTILE_SITE_KEY="$existing_site_key"
+  fi
+  if [[ -z "${TURNSTILE_SECRET_KEY:-}" && -n "$existing_secret_key" ]]; then
+    TURNSTILE_SECRET_KEY="$existing_secret_key"
+  fi
+  if [[ -z "${TURNSTILE_ALLOWED_HOSTNAMES:-}" && -n "$existing_hostnames" ]]; then
+    TURNSTILE_ALLOWED_HOSTNAMES="$existing_hostnames"
+  fi
+}
+
+build_turnstile_allowed_hostnames_lines() {
+  local -a hosts=()
+  local raw_entry="" normalized=""
+
+  if [[ -n "${TURNSTILE_ALLOWED_HOSTNAMES:-}" ]]; then
+    IFS=',' read -r -a _explicit_hosts <<< "$TURNSTILE_ALLOWED_HOSTNAMES"
+    for raw_entry in "${_explicit_hosts[@]}"; do
+      normalized="$(normalize_host_without_scheme "$raw_entry")"
+      normalized="${normalized%%:*}"
+      [[ -n "$normalized" ]] || continue
+      if [[ ! " ${hosts[*]} " =~ " ${normalized} " ]]; then
+        hosts+=("$normalized")
+      fi
+    done
+  else
+    local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
+    local ext_host="${EXTERNAL_API_HOST:-}"
+    local int_host="${INTERNAL_API_HOST:-}"
+    local fido2_host="${DISCOVERY_FIDO2_SERVER_DOMAIN:-}"
+    if sudo test -f "$env_file" 2>/dev/null; then
+      [[ -z "$ext_host" ]] && ext_host="$(sudo awk -F= '/^EXTERNAL_API_HOST=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+      [[ -z "$int_host" ]] && int_host="$(sudo awk -F= '/^INTERNAL_API_HOST=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+      [[ -z "$fido2_host" ]] && fido2_host="$(sudo awk -F= '/^DISCOVERY_FIDO2_SERVER_DOMAIN=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+    fi
+    if [[ -z "$fido2_host" ]] && declare -F resolve_fido2_server_domain >/dev/null 2>&1; then
+      fido2_host="$(resolve_fido2_server_domain 2>/dev/null || true)"
+    fi
+
+    for raw_entry in "$ext_host" "$int_host" "$fido2_host"; do
+      normalized="$(normalize_host_without_scheme "$raw_entry")"
+      normalized="${normalized%%:*}"
+      [[ -n "$normalized" ]] || continue
+      [[ "$normalized" == "localhost" || "$normalized" == "127.0.0.1" ]] && continue
+      if [[ ! " ${hosts[*]} " =~ " ${normalized} " ]]; then
+        hosts+=("$normalized")
+      fi
+    done
+  fi
+
+  local out="" i=0 h=""
+  for h in "${hosts[@]}"; do
+    out+="Security__Turnstile__AllowedHostnames__${i}=${h}"$'\n'
+    i=$((i + 1))
+  done
+  printf '%s' "$out"
+}
+
+update_turnstile_environment_file() {
+  local skip_load="${1:-0}"
+  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
+  if ! sudo test -f "$env_file"; then
+    log "Arquivo $env_file nao encontrado. Pulando atualizacao de variaveis Turnstile da API."
+    return 0
+  fi
+
+  if [[ "$skip_load" != "1" ]]; then
+    load_existing_turnstile_defaults
+  fi
+  normalize_turnstile_settings
+
+  local turnstile_hostname_lines
+  turnstile_hostname_lines="$(build_turnstile_allowed_hostnames_lines)"
+  [[ -n "$turnstile_hostname_lines" ]] && turnstile_hostname_lines+=$'\n'
+
+  local tmp_file; tmp_file="$(mktemp)"
+  set +e
+  sudo awk '!/^TURNSTILE_/ && !/^Security__Turnstile__/ && !/^# ── Cloudflare Turnstile \(CAPTCHA no login\)/' "$env_file" > "$tmp_file" 2>/dev/null
+  set -e
+
+  cat >> "$tmp_file" <<EOF
+# ── Cloudflare Turnstile (CAPTCHA no login) ────────────────────────────────
+TURNSTILE_ENABLED=${TURNSTILE_ENABLED:-0}
+TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
+TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
+TURNSTILE_ALLOWED_HOSTNAMES=${TURNSTILE_ALLOWED_HOSTNAMES:-}
+Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )
+Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
+Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
+Security__Turnstile__ExpectedAction=login
+${turnstile_hostname_lines}EOF
+
+  sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
+  rm -f "$tmp_file"
+  log "Variaveis Cloudflare Turnstile atualizadas no $env_file"
+}
 # Persiste as variaveis do object storage no discovery.env (modo UPDATE).
 # Segue o padrao do update_remote_access_environment_file: filtra as linhas do
 # bloco e reescreve, para nao duplicar chaves a cada execucao.
@@ -1710,7 +1848,16 @@ ObjectStorage__UsePathStyle=true
 ObjectStorage__SslVerify=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
 ObjectStorage__UrlTtlHours=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
 # <<< DISCOVERY_OBJECT_STORAGE_END
-EOF
+# ── Cloudflare Turnstile (CAPTCHA no login) ────────────────────────────────
+TURNSTILE_ENABLED=${TURNSTILE_ENABLED:-0}
+TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
+TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
+TURNSTILE_ALLOWED_HOSTNAMES=${TURNSTILE_ALLOWED_HOSTNAMES:-}
+Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )
+Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
+Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
+Security__Turnstile__ExpectedAction=login
+${turnstile_hostname_lines}EOF
 
   # Idempotencia: se o bloco gerado e byte-identico ao arquivo atual, nao
   # regrava (o update chama esta funcao em toda execucao). `cmp` e coreutils;

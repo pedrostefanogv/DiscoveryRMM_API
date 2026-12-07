@@ -4,6 +4,7 @@ using Discovery.Core.Cqrs.Mfa;
 using Discovery.Core.DTOs.Auth;
 using Discovery.Core.DTOs.Mfa;
 using Discovery.Core.Interfaces.Auth;
+using Discovery.Core.Interfaces.Security;
 using Discovery.Api.Filters;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
@@ -13,10 +14,11 @@ namespace Discovery.Api.Controllers;
 
 [ApiController]
 [Route("api/v{version:apiVersion}/auth")]
-public class AuthController(IMediator mediator, IUserAuthService userAuth) : ControllerBase
+public class AuthController(IMediator mediator, IUserAuthService userAuth, ITurnstileVerifier turnstile) : ControllerBase
 {
     private readonly IMediator _mediator = mediator;
     private readonly IUserAuthService _userAuth = userAuth;
+    private readonly ITurnstileVerifier _turnstile = turnstile;
 
     private IActionResult UnauthorizedAuth(string message, string code = "auth_failed")
         => Unauthorized(new { code, message });
@@ -39,6 +41,14 @@ public class AuthController(IMediator mediator, IUserAuthService userAuth) : Con
     }
 
     /// <summary>
+    /// Retorna a configuração pública do CAPTCHA (ex.: Cloudflare Turnstile) para a tela de login.
+    /// </summary>
+    [HttpGet("captcha-config")]
+    [AllowAnonymous]
+    public IActionResult GetCaptchaConfig()
+        => Ok(_turnstile.GetPublicConfig());
+
+    /// <summary>
     /// Etapa 1 do login: valida login+senha e retorna um mfaPendingToken (se MFA configurado)
     /// ou um mfaSetupToken (se MFA ainda não configurado).
     /// </summary>
@@ -47,6 +57,10 @@ public class AuthController(IMediator mediator, IUserAuthService userAuth) : Con
     public async Task<IActionResult> Login([FromBody] LoginRequestDto dto)
     {
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+        var captchaResult = await _turnstile.VerifyAsync(dto.CaptchaToken, ip, HttpContext.RequestAborted);
+        if (!captchaResult.Succeeded)
+            return ForbiddenAuth(captchaResult.ErrorMessage ?? "Verificação de segurança inválida.", "captcha_failed");
+
         var ua = HttpContext.Request.Headers.UserAgent.ToString();
         var query = new LoginQuery(dto.LoginOrEmail, dto.Password, ip, ua);
         var result = await _mediator.Send(query);

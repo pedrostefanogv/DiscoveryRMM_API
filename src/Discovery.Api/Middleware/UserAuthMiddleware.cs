@@ -18,6 +18,7 @@ public class UserAuthMiddleware
     private static readonly HashSet<string> _publicPaths = new(StringComparer.OrdinalIgnoreCase)
     {
         "/api/v1/auth/login",
+        "/api/v1/auth/captcha-config",
         "/api/v1/auth/refresh",
         "/api/v1/remote-sessions/router/exchange"
     };

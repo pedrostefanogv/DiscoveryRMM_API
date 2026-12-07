@@ -166,6 +166,7 @@ wizard_step_openapi() {
   # o contrato OpenAPI habilitado (digite y para habilitar).
   prompt_yes_no OPENAPI_SCALAR_ENABLED "Habilitar UI do Scalar em producao? (y/N)" "n" || return $?
   normalize_openapi_scalar_enabled
+  prompt_turnstile_configuration || return $?
 }
 
 wizard_step_session_and_update() {
@@ -322,6 +323,7 @@ main() {
 
   validate_security_inputs
   normalize_nats_settings
+  normalize_turnstile_settings
 
   DISCOVERY_API_BASE="${DISCOVERY_API_BASE:-/opt/discovery-api}"
   DISCOVERY_SITE_BASE="${DISCOVERY_SITE_BASE:-/opt/discovery-site}"

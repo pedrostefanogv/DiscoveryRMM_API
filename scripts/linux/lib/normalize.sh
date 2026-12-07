@@ -32,6 +32,29 @@ normalize_openapi_scalar_enabled() {
   esac
 }
 
+normalize_turnstile_enabled() {
+  local normalized
+  normalized="$(printf '%s' "${TURNSTILE_ENABLED:-0}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "$normalized" in
+    1|true|yes|y|sim|s)       TURNSTILE_ENABLED="1" ;;
+    0|false|no|n|nao|"")      TURNSTILE_ENABLED="0" ;;
+    *) fail "TURNSTILE_ENABLED invalido: ${TURNSTILE_ENABLED}. Use 1/0 (ou sim/nao)." ;;
+  esac
+}
+
+normalize_turnstile_settings() {
+  normalize_turnstile_enabled
+
+  TURNSTILE_SITE_KEY="$(printf '%s' "${TURNSTILE_SITE_KEY:-}" | tr -d '[:space:]')"
+  TURNSTILE_SECRET_KEY="$(printf '%s' "${TURNSTILE_SECRET_KEY:-}" | tr -d '[:space:]')"
+  TURNSTILE_ALLOWED_HOSTNAMES="$(printf '%s' "${TURNSTILE_ALLOWED_HOSTNAMES:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
+  if [[ "$TURNSTILE_ENABLED" == "1" ]]; then
+    [[ -n "$TURNSTILE_SITE_KEY" ]] || fail "TURNSTILE_SITE_KEY obrigatoria quando TURNSTILE_ENABLED=1."
+    [[ -n "$TURNSTILE_SECRET_KEY" ]] || fail "TURNSTILE_SECRET_KEY obrigatoria quando TURNSTILE_ENABLED=1."
+  fi
+}
+
 # O painel da Cloudflare entrega o token embutido em um comando. Extrai o token
 # de um texto colado: comando com `--token <valor>`, comando com o token solto,
 # ou o proprio token. Nao executa nada do texto colado.

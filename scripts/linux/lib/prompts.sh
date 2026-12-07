@@ -929,6 +929,11 @@ print_selected_configuration_summary() {
   esac
   echo "- OpenAPI (contrato /openapi): $( [[ "${OPENAPI_ENABLED:-0}" == "1" ]] && echo habilitado || echo desativado )"
   echo "- Scalar (UI /scalar em producao): $( [[ "${OPENAPI_SCALAR_ENABLED:-${OPENAPI_ENABLED:-0}}" == "1" ]] && echo habilitado || echo desativado )"
+  if [[ "${TURNSTILE_ENABLED:-0}" == "1" ]]; then
+    echo "- Cloudflare Turnstile (CAPTCHA login): habilitado (siteKey=${TURNSTILE_SITE_KEY:-}, secret=informada)"
+  else
+    echo "- Cloudflare Turnstile (CAPTCHA login): desativado"
+  fi
   echo "- PostgreSQL: database=${POSTGRES_DB:-} usuario=${POSTGRES_USER:-}"
   if [[ "${POSTGRES_PASSWORD_AUTO:-0}" -eq 1 ]]; then
     echo "- PostgreSQL senha: gerada automaticamente (veja /etc/discovery-api/discovery.env)"
@@ -1143,6 +1148,60 @@ prompt_object_storage_configuration() {
   esac
 }
 
+print_turnstile_setup_guidance() {
+  echo "Orientacoes para configurar e ativar o Cloudflare Turnstile (CAPTCHA no login):"
+  echo "  - O que protege: barra bots e ataques automatizados no login do portal web."
+  echo "    No modo Managed, a verificacao e invisivel para a maioria dos usuarios."
+  echo "  - Pre-requisitos na Cloudflare (conta gratuita):"
+  echo "    1) Acesse https://dash.cloudflare.com/ -> menu Turnstile -> Add Widget."
+  echo "    2) Em Hostnames, adicione os dominios de acesso do portal (sem https://),"
+  echo "       ex.: ${EXTERNAL_API_HOST:-${INTERNAL_API_HOST:-seu-dominio.com}}."
+  echo "    3) Selecione o modo Managed (recomendado)."
+  echo "    4) Copie a Site Key (chave do site) e a Secret Key (chave secreta)."
+  echo "  - Rede: navegador e servidor da API precisam de acesso HTTPS de saida"
+  echo "    para challenges.cloudflare.com (em intranet 100% offline, mantenha N)."
+  echo "  - Flexibilidade: pode ativar, desativar ou trocar chaves depois pelo menu"
+  echo "    'Manutencao avancada' (--advanced / --maintenance)."
+  echo "----------------------------------------"
+}
+
+prompt_turnstile_configuration() {
+  if declare -F load_existing_turnstile_defaults >/dev/null 2>&1; then
+    load_existing_turnstile_defaults
+  fi
+
+  echo
+  echo "── Protecao de Login: Cloudflare Turnstile (Opcional) ──"
+  print_turnstile_setup_guidance
+
+  prompt_yes_no TURNSTILE_ENABLED "Ativar Cloudflare Turnstile no login? (y/N)" "n" || return $?
+  normalize_turnstile_enabled
+
+  if [[ "$TURNSTILE_ENABLED" == "1" ]]; then
+    prompt_if_empty TURNSTILE_SITE_KEY "Cloudflare Turnstile Site Key" 0 || return $?
+    prompt_if_empty TURNSTILE_SECRET_KEY "Cloudflare Turnstile Secret Key" 1 || return $?
+
+    if [[ "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
+      echo "Hostnames permitidos no siteverify (opcional, separados por virgula)."
+      echo "Deixe vazio para derivar automaticamente dos hosts configurados."
+      local hostnames_input=""
+      read -r -p "Hostnames permitidos [${TURNSTILE_ALLOWED_HOSTNAMES:-automatico}]: " hostnames_input
+      if is_wizard_back_input "$hostnames_input"; then
+        return "${WIZARD_BACK_RC:-10}"
+      fi
+      hostnames_input="$(printf '%s' "$hostnames_input" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      if [[ -n "$hostnames_input" ]]; then
+        TURNSTILE_ALLOWED_HOSTNAMES="$hostnames_input"
+      fi
+    fi
+
+    normalize_turnstile_settings
+    log "Cloudflare Turnstile habilitado para o login (SiteKey=${TURNSTILE_SITE_KEY})."
+  else
+    log "Cloudflare Turnstile desativado (pode ser ativado depois em Manutencao avancada)."
+  fi
+}
+
 confirm_installation() {
   if [[ "$NON_INTERACTIVE" -eq 1 ]]; then return 0; fi
 
@@ -1156,7 +1215,7 @@ confirm_installation() {
   print_prerequisite_plan_summary
   echo
   echo "Etapas disponiveis para edicao rapida:"
-  echo "  1) Repositorios Git          6) OpenAPI / Scalar"
+  echo "  1) Repositorios Git          6) OpenAPI / Scalar & Turnstile"
   echo "  2) Canal / Branch            7) Banco de dados (PostgreSQL)"
   echo "  3) Acesso do portal/API      8) Mensageria (NATS)"
   echo "  4) Certificado TLS           9) Sessoes remotas & Atualizacao"

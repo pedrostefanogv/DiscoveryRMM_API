@@ -48,6 +48,8 @@ load_update_defaults() {
   load_existing_site_realtime_defaults
   normalize_site_realtime_settings
   update_site_realtime_environment_file
+  load_existing_turnstile_defaults
+  normalize_turnstile_settings
 
   DISCOVERY_API_RELEASES="${DISCOVERY_API_BASE}/releases"
   DISCOVERY_API_SHARED="${DISCOVERY_API_BASE}/shared"
@@ -85,6 +87,7 @@ update_api() {
   clone_or_update_repo "$DISCOVERY_GIT_REPO" "$DISCOVERY_API_SOURCE"
   publish_api
   update_remote_access_environment_file || warn "Falha ao atualizar variaveis RemoteAccess (nao-bloqueante)"
+  update_turnstile_environment_file || warn "Falha ao atualizar variaveis do Cloudflare Turnstile (nao-bloqueante)"
   sanitize_nats_callout_subject_in_env || warn "Falha ao sanitizar Nats__AuthCallout__Subject no discovery.env (nao-bloqueante)"
   # Gera o par VAPID na primeira vez (o install escreve o env, o update nao).
   ensure_vapid_environment_file || warn "Falha ao garantir o par VAPID (nao-bloqueante)"
@@ -288,6 +291,7 @@ update_all_components() {
   ensure_wails_toolchain
   publish_api
   update_remote_access_environment_file || warn "Falha ao atualizar variaveis RemoteAccess (nao-bloqueante)"
+  update_turnstile_environment_file || warn "Falha ao atualizar variaveis do Cloudflare Turnstile (nao-bloqueante)"
   sanitize_nats_callout_subject_in_env || warn "Falha ao sanitizar Nats__AuthCallout__Subject no discovery.env (nao-bloqueante)"
   # Gera o par VAPID na primeira vez (o install escreve o env, o update nao).
   ensure_vapid_environment_file || warn "Falha ao garantir o par VAPID (nao-bloqueante)"
@@ -693,6 +697,7 @@ apply_maintenance_mode() {
     echo "7) Limpeza de dados (builds antigos, temp, journal, cache)"
     echo "8) Regravar/atualizar a configuracao do object storage (forcado)"
     echo "9) Configuracoes avancadas de build e update (build incremental, updates do SO, branch, retencao)"
+    echo "10) Configurar Cloudflare Turnstile (CAPTCHA no login: ativar/desativar e chaves)"
     echo "0) Voltar / Sair"
     echo "Dica: digite 'voltar' (ou '<') para retornar ao menu anterior."
     echo "----------------------------------------"
@@ -748,6 +753,8 @@ apply_maintenance_mode() {
         pause_maintenance_menu ;;
       9)
         configure_update_build_settings ;;
+      10)
+        configure_turnstile_settings ;;
       0|sair|exit|q|quit)
         log "Saindo do modo de manutencao"
         return 0 ;;
@@ -1204,6 +1211,166 @@ configure_update_build_settings() {
         sudo systemctl restart discovery-api && log "discovery-api reiniciada." || warn "Falha ao reiniciar discovery-api." ;;
       *)
         log "Restart nao executado. Quando puder, rode: sudo systemctl restart discovery-api" ;;
+    esac
+  fi
+}
+
+# ── Cloudflare Turnstile (menu de manutencao, opcao 10) ────────────────────
+
+configure_turnstile_settings() {
+  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
+  sudo test -f "$env_file" || fail "Arquivo de ambiente da API nao encontrado: $env_file"
+
+  local changed=0
+
+  while true; do
+    TURNSTILE_ENABLED=""
+    TURNSTILE_SITE_KEY=""
+    TURNSTILE_SECRET_KEY=""
+    TURNSTILE_ALLOWED_HOSTNAMES=""
+    load_existing_turnstile_defaults
+    TURNSTILE_ENABLED="${TURNSTILE_ENABLED:-0}"
+    case "$(printf '%s' "$TURNSTILE_ENABLED" | tr '[:upper:]' '[:lower:]')" in
+      1|true|yes|y|sim|s) TURNSTILE_ENABLED="1" ;;
+      *) TURNSTILE_ENABLED="0" ;;
+    esac
+
+    local status_label="Desativado"
+    [[ "$TURNSTILE_ENABLED" == "1" ]] && status_label="Ativo"
+    local site_key_label="${TURNSTILE_SITE_KEY:-<nao definida>}"
+    local secret_label="ausente"
+    [[ -n "${TURNSTILE_SECRET_KEY:-}" ]] && secret_label="configurada (nao exibida)"
+    local hostnames_label="${TURNSTILE_ALLOWED_HOSTNAMES:-<automatico>}"
+
+    wizard_header "Cloudflare Turnstile (CAPTCHA no login)" "Manutencao"
+    echo "Arquivo: $env_file"
+    echo "1) Status: $status_label (ativar / desativar)"
+    echo "2) Site Key: $site_key_label"
+    echo "3) Secret Key: $secret_label"
+    echo "4) Hostnames permitidos: $hostnames_label"
+    echo "5) Ver orientacoes de configuracao na Cloudflare"
+    echo "0) Voltar"
+    echo "----------------------------------------"
+
+    local opt=""
+    read -r -p "Opcao [0]: " opt
+    if is_wizard_back_input "$opt"; then
+      break
+    fi
+    opt="${opt:-0}"
+
+    case "$opt" in
+      1)
+        if [[ "$TURNSTILE_ENABLED" == "1" ]]; then
+          TURNSTILE_ENABLED="0"
+          update_turnstile_environment_file 1
+          changed=1
+          log "Cloudflare Turnstile desativado no $env_file."
+        else
+          if [[ -z "${TURNSTILE_SITE_KEY:-}" ]]; then
+            local new_site_key=""
+            read -r -p "Cloudflare Turnstile Site Key: " new_site_key
+            new_site_key="$(printf '%s' "$new_site_key" | tr -d '[:space:]')"
+            if [[ -z "$new_site_key" ]]; then
+              warn "Site Key obrigatoria para ativar o Turnstile."
+              continue
+            fi
+            TURNSTILE_SITE_KEY="$new_site_key"
+          fi
+          if [[ -z "${TURNSTILE_SECRET_KEY:-}" ]]; then
+            local new_secret_key=""
+            read -r -s -p "Cloudflare Turnstile Secret Key: " new_secret_key
+            printf '\n'
+            new_secret_key="$(printf '%s' "$new_secret_key" | tr -d '[:space:]')"
+            if [[ -z "$new_secret_key" ]]; then
+              warn "Secret Key obrigatoria para ativar o Turnstile."
+              continue
+            fi
+            TURNSTILE_SECRET_KEY="$new_secret_key"
+          fi
+          TURNSTILE_ENABLED="1"
+          update_turnstile_environment_file 1
+          changed=1
+          log "Cloudflare Turnstile ativado no $env_file."
+        fi
+        ;;
+      2)
+        local input_site_key=""
+        read -r -p "Nova Site Key [${TURNSTILE_SITE_KEY:-vazio}]: " input_site_key
+        input_site_key="$(printf '%s' "$input_site_key" | tr -d '[:space:]')"
+        if [[ -n "$input_site_key" ]]; then
+          TURNSTILE_SITE_KEY="$input_site_key"
+          update_turnstile_environment_file 1
+          changed=1
+          log "Site Key do Turnstile atualizada."
+        else
+          log "Site Key mantida sem alteracao."
+        fi
+        ;;
+      3)
+        local input_secret_key=""
+        read -r -s -p "Nova Secret Key (Enter para manter atual): " input_secret_key
+        printf '\n'
+        input_secret_key="$(printf '%s' "$input_secret_key" | tr -d '[:space:]')"
+        if [[ -n "$input_secret_key" ]]; then
+          TURNSTILE_SECRET_KEY="$input_secret_key"
+          update_turnstile_environment_file 1
+          changed=1
+          log "Secret Key do Turnstile atualizada."
+        else
+          log "Secret Key mantida sem alteracao."
+        fi
+        ;;
+      4)
+        echo "Informe os hostnames separados por virgula ou digite 'auto' para derivar automaticamente."
+        local input_hosts=""
+        read -r -p "Hostnames permitidos [${TURNSTILE_ALLOWED_HOSTNAMES:-auto}]: " input_hosts
+        input_hosts="$(printf '%s' "$input_hosts" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        if [[ "$input_hosts" == "auto" ]]; then
+          TURNSTILE_ALLOWED_HOSTNAMES=""
+          update_turnstile_environment_file 1
+          changed=1
+          log "Hostnames permitidos redefinidos para modo automatico."
+        elif [[ -n "$input_hosts" ]]; then
+          TURNSTILE_ALLOWED_HOSTNAMES="$input_hosts"
+          update_turnstile_environment_file 1
+          changed=1
+          log "Hostnames permitidos do Turnstile atualizados."
+        fi
+        ;;
+      5)
+        echo
+        print_turnstile_setup_guidance
+        pause_maintenance_menu
+        ;;
+      0)
+        break
+        ;;
+      *)
+        echo "Opcao invalida: $opt" >&2
+        ;;
+    esac
+  done
+
+  if [[ "$changed" -eq 1 ]]; then
+    echo
+    log "Configuracao do Turnstile salva em $env_file (preservada em futuros --mode update)."
+    local apply_now=""
+    read -r -p "Aplicar agora (regenerar config do Nginx e reiniciar discovery-api)? (S/n): " apply_now
+    apply_now="$(printf '%s' "${apply_now:-s}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$apply_now" in
+      s|sim|y|yes|1)
+        DISCOVERY_SITE_BASE="${DISCOVERY_SITE_BASE:-/opt/discovery-site}"
+        DISCOVERY_SITE_CURRENT="${DISCOVERY_SITE_CURRENT:-${DISCOVERY_SITE_BASE}/current}"
+        load_existing_tls_defaults
+        write_site_proxy_config || warn "Falha ao atualizar config do Nginx (nao-bloqueante)"
+        if sudo systemctl list-unit-files --no-legend discovery-api.service 2>/dev/null | grep -q .; then
+          sudo systemctl restart discovery-api && log "discovery-api reiniciada com Turnstile atualizado." || warn "Falha ao reiniciar discovery-api."
+        fi
+        ;;
+      *)
+        log "Aplicacao imediata adiada. Execute '--mode update' ou reinicie discovery-api e nginx."
+        ;;
     esac
   fi
 }

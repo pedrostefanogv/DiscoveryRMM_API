@@ -228,6 +228,10 @@ builder.Services.AddHttpClient("AiModelCatalog", client =>
 // Generic HttpClient for other services
 builder.Services.AddHttpClient();
 
+// Cloudflare Turnstile (CAPTCHA no login - opt-in via Security:Turnstile)
+builder.Services.Configure<TurnstileOptions>(builder.Configuration.GetSection(TurnstileOptions.SectionName));
+builder.Services.AddHttpClient<ITurnstileVerifier, Discovery.Infrastructure.Services.Security.CloudflareTurnstileVerifier>();
+
 // ── Envio de e-mail (SMTP) ─────────────────────────────────────────────────
 // A descoberta automática (Thunderbird autoconfig / Microsoft Autodiscover) fala
 // com servidores de TERCEIROS, muitos deles lentos ou sem resposta: um timeout
