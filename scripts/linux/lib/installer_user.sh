@@ -12,14 +12,30 @@
 is_valid_installer_user_name() {
   local user_name="${1:-}"
   [[ "$user_name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
-  [[ "$user_name" != "root" ]] || return 1
+  case "$user_name" in
+    root|discovery-api|postgres|nats|rustfs|www-data|nobody|daemon|syslog|sync|bin|sys)
+      return 1 ;;
+    systemd-*)
+      return 1 ;;
+  esac
+  if id -u "$user_name" >/dev/null 2>&1; then
+    local uid shell_path
+    uid="$(id -u "$user_name" 2>/dev/null || echo 0)"
+    shell_path="$(getent passwd "$user_name" 2>/dev/null | cut -d: -f7 || true)"
+    if [[ "$uid" =~ ^[0-9]+$ ]] && (( uid < 1000 )); then
+      return 1
+    fi
+    case "$shell_path" in
+      */nologin|*/false) return 1 ;;
+    esac
+  fi
   return 0
 }
 
 validate_installer_user_name() {
   local user_name="${1:-}"
   if ! is_valid_installer_user_name "$user_name"; then
-    fail "Nome de usuario invalido: '${user_name}'. Use minusculas, digitos, '_' e '-' (max 32, iniciando por letra ou '_') e nao use 'root'."
+    fail "Nome de usuario invalido ou reservado: '${user_name}'. Use um usuario comum (uid >= 1000, nao use root nem contas de servico como discovery-api/postgres/nats)."
   fi
 }
 
@@ -41,16 +57,18 @@ prompt_installer_user_name() {
 
   local input=""
   while true; do
-    read -r -p "Nome do usuario instalador (com sudo) [$DISCOVERY_INSTALL_USER]: " input
+    safe_read "Nome do usuario instalador (com sudo) [$DISCOVERY_INSTALL_USER]: " input || return $?
     if is_wizard_back_input "$input"; then
       return "${WIZARD_BACK_RC:-10}"
     fi
-    input="$(printf '%s' "${input:-$DISCOVERY_INSTALL_USER}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    input="${input:-$DISCOVERY_INSTALL_USER}"
+    input="${input#"${input%%[![:space:]]*}"}"
+    input="${input%"${input##*[![:space:]]}"}"
     if is_valid_installer_user_name "$input"; then
       DISCOVERY_INSTALL_USER="$input"
       return 0
     fi
-    echo "Nome invalido: use minusculas, digitos, '_' e '-' (max 32, iniciando por letra) e nao use 'root'. Tente novamente (ou digite 'voltar')." >&2
+    echo "Nome invalido ou reservado: use minusculas, digitos, '_' e '-' (nao use root nem contas de servico). Tente novamente (ou digite 'voltar')." >&2
   done
 }
 
@@ -146,38 +164,42 @@ ensure_installer_user_from_root() {
   usermod -aG sudo "$user_name"
 }
 
-# O sudo reseta o ambiente ao trocar de usuario. Encaminha as variaveis
-# DISCOVERY_* do processo root (branch, runtime e o que veio do bootstrap)
-# para o instalador reexecutado como usuario instalador.
-collect_root_bootstrap_env() {
+# O sudo reseta o ambiente ao trocar de usuario. Grava todas as variaveis
+# relevantes do instalador em um arquivo temporario 0600 (suporta valores
+# multilinhas e nao expoe segredos em /proc/*/cmdline).
+write_root_bootstrap_env_file() {
+  local out_file="$1"
   local var
+  : > "$out_file"
   while IFS= read -r var; do
     case "$var" in
-      # Ja passadas explicitamente para o filho; evita duplicar no env.
-      DISCOVERY_ROOT_BOOTSTRAPPED|DISCOVERY_INSTALL_USER|DISCOVERY_INSTALL_USER_PASSWORD|DISCOVERY_INSTALL_USER_PASSWORD_AUTO|DISCOVERY_SUDO_ASKPASS_PASSWORD) continue ;;
-      DISCOVERY_*) printf '%s=%s\n' "$var" "${!var}" ;;
+      DISCOVERY_ROOT_BOOTSTRAPPED|DISCOVERY_INSTALL_USER|DISCOVERY_INSTALL_USER_PASSWORD|DISCOVERY_INSTALL_USER_PASSWORD_AUTO|DISCOVERY_SUDO_ASKPASS_PASSWORD|DISCOVERY_BOOTSTRAP_ENV_FILE)
+        continue ;;
+      DISCOVERY_*|ACCESS_MODE|INTERNAL_API_HOST|EXTERNAL_API_HOST|GITHUB_PAT|GITHUB_TOKEN|POSTGRES_*|NATS_*|TLS_CERT_PROVIDER|ZEROSSL_*|LETSENCRYPT_*|CLOUDFLARE_TUNNEL_TOKEN|RUSTFS_*|OPENAPI_*|TURNSTILE_*|REMOTE_SESSION_*|REMOTE_ACCESS_*|REMOTE_DEBUG_*|AGENT_MTLS_STRICT|NON_INTERACTIVE|NO_COLOR|PUSH_*)
+        declare -p "$var" >> "$out_file" 2>/dev/null || true
+        ;;
     esac
   done < <(compgen -v)
 }
 
 bootstrap_root_execution() {
-  wizard_header "Usuario instalador (com sudo)" "$(wizard_step_label "2/8" "1/7")"
+  wizard_header "Usuario instalador (com sudo)" ""
   echo "Este usuario executa o instalador e as operacoes via sudo."
   echo "Se ja existir, sera reutilizado."
   echo
-  echo "[install][aviso] O instalador foi executado como root."
-  echo "[install][aviso] Para evitar uma instalacao presa ao root, sera criado ou usado um usuario comum com sudo para continuar."
-  echo "[install][aviso] Se o usuario ja existir, a senha dele sera ATUALIZADA para a senha informada aqui."
+  warn "O instalador foi executado como root."
+  warn "Para evitar uma instalacao presa ao root, sera criado ou usado um usuario comum com sudo para continuar."
+  warn "Se o usuario ja existir, a senha dele sera ATUALIZADA para a senha informada aqui."
   echo
 
   # Em automacao (--non-interactive) o usuario instalador e opt-in: sem a senha
   # definida, seguimos como root para nao quebrar scripts existentes.
-  if [[ "$NON_INTERACTIVE" -eq 1 && -z "${DISCOVERY_INSTALL_USER_PASSWORD:-}" ]]; then
+  if [[ "${NON_INTERACTIVE:-0}" -eq 1 && -z "${DISCOVERY_INSTALL_USER_PASSWORD:-}" ]]; then
     warn "Modo --non-interactive sem DISCOVERY_INSTALL_USER_PASSWORD: seguindo como root (instalacao presa ao root). Defina a variavel para usar um usuario instalador."
     return 0
   fi
 
-  if [[ "$NON_INTERACTIVE" -eq 0 ]]; then
+  if [[ "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
     echo "Dica: digite 'voltar' (ou '<') para retornar a etapa anterior."
     echo
   fi
@@ -196,18 +218,6 @@ bootstrap_root_execution() {
       elif (( rc != 0 )); then
         return "$rc"
       fi
-
-      # O --config e lido de novo pelo processo reexecutado como usuario
-      # instalador; se nao for legivel, seguimos como root para nao perder a
-      # configuracao (ex.: arquivo 0600 pertencente ao root). Precisa vir depois de
-      # prompt_installer_user_name, que e quem define DISCOVERY_INSTALL_USER.
-      if [[ -n "${CONFIG_FILE:-}" ]]; then
-        if ! id -u "$DISCOVERY_INSTALL_USER" >/dev/null 2>&1 \
-           || ! sudo -u "$DISCOVERY_INSTALL_USER" test -r "$CONFIG_FILE"; then
-          warn "Arquivo --config '$CONFIG_FILE' nao sera legivel pelo usuario '$DISCOVERY_INSTALL_USER'; seguindo como root para preservar a configuracao."
-          return 0
-        fi
-      fi
       root_step=2
     else
       prompt_installer_user_password || rc=$?
@@ -225,50 +235,71 @@ bootstrap_root_execution() {
   ensure_installer_user_from_root "$DISCOVERY_INSTALL_USER" "$DISCOVERY_INSTALL_USER_PASSWORD"
 
   # O instalador (e os libs que ele carrega) precisa ser legivel pelo usuario.
-  # O checkout temporario do bootstrap e liberado por ele; um checkout manual
-  # pode estar restrito (ex.: /root/...).
   if ! sudo -u "$DISCOVERY_INSTALL_USER" test -r "$SCRIPT_PATH"; then
     fail "O usuario '$DISCOVERY_INSTALL_USER' nao consegue ler '$SCRIPT_PATH'. Execute pelo bootstrap (ele libera o checkout temporario) ou torne o checkout legivel (chmod -R a+rX)."
   fi
 
-  local askpass_file
+  local old_umask; old_umask="$(umask)"
+  umask 077
+  local askpass_file env_export_file temp_config_file=""
   askpass_file="$(mktemp /tmp/discovery-install-sudo-askpass.XXXXXX)"
-  cat > "$askpass_file" <<'EOF'
-#!/usr/bin/env sh
-printf '%s\n' "$DISCOVERY_SUDO_ASKPASS_PASSWORD"
-EOF
+  env_export_file="$(mktemp /tmp/discovery-install-bootstrap-env.XXXXXX)"
+  umask "$old_umask"
+
+  cleanup_root_bootstrap_files() {
+    rm -f "${askpass_file:-}" "${env_export_file:-}" "${temp_config_file:-}" 2>/dev/null || true
+  }
+  trap cleanup_root_bootstrap_files EXIT INT TERM
+
+  # Embute a senha no script askpass 0700 (nunca exposta em /proc/*/cmdline)
+  # usando escape POSIX-safe em aspas simples (compativel com dash /bin/sh).
+  local pw_escaped="${DISCOVERY_INSTALL_USER_PASSWORD//\'/\'\\\'\'}"
+  {
+    printf '#!/usr/bin/env sh\n'
+    printf "printf '%%s\\n' '%s'\n" "$pw_escaped"
+  } > "$askpass_file"
   chown "$DISCOVERY_INSTALL_USER:$DISCOVERY_INSTALL_USER" "$askpass_file"
   chmod 700 "$askpass_file"
 
-  local -a forward_env=()
-  local env_line=""
-  while IFS= read -r env_line; do
-    [[ -n "$env_line" ]] && forward_env+=("$env_line")
-  done < <(collect_root_bootstrap_env)
+  write_root_bootstrap_env_file "$env_export_file"
+  chown "$DISCOVERY_INSTALL_USER:$DISCOVERY_INSTALL_USER" "$env_export_file"
+  chmod 600 "$env_export_file"
+
+  local -a child_args=("${ORIGINAL_ARGS[@]}")
+  if [[ -n "${CONFIG_FILE:-}" ]] && ! sudo -u "$DISCOVERY_INSTALL_USER" test -r "$CONFIG_FILE"; then
+    umask 077
+    temp_config_file="$(mktemp /tmp/discovery-install-config.XXXXXX)"
+    umask "$old_umask"
+    cp "$CONFIG_FILE" "$temp_config_file"
+    chown "$DISCOVERY_INSTALL_USER:$DISCOVERY_INSTALL_USER" "$temp_config_file"
+    chmod 600 "$temp_config_file"
+    local i
+    for (( i=0; i < ${#child_args[@]}; i++ )); do
+      if [[ "${child_args[$i]}" == "--config" ]] && (( i + 1 < ${#child_args[@]} )); then
+        child_args[$((i + 1))]="$temp_config_file"
+        break
+      fi
+    done
+  fi
 
   local -a child_cmd=(
     env
     DISCOVERY_ROOT_BOOTSTRAPPED=1
     DISCOVERY_INSTALL_USER="$DISCOVERY_INSTALL_USER"
-    DISCOVERY_INSTALL_USER_PASSWORD="$DISCOVERY_INSTALL_USER_PASSWORD"
     DISCOVERY_INSTALL_USER_PASSWORD_AUTO="${DISCOVERY_INSTALL_USER_PASSWORD_AUTO:-0}"
-    DISCOVERY_SUDO_ASKPASS_PASSWORD="$DISCOVERY_INSTALL_USER_PASSWORD"
+    DISCOVERY_BOOTSTRAP_ENV_FILE="$env_export_file"
     SUDO_ASKPASS="$askpass_file"
+    bash "$SCRIPT_PATH" "${child_args[@]}"
   )
-  if (( ${#forward_env[@]} > 0 )); then
-    child_cmd+=("${forward_env[@]}")
-  fi
-  child_cmd+=(bash "$SCRIPT_PATH" "${ORIGINAL_ARGS[@]}")
 
   log "Reexecutando instalador como '$DISCOVERY_INSTALL_USER'."
-  # O cwd do root (ex.: /root, 0700) nao e acessivel ao usuario instalador;
-  # executa a partir de /tmp para nao herdar um diretorio inacessivel.
   cd /tmp 2>/dev/null || true
   set +e
   sudo -u "$DISCOVERY_INSTALL_USER" -H "${child_cmd[@]}"
   local exit_code=$?
   set -e
 
-  rm -f "$askpass_file"
+  cleanup_root_bootstrap_files
+  trap - EXIT INT TERM
   exit "$exit_code"
 }

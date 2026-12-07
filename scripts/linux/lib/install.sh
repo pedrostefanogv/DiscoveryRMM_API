@@ -103,9 +103,12 @@ install_apt_package_batch() {
   local pkg
 
   for pkg in "$@"; do
-    dpkg -s "$pkg" >/dev/null 2>&1 && continue
+    is_pkg_installed "$pkg" && continue
     # apt-cache show confirma que o pacote existe para ESTA arquitetura/distro.
     if ! apt-cache show "$pkg" >/dev/null 2>&1; then
+      if [[ "$label" == "obrigatorias" ]]; then
+        fail "Pacote obrigatorio ${pkg} indisponivel neste repositorio/arquitetura."
+      fi
       warn "Pacote ${pkg} indisponivel neste repositorio/arquitetura; ignorando (${label})."
       continue
     fi
@@ -117,7 +120,7 @@ install_apt_package_batch() {
   fi
 
   log "Instalando dependencias de sistema (${label}) via apt: ${missing_packages[*]}"
-  if ! sudo apt-get install -y "${missing_packages[@]}"; then
+  if ! sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing_packages[@]}"; then
     if [[ "$label" == "obrigatorias" ]]; then
       fail "Falha ao instalar dependencias obrigatorias: ${missing_packages[*]}"
     fi
@@ -236,12 +239,16 @@ ensure_dotnet_sdk() {
   elif curl -fsSL --connect-timeout 10 --retry 2 "https://packages.microsoft.com/config/${os_id}/${os_version}/packages-microsoft-prod.deb" -o "$ms_deb"; then
     local had_ms_list=0
     sudo test -f /etc/apt/sources.list.d/microsoft-prod.list && had_ms_list=1
-    sudo dpkg -i "$ms_deb"
-    rm -f "$ms_deb"
-    apt_update_once --force || true
-    if sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y dotnet-sdk-10.0; then
-      rm -rf "$work_dir"
-      return
+    if sudo dpkg -i "$ms_deb"; then
+      rm -f "$ms_deb"
+      apt_update_once --force || true
+      if sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y dotnet-sdk-10.0; then
+        rm -rf "$work_dir"
+        return
+      fi
+    else
+      rm -f "$ms_deb"
+      warn "Falha ao instalar $ms_deb; tentando fallback dotnet-install.sh"
     fi
     if [[ "$had_ms_list" -eq 0 && -f /etc/apt/sources.list.d/microsoft-prod.list ]]; then
       sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
@@ -372,7 +379,7 @@ ensure_wails3_apt_deps() {
   local -a missing=()
   local pkg
   for pkg in "${deps[@]}"; do
-    if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+    if ! is_pkg_installed "$pkg"; then
       missing+=("$pkg")
     fi
   done
@@ -383,7 +390,7 @@ ensure_wails3_apt_deps() {
 
   log "Instalando dependencias de build do wails via apt: ${missing[*]}"
   apt_update_once || sudo apt-get update -y
-  sudo apt-get install -y "${missing[@]}" || \
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}" || \
     warn "Falha ao instalar deps de build do wails; o go install do wails pode falhar"
 }
 
@@ -467,8 +474,8 @@ ensure_wails_toolchain() {
 
   local sentinel_file="/opt/discovery-ops/wails-cli.version"
   local installed_marker=""
-  if [[ -f "$sentinel_file" ]]; then
-    installed_marker="$(cat "$sentinel_file" 2>/dev/null || true)"
+  if sudo test -f "$sentinel_file" 2>/dev/null; then
+    installed_marker="$(sudo cat "$sentinel_file" 2>/dev/null || true)"
   fi
 
   local want_marker="${WAILS_BIN}|${WAILS_VERSION}"
@@ -671,7 +678,13 @@ create_directories() {
   sudo install -d -m 750 -o discovery-api -g discovery-api "$DISCOVERY_SITE_SOURCE"
   sudo install -d -m 750 -o discovery-api -g discovery-api "$DISCOVERY_AGENT_SRC"
   sudo install -d -m 750 -o discovery-api -g discovery-api "$DISCOVERY_AGENT_ARTIFACTS"
-  sudo install -d -m 750 -o discovery-api -g discovery-api "$DISCOVERY_OPS_DIR"
+  local ops_mode="750"
+  if sudo test -d "$DISCOVERY_OPS_DIR" 2>/dev/null; then
+    local cur_ops_mode
+    cur_ops_mode="$(sudo stat -c '%a' "$DISCOVERY_OPS_DIR" 2>/dev/null || echo 750)"
+    [[ "$cur_ops_mode" == "751" ]] && ops_mode="751"
+  fi
+  sudo install -d -m "$ops_mode" -o discovery-api -g discovery-api "$DISCOVERY_OPS_DIR"
   sudo install -d -m 750 -o root -g discovery-api /etc/discovery-api
   sudo install -d -m 750 -o root -g discovery-api /etc/discovery-api/certs
   if [[ "${DISCOVERY_OBJECT_STORAGE_MODE:-skip}" == "rustfs" ]]; then
@@ -749,7 +762,7 @@ EOF
 }
 
 cleanup_git_askpass() {
-  if [[ -n "${ASKPASS_FILE:-}" && -f "$ASKPASS_FILE" ]]; then
+  if [[ -n "${ASKPASS_FILE:-}" ]] && sudo test -f "$ASKPASS_FILE" 2>/dev/null; then
     sudo rm -f "$ASKPASS_FILE" || rm -f "$ASKPASS_FILE" || true
   fi
 }
@@ -800,7 +813,7 @@ clone_or_update_repo() {
     fi
     log "Atualizando repositorio existente: $repo_dir"
     sudo -u discovery-api "${git_env[@]}" git -C "$repo_dir" fetch "${fetch_args[@]}" origin "+refs/heads/${DISCOVERY_GIT_BRANCH}:refs/remotes/origin/${DISCOVERY_GIT_BRANCH}"
-    sudo -u discovery-api "${git_env[@]}" git -C "$repo_dir" checkout -B "$DISCOVERY_GIT_BRANCH" "origin/${DISCOVERY_GIT_BRANCH}"
+    sudo -u discovery-api "${git_env[@]}" git -C "$repo_dir" checkout -f -B "$DISCOVERY_GIT_BRANCH" "origin/${DISCOVERY_GIT_BRANCH}"
     # Limpa arquivos residuais (untracked) que podem causar conflitos de compilacao
     # Ex: command_handler.go que foi deletado do repo mas sobreviveu como untracked
     sudo -u discovery-api "${git_env[@]}" git -C "$repo_dir" clean -fd 2>/dev/null || true

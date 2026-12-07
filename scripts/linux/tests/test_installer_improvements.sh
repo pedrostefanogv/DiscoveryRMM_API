@@ -317,6 +317,85 @@ else
   ok "deploy.sh nao contem mais escaped_callout_subject"
 fi
 
+echo "== 7. init_ui_colors respeita NO_COLOR=1 =="
+NO_COLOR=1 init_ui_colors
+expect_eq "${UI_RED}${UI_GREEN}${UI_BOLD}" "" "NO_COLOR=1 limpa codigos ANSI"
+
+echo "== 8. upsert_env_keys seguro contra &, |, \\ e = =="
+UPSERT_ENV="$TEST_TMP/upsert.env"
+cat > "$UPSERT_ENV" <<'ENVEOF'
+KEEP_ME=original
+TARGET_KEY=old_value
+ENVEOF
+sudo() { "$@"; }
+install() { cp "${@: -2:1}" "${@: -1}"; }
+upsert_env_keys "$UPSERT_ENV" "TARGET_KEY=a&b|c\\d=e" "NEW_KEY=x&y/z"
+unset -f install
+expect_eq "$(grep '^KEEP_ME=' "$UPSERT_ENV" | cut -d= -f2-)" "original" "upsert_env_keys preserva chave existente"
+expect_eq "$(grep '^TARGET_KEY=' "$UPSERT_ENV" | cut -d= -f2-)" 'a&b|c\d=e' "upsert_env_keys preserva metacaracteres &|\\="
+expect_eq "$(grep '^NEW_KEY=' "$UPSERT_ENV" | cut -d= -f2-)" "x&y/z" "upsert_env_keys insere nova chave"
+
+echo "== 9. check_disk_space valida diretorio pai em fresh install =="
+check_disk_space "$TEST_TMP/nao_existe_ainda/sub/dir" 1 && ok "check_disk_space resolve diretorio pai existente" || bad "check_disk_space falhou em subdiretorio inexistente"
+
+echo "== 10. update_object_storage_environment_file sob set -euo pipefail =="
+OBJ_ENV="$TEST_TMP/obj_storage.env"
+cat > "$OBJ_ENV" <<'ENVEOF'
+ASPNETCORE_ENVIRONMENT=Production
+ConnectionStrings__DefaultConnection=Host=127.0.0.1
+ENVEOF
+(
+  set -euo pipefail
+  export DISCOVERY_ENV_FILE="$OBJ_ENV"
+  export DISCOVERY_OBJECT_STORAGE_MODE="external"
+  export DISCOVERY_OBJECT_STORAGE_ENDPOINT="s3.example.com"
+  export DISCOVERY_OBJECT_STORAGE_BUCKET="my-bucket"
+  export DISCOVERY_OBJECT_STORAGE_ACCESS_KEY="ak"
+  export DISCOVERY_OBJECT_STORAGE_SECRET_KEY="sk"
+  update_object_storage_environment_file >/dev/null 2>&1
+) && ok "update_object_storage_environment_file executou sem unbound variable" || bad "update_object_storage_environment_file falhou sob set -euo pipefail"
+expect_eq "$(grep '^ASPNETCORE_ENVIRONMENT=' "$OBJ_ENV" | cut -d= -f2-)" "Production" "update_object_storage_environment_file preserva env existente"
+if grep -q 'TURNSTILE_' "$OBJ_ENV"; then
+  bad "update_object_storage_environment_file ainda grava bloco Turnstile"
+else
+  ok "update_object_storage_environment_file sem bloco Turnstile"
+fi
+
+echo "== 11. is_valid_installer_user_name rejeita contas de servico =="
+source "$LINUX_DIR/lib/installer_user.sh"
+is_valid_installer_user_name "discovery-api" && bad "deveria rejeitar discovery-api" || ok "rejeita discovery-api"
+is_valid_installer_user_name "postgres" && bad "deveria rejeitar postgres" || ok "rejeita postgres"
+is_valid_installer_user_name "discovery" && ok "aceita usuario comum discovery" || bad "deveria aceitar discovery"
+
+echo "== 12. select_operation_mode aceita 'full' na confirmacao de reinstalacao =="
+is_discovery_installed() { return 0; }
+render_server_status_panel() { return 0; }
+NON_INTERACTIVE=0
+INSTALL_MODE=""
+DISCOVERY_INSTALL_MODE=""
+UPDATE_NATS_CONFIG_ONLY=0
+UPDATE_STACK_ONLY=0
+MAINTENANCE_MODE=0
+select_operation_mode <<< $'1\nnao\n3\n' >/dev/null 2>&1
+expect_eq "${UPDATE_NATS_CONFIG_ONLY}:${UPDATE_STACK_ONLY}:${MAINTENANCE_MODE}" "0:1:0" "select_operation_mode cancela '1' sem 'full' e aceita '3'"
+UPDATE_NATS_CONFIG_ONLY=0
+UPDATE_STACK_ONLY=0
+MAINTENANCE_MODE=0
+select_operation_mode <<< $'1\nfull\n' >/dev/null 2>&1
+expect_eq "${UPDATE_NATS_CONFIG_ONLY}:${UPDATE_STACK_ONLY}:${MAINTENANCE_MODE}" "0:0:0" "select_operation_mode aceita 'full' para reinstalacao"
+
+echo "== 13. askpass POSIX /bin/sh preserva caracteres especiais =="
+ASKPASS_TEST_FILE="$TEST_TMP/askpass_test.sh"
+ASKPASS_TEST_PW="S3nh@'Com\$Espaco!\\e\"Aspas"
+pw_escaped="${ASKPASS_TEST_PW//\'/\'\\\'\'}"
+{
+  printf '#!/usr/bin/env sh\n'
+  printf "printf '%%s\\n' '%s'\n" "$pw_escaped"
+} > "$ASKPASS_TEST_FILE"
+chmod 700 "$ASKPASS_TEST_FILE"
+ASKPASS_OUT="$(sh "$ASKPASS_TEST_FILE")"
+expect_eq "$ASKPASS_OUT" "$ASKPASS_TEST_PW" "askpass POSIX /bin/sh preserva senha com caracteres especiais"
+
 echo
 if [[ "$FAILED" -eq 0 ]]; then
   echo "TODOS OS TESTES DE MELHORIAS PASSARAM"

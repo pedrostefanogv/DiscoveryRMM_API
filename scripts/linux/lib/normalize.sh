@@ -24,7 +24,7 @@ normalize_openapi_enabled() {
 
 normalize_openapi_scalar_enabled() {
   local normalized
-  normalized="$(printf '%s' "${OPENAPI_SCALAR_ENABLED:-$OPENAPI_ENABLED}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  normalized="$(trim_lower "${OPENAPI_SCALAR_ENABLED:-${OPENAPI_ENABLED:-0}}")"
   case "$normalized" in
     1|true|yes|y|sim|s)       OPENAPI_SCALAR_ENABLED=1 ;;
     0|false|no|n|nao|"")      OPENAPI_SCALAR_ENABLED=0 ;;
@@ -126,8 +126,8 @@ sanitize_nats_callout_subject() {
 normalize_nats_settings() {
   NATS_BIND_HOST="${NATS_BIND_HOST:-0.0.0.0}"
   NATS_MONITOR_HOST="${NATS_MONITOR_HOST:-127.0.0.1}"
-  NATS_AUTH_USER="${NATS_AUTH_USER:-$NATS_USER}"
-  NATS_AUTH_PASSWORD="${NATS_AUTH_PASSWORD:-$NATS_PASSWORD}"
+  NATS_AUTH_USER="${NATS_AUTH_USER:-${NATS_USER:-}}"
+  NATS_AUTH_PASSWORD="${NATS_AUTH_PASSWORD:-${NATS_PASSWORD:-}}"
   NATS_AUTH_CALLOUT_SUBJECT="$(sanitize_nats_callout_subject "${NATS_AUTH_CALLOUT_SUBJECT:-\$SYS.REQ.USER.AUTH}")"
   NATS_AUTH_CALLOUT_ENABLED="${NATS_AUTH_CALLOUT_ENABLED:-1}"
 
@@ -146,7 +146,7 @@ normalize_nats_settings() {
   NATS_JS_ENABLED="${NATS_JS_ENABLED:-1}"
   NATS_JS_STORE_DIR="${NATS_JS_STORE_DIR:-${DISCOVERY_OPS_DIR:-/opt/discovery-ops}/nats/jetstream}"
   NATS_JS_MAX_MEMORY_STORE="${NATS_JS_MAX_MEMORY_STORE:-64M}"
-  NATS_JS_MAX_FILE_STORE="${NATS_JS_MAX_FILE_STORE:-512M}"
+  NATS_JS_MAX_FILE_STORE="${NATS_JS_MAX_FILE_STORE:-1024M}"
   NATS_JS_FANOUT_STREAM_NAME="${NATS_JS_FANOUT_STREAM_NAME:-DISCOVERY_FANOUT_COMMANDS}"
   NATS_JS_FANOUT_STREAM_SUBJECTS="${NATS_JS_FANOUT_STREAM_SUBJECTS:-tenant.*.site.*.agents.command,tenant.*.agents.command}"
   NATS_JS_FANOUT_STREAM_MAX_AGE="${NATS_JS_FANOUT_STREAM_MAX_AGE:-24h}"
@@ -231,20 +231,22 @@ normalize_tls_certificate_provider() {
 }
 
 validate_security_inputs() {
-  # Senha Postgres: comprimento minimo + rejeicao de placeholders de exemplo.
-  if [[ -n "${POSTGRES_PASSWORD:-}" ]]; then
-    if (( ${#POSTGRES_PASSWORD} < 12 )); then
-      fail "POSTGRES_PASSWORD precisa ter pelo menos 12 caracteres."
-    fi
-    local pw_lower
-    pw_lower="$(printf '%s' "$POSTGRES_PASSWORD" | tr '[:upper:]' '[:lower:]')"
-    local weak_password
-    for weak_password in "troque-esta-senha" "changeme" "changeme123" "password" "password1" "password123" "123456" "12345678" "admin123" "discovery" "discovery123"; do
-      if [[ "$pw_lower" == "$weak_password" ]]; then
-        fail "POSTGRES_PASSWORD usa um valor de exemplo/placeholder; defina uma senha forte e unica."
-      fi
-    done
+  # Senha Postgres: obrigatoria, comprimento minimo + rejeicao de placeholders e caracteres perigosos.
+  [[ -n "${POSTGRES_PASSWORD:-}" ]] || fail "POSTGRES_PASSWORD nao informada."
+  if (( ${#POSTGRES_PASSWORD} < 12 )); then
+    fail "POSTGRES_PASSWORD precisa ter pelo menos 12 caracteres."
   fi
+  if [[ "$POSTGRES_PASSWORD" == *";"* || "$POSTGRES_PASSWORD" == *"'"* || "$POSTGRES_PASSWORD" == *"\""* || "$POSTGRES_PASSWORD" =~ [[:space:]] ]]; then
+    fail "POSTGRES_PASSWORD contem caracteres invalidos (nao use ';', aspas ou espacos)."
+  fi
+  local pw_lower
+  pw_lower="$(trim_lower "$POSTGRES_PASSWORD")"
+  local weak_password
+  for weak_password in "troque-esta-senha" "changeme" "changeme123" "password" "password1" "password123" "123456" "12345678" "admin123" "discovery" "discovery123"; do
+    if [[ "$pw_lower" == "$weak_password" ]]; then
+      fail "POSTGRES_PASSWORD usa um valor de exemplo/placeholder; defina uma senha forte e unica."
+    fi
+  done
 
   local effective_nats_password
   effective_nats_password="${NATS_AUTH_PASSWORD:-${NATS_PASSWORD:-}}"
@@ -407,12 +409,12 @@ normalize_object_storage_settings() {
     *) fail "DISCOVERY_OBJECT_STORAGE_MODE invalido: $raw_mode (use rustfs, external ou skip)" ;;
   esac
 
+  DISCOVERY_OBJECT_STORAGE_PORT="${DISCOVERY_OBJECT_STORAGE_PORT:-9000}"
   RUSTFS_VERSION="${RUSTFS_VERSION:-1.0.1}"
-  RUSTFS_ADDRESS="${RUSTFS_ADDRESS:-127.0.0.1:9000}"
+  RUSTFS_ADDRESS="${RUSTFS_ADDRESS:-127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT}}"
   RUSTFS_DATA_DIR="${RUSTFS_DATA_DIR:-/opt/rustfs/data}"
   DISCOVERY_OBJECT_STORAGE_BUCKET="${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}"
   DISCOVERY_OBJECT_STORAGE_REGION="${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1}"
-  DISCOVERY_OBJECT_STORAGE_PORT="${DISCOVERY_OBJECT_STORAGE_PORT:-9000}"
   DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS="${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}"
   DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD="${DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD:-64m}"
   DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED="${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}"
@@ -610,33 +612,40 @@ select_operation_mode() {
   [[ "$installed" -eq 1 ]] && default_option="3"
 
   while true; do
-    wizard_header "Modo de Operacao" "$(wizard_step_label "2/8" "1/7")"
+    wizard_header "Modo de Operacao" ""
+    render_server_status_panel
     echo "Escolha o que sera executado neste momento:"
     if [[ "$installed" -eq 1 ]]; then
-      echo "1) Instalacao completa (API + portal web + Postgres + NATS + servicos) [ja instalado]"
+      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos) %s[ja instalado]%s\n' "$UI_BOLD" "$UI_RESET" "$UI_YELLOW" "$UI_RESET"
     else
-      echo "1) Instalacao completa (API + portal web + Postgres + NATS + servicos)"
+      printf '  %s1)%s Instalacao completa (API + portal web + Postgres + NATS + servicos)\n' "$UI_BOLD" "$UI_RESET"
     fi
-    echo "2) Atualizar somente configuracao do NATS (inclui issuer/auth_callout)"
-    echo "3) Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)"
-    echo "4) Ver dados do servidor (instalacao atual, usuario, senha, chaves e afins)"
-    echo "5) Manutencao avancada (reset senha/MFA e recovery de usuario admin)"
-    echo "----------------------------------------"
+    printf '  %s2)%s Atualizar somente configuracao do NATS (inclui issuer/auth_callout)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s3)%s Atualizar instalacao existente (repositorios + rebuild API/portal + restart servicos)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s4)%s Ver dados do servidor (instalacao atual, usuario, chaves e certificados)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s5)%s Manutencao avancada (admin, MFA, TLS, limpeza, storage, Turnstile)\n' "$UI_BOLD" "$UI_RESET"
+    ui_divider
 
-    local selected_option
-    read -r -p "Opcao [${default_option}]: " selected_option
+    local selected_option=""
+    if ! safe_read "Opcao [${default_option}]: " selected_option; then
+      echo
+      log "Entrada encerrada (EOF). Saindo."
+      exit 0
+    fi
     selected_option="${selected_option:-$default_option}"
-    selected_option="$(printf '%s' "$selected_option" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    selected_option="$(trim_lower "$selected_option")"
     case "$selected_option" in
       1|full|install|complete)
         if [[ "$installed" -eq 1 ]]; then
-          echo "Sistema ja instalado. Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero."
-          echo "Para reinstalar do zero, digite 'full' novamente para confirmar."
-          local confirm
-          read -r -p "Confirmar reinstalacao completa? (s/N): " confirm
-          confirm="$(printf '%s' "${confirm:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          printf '%sSistema ja instalado.%s Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero.\n' "$UI_YELLOW" "$UI_RESET"
+          local confirm=""
+          if ! safe_read "Digite 'full' para confirmar a reinstalacao completa (Enter cancela): " confirm; then
+            echo "Reinstalacao cancelada. Voltando ao menu..."
+            continue
+          fi
+          confirm="$(trim_lower "${confirm:-}")"
           case "$confirm" in
-            s|sim|y|yes|1) ;;
+            full) ;;
             *) echo "Reinstalacao cancelada. Voltando ao menu..."; continue ;;
           esac
         fi
@@ -666,9 +675,9 @@ select_operation_mode() {
 }
 
 print_server_installation_data() {
-  wizard_header "Dados do servidor/instalacao" "$(wizard_step_label "2/8" "1/7")"
+  wizard_header "Dados do servidor/instalacao" ""
   echo "Leitura do ambiente local para consulta e replicacao."
-  echo "----------------------------------------"
+  ui_divider
   echo "- Hostname: $(hostname 2>/dev/null || echo desconhecido)"
   echo "- Kernel: $(uname -sr 2>/dev/null || echo desconhecido)"
 
@@ -681,7 +690,7 @@ print_server_installation_data() {
     sudo awk -F= '
       {
         v = toupper($1)
-        if (NF > 1 && v ~ /PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY/) {
+        if (NF > 1 && v ~ /PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|ACCESS_KEY|ACCESSKEY|PAT/) {
           print $1 "=********"
         } else {
           print
@@ -701,6 +710,6 @@ print_server_installation_data() {
   if sudo test -f /etc/discovery-api/certs/api-internal.key; then echo "  TLS key: /etc/discovery-api/certs/api-internal.key"
   else echo "  TLS key: ausente"; fi
 
-  echo; echo "Pressione Enter para voltar ao menu de modo de operacao..."
-  read -r _
+  echo
+  safe_read "Pressione Enter para voltar ao menu de modo de operacao..." _ || true
 }

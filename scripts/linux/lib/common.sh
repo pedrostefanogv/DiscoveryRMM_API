@@ -1,22 +1,114 @@
 # Discovery RMM installer – common utilities
 # This file is sourced by install_discovery_server.sh and other lib modules.
 
+# ── Terminal UI & adaptive ANSI colors ─────────────────────────────────────
+UI_RESET=""
+UI_BOLD=""
+UI_DIM=""
+UI_RED=""
+UI_GREEN=""
+UI_YELLOW=""
+UI_CYAN=""
+UI_BLUE=""
+UI_MAGENTA=""
+
+init_ui_colors() {
+  if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+    UI_RESET=$'\033[0m'
+    UI_BOLD=$'\033[1m'
+    UI_DIM=$'\033[2m'
+    UI_RED=$'\033[31m'
+    UI_GREEN=$'\033[32m'
+    UI_YELLOW=$'\033[33m'
+    UI_BLUE=$'\033[34m'
+    UI_MAGENTA=$'\033[35m'
+    UI_CYAN=$'\033[36m'
+  else
+    UI_RESET=""
+    UI_BOLD=""
+    UI_DIM=""
+    UI_RED=""
+    UI_GREEN=""
+    UI_YELLOW=""
+    UI_BLUE=""
+    UI_MAGENTA=""
+    UI_CYAN=""
+  fi
+}
+
+init_ui_colors
+
 set_log_context() {
   local context="${1:-install}"
   LOG_CONTEXT="$context"
 }
 
 log() {
-  printf '[%s] %s %s\n' "$(date +%H:%M:%S)" "${LOG_CONTEXT:-install}" "$*"
+  printf '%s[%s]%s %s%s%s %s\n' \
+    "$UI_DIM" "$(date +%H:%M:%S)" "$UI_RESET" \
+    "$UI_CYAN" "${LOG_CONTEXT:-install}" "$UI_RESET" \
+    "$*"
 }
 
 warn() {
-  printf '[%s] %s [aviso] %s\n' "$(date +%H:%M:%S)" "${LOG_CONTEXT:-install}" "$*" >&2
+  printf '%s[%s]%s %s %s[aviso]%s %s\n' \
+    "$UI_DIM" "$(date +%H:%M:%S)" "$UI_RESET" \
+    "${LOG_CONTEXT:-install}" \
+    "$UI_YELLOW" "$UI_RESET" \
+    "$*" >&2
 }
 
 fail() {
-  printf '[%s] %s [erro] %s\n' "$(date +%H:%M:%S)" "${LOG_CONTEXT:-install}" "$*" >&2
+  printf '%s[%s]%s %s %s[erro]%s %s\n' \
+    "$UI_DIM" "$(date +%H:%M:%S)" "$UI_RESET" \
+    "${LOG_CONTEXT:-install}" \
+    "$UI_RED" "$UI_RESET" \
+    "$*" >&2
   exit 1
+}
+
+ui_ok() {
+  printf '%s[OK]%s %s\n' "$UI_GREEN" "$UI_RESET" "$*"
+}
+
+ui_section() {
+  printf '\n%s%s%s\n' "${UI_BOLD}${UI_CYAN}" "$*" "$UI_RESET"
+}
+
+ui_divider() {
+  printf '%s----------------------------------------%s\n' "$UI_DIM" "$UI_RESET"
+}
+
+trim_lower() {
+  local val="${1:-}"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  printf '%s' "${val,,}"
+}
+
+# Leitura segura que trata EOF (Ctrl+D / pipe fechado) retornando WIZARD_BACK_RC
+# em vez de abortar silenciosamente sob set -e.
+safe_read() {
+  local __sr_silent=0
+  if [[ "${1:-}" == "-s" ]]; then
+    __sr_silent=1
+    shift
+  fi
+  local __sr_prompt="${1:-}"
+  local __sr_var_name="${2:-REPLY}"
+  local __sr_input=""
+  local __sr_rc=0
+  if [[ "$__sr_silent" -eq 1 ]]; then
+    read -r -s -p "$__sr_prompt" __sr_input || __sr_rc=$?
+    echo >&2
+  else
+    read -r -p "$__sr_prompt" __sr_input || __sr_rc=$?
+  fi
+  if (( __sr_rc != 0 )); then
+    return "${WIZARD_BACK_RC:-10}"
+  fi
+  printf -v "$__sr_var_name" '%s' "$__sr_input"
+  return 0
 }
 
 require_cmd() {
@@ -106,19 +198,25 @@ wizard_step_label() {
 wizard_header() {
   local title="$1"
   local step_label="${2:-}"
+  local heavy_line="========================================"
+  local thin_line="----------------------------------------"
+  if [[ -t 1 && "${LC_ALL:-${LANG:-}}" =~ [Uu][Tt][Ff]-?8 ]]; then
+    heavy_line="════════════════════════════════════════════════════════════"
+    thin_line="────────────────────────────────────────────────────────────"
+  fi
 
   echo
-  echo "========================================"
+  printf '%s%s%s\n' "$UI_CYAN" "$heavy_line" "$UI_RESET"
   if [[ -n "$step_label" ]]; then
-    echo " Discovery RMM - Etapa $step_label"
+    printf ' %sDiscovery RMM%s %s· Etapa %s%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$step_label" "$UI_RESET"
   else
-    echo " Discovery RMM - Wizard"
+    printf ' %sDiscovery RMM%s %s· Assistente%s\n' "$UI_BOLD" "$UI_RESET" "$UI_DIM" "$UI_RESET"
   fi
-  echo "----------------------------------------"
-  echo " $title"
-  echo "----------------------------------------"
+  printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
+  printf ' %s%s%s\n' "$UI_BOLD" "$title" "$UI_RESET"
+  printf '%s%s%s\n' "$UI_DIM" "$thin_line" "$UI_RESET"
   if [[ "${NON_INTERACTIVE:-0}" -eq 0 && "${WIZARD_SHOW_BACK_HINT:-0}" -eq 1 ]]; then
-    echo " Dica: digite 'voltar' (ou '<') para retornar a etapa anterior."
+    printf ' %sDica: digite '\''voltar'\'' (ou '\''<'\'') para retornar a etapa anterior.%s\n' "$UI_DIM" "$UI_RESET"
   fi
 }
 
@@ -195,21 +293,40 @@ generate_random_password() {
 check_disk_space() {
   local path="${1:-/opt}"
   local required_mb="${2:-2048}"
+  local check_path="$path"
   local available_mb
 
-  if [[ ! -d "$path" ]]; then
+  while [[ ! -d "$check_path" && "$check_path" != "/" ]]; do
+    check_path="$(dirname "$check_path")"
+  done
+
+  if [[ ! -d "$check_path" ]]; then
     return 0
   fi
 
-  available_mb="$(df -Pm "$path" 2>/dev/null | awk 'NR==2 {print $4}')"
+  available_mb="$(df -Pm "$check_path" 2>/dev/null | awk 'NR==2 {print $4}')"
   if [[ -z "$available_mb" ]]; then
-    warn "Nao foi possivel verificar espaco em disco em $path."
+    warn "Nao foi possivel verificar espaco em disco em $path ($check_path)."
     return 0
   fi
 
   if (( available_mb < required_mb )); then
-    fail "Espaco insuficiente em $path: ${available_mb}MB livres (minimo exigido: ${required_mb}MB)."
+    fail "Espaco insuficiente em $path ($check_path): ${available_mb}MB livres (minimo exigido: ${required_mb}MB)."
   fi
+}
+
+is_pkg_installed() {
+  local pkg="${1:-}"
+  [[ -n "$pkg" ]] || return 1
+  local status
+  status="$(dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null || true)"
+  [[ "$status" == "install ok installed" ]]
+}
+
+systemd_unit_exists() {
+  local unit="${1:-}"
+  [[ -n "$unit" ]] || return 1
+  systemctl list-unit-files "$unit" --no-legend 2>/dev/null | grep -q .
 }
 
 # ── Installation detection ─────────────────────────────────────────────────
@@ -415,19 +532,216 @@ prune_backups() {
 
   local resolved=() f
   for f in "$@"; do
-    [[ -e "$f" ]] && resolved+=("$f")
+    if [[ -e "$f" ]] || sudo test -e "$f" 2>/dev/null; then
+      resolved+=("$f")
+    fi
   done
   (( ${#resolved[@]} > keep )) || return 0
 
   local sorted=()
-  mapfile -t sorted < <(ls -1dt "${resolved[@]}" 2>/dev/null || true)
+  mapfile -t sorted < <(sudo ls -1dt "${resolved[@]}" 2>/dev/null || ls -1dt "${resolved[@]}" 2>/dev/null || true)
   local i=0
   for f in "${sorted[@]}"; do
     i=$((i + 1))
     (( i <= keep )) && continue
-    sudo rm -f "$f" 2>/dev/null || true
+    sudo rm -f "$f" 2>/dev/null || rm -f "$f" 2>/dev/null || true
     log "Backup antigo removido: $f"
   done
+}
+
+# Atualiza/insere chaves KEY=VALUE em um arquivo .env de forma atomica e segura
+# contra metacaracteres (&, \, |, /) que corromperiam sed.
+# Uso: upsert_env_keys <env_file> KEY1=VAL1 [KEY2=VAL2 ...]
+upsert_env_keys() {
+  local env_file="$1"
+  shift
+  (( $# > 0 )) || return 0
+
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+
+  local pairs_file tmp_file
+  pairs_file="$(mktemp)"
+  tmp_file="$(mktemp)"
+  umask "$old_umask"
+
+  cleanup_upsert_tmp() {
+    rm -f "${pairs_file:-}" "${tmp_file:-}" 2>/dev/null || true
+  }
+  trap cleanup_upsert_tmp RETURN
+
+  local pair
+  for pair in "$@"; do
+    [[ "$pair" == *=* ]] || continue
+    printf '%s\n' "$pair" >> "$pairs_file"
+  done
+
+  if [[ ! -s "$pairs_file" ]]; then
+    return 0
+  fi
+
+  if sudo test -f "$env_file" 2>/dev/null; then
+    if ! sudo awk -v pairs_path="$pairs_file" '
+      BEGIN {
+        order_count = 0
+        while ((getline line < pairs_path) > 0) {
+          eq = index(line, "=")
+          if (eq <= 1) continue
+          k = substr(line, 1, eq - 1)
+          v = substr(line, eq + 1)
+          if (!(k in updates)) {
+            order[++order_count] = k
+          }
+          updates[k] = v
+        }
+        close(pairs_path)
+      }
+      {
+        raw = $0
+        sub(/\r$/, "", raw)
+        eq = index(raw, "=")
+        if (eq > 1 && raw !~ /^[[:space:]]*#/) {
+          k = substr(raw, 1, eq - 1)
+          if (k in updates) {
+            if (!(k in written)) {
+              print k "=" updates[k]
+              written[k] = 1
+            }
+            next
+          }
+        }
+        print raw
+      }
+      END {
+        for (i = 1; i <= order_count; i++) {
+          k = order[i]
+          if (!(k in written)) {
+            print k "=" updates[k]
+          }
+        }
+      }
+    ' "$env_file" > "$tmp_file"; then
+      rm -f "$pairs_file" "$tmp_file" 2>/dev/null || true
+      fail "Falha ao atualizar chaves em $env_file."
+    fi
+  else
+    cp "$pairs_file" "$tmp_file"
+  fi
+
+  if [[ ! -s "$tmp_file" ]]; then
+    rm -f "$pairs_file" "$tmp_file" 2>/dev/null || true
+    fail "Arquivo resultante vazio ao atualizar $env_file."
+  fi
+  sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
+}
+
+_format_service_badge() {
+  local svc="$1"
+  local state="unknown"
+  state="$(systemctl is-active "$svc" 2>/dev/null || true)"
+  case "$state" in
+    active)
+      printf '%s●%s %s' "$UI_GREEN" "$UI_RESET" "$svc"
+      ;;
+    activating|reloading)
+      printf '%s◐%s %s' "$UI_YELLOW" "$UI_RESET" "$svc"
+      ;;
+    *)
+      printf '%s○%s %s' "$UI_RED" "$UI_RESET" "$svc"
+      ;;
+  esac
+}
+
+# Exibe painel compacto com estado ao vivo do servidor quando ja instalado.
+render_server_status_panel() {
+  is_discovery_installed || return 0
+
+  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
+  local branch="" tls_provider="" turnstile="" storage_mode=""
+  if sudo test -f "$env_file" 2>/dev/null; then
+    while IFS='=' read -r k v; do
+      case "$k" in
+        DISCOVERY_GIT_BRANCH) branch="$v" ;;
+        TLS_CERT_PROVIDER) tls_provider="$v" ;;
+        TURNSTILE_ENABLED) turnstile="$v" ;;
+        DISCOVERY_OBJECT_STORAGE_MODE) storage_mode="$v" ;;
+      esac
+    done < <(sudo awk '
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+      {
+        sub(/\r$/, "")
+        eq = index($0, "=")
+        if (eq <= 1) next
+        k = substr($0, 1, eq - 1)
+        if (k == "DISCOVERY_GIT_BRANCH" || k == "TLS_CERT_PROVIDER" || k == "TURNSTILE_ENABLED" || k == "DISCOVERY_OBJECT_STORAGE_MODE") {
+          print k "=" substr($0, eq + 1)
+        }
+      }
+    ' "$env_file" 2>/dev/null || true)
+  fi
+
+  local api_commit="" site_commit=""
+  if [[ -d "${DISCOVERY_API_BASE:-/opt/discovery-api}/source/.git" ]]; then
+    api_commit="$(git -C "${DISCOVERY_API_BASE:-/opt/discovery-api}/source" rev-parse --short HEAD 2>/dev/null || true)"
+  fi
+  if [[ -d "${DISCOVERY_SITE_BASE:-/opt/discovery-site}/source/.git" ]]; then
+    site_commit="$(git -C "${DISCOVERY_SITE_BASE:-/opt/discovery-site}/source" rev-parse --short HEAD 2>/dev/null || true)"
+  fi
+
+  local svc_line=""
+  local svc
+  for svc in discovery-api nginx nats-server postgresql redis-server; do
+    svc_line+="$(_format_service_badge "$svc")  "
+  done
+  if [[ "$storage_mode" == "rustfs" ]] || systemd_unit_exists rustfs.service; then
+    svc_line+="$(_format_service_badge "rustfs")  "
+  fi
+  if systemd_unit_exists cloudflared.service; then
+    svc_line+="$(_format_service_badge "cloudflared")  "
+  fi
+
+  local cert_info="n/d"
+  local cert_file="/etc/discovery-api/certs/api-internal.crt"
+  if sudo test -f "$cert_file" 2>/dev/null && command -v openssl >/dev/null 2>&1; then
+    local end_date end_epoch now_epoch days_left
+    end_date="$(sudo openssl x509 -in "$cert_file" -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+    if [[ -n "$end_date" ]]; then
+      end_epoch="$(date -d "$end_date" +%s 2>/dev/null || true)"
+      now_epoch="$(date +%s)"
+      if [[ -n "$end_epoch" ]]; then
+        days_left=$(( (end_epoch - now_epoch) / 86400 ))
+        if (( days_left < 0 )); then
+          cert_info="${UI_RED}EXPIRADO (${days_left}d)${UI_RESET}"
+        elif (( days_left < 30 )); then
+          cert_info="${UI_YELLOW}${days_left}d restantes${UI_RESET}"
+        else
+          cert_info="${UI_GREEN}${days_left}d restantes${UI_RESET}"
+        fi
+      fi
+    fi
+  fi
+
+  local disk_free="n/d"
+  if [[ -d /opt ]]; then
+    disk_free="$(df -hP /opt 2>/dev/null | awk 'NR==2 {print $4 " livre (" $5 " usado)"}' || true)"
+  fi
+
+  local turnstile_label="${UI_DIM}desativado${UI_RESET}"
+  if [[ "$turnstile" == "1" || "$turnstile" == "true" ]]; then
+    turnstile_label="${UI_GREEN}ativo${UI_RESET}"
+  fi
+
+  printf '%s Status do servidor:%s %s\n' "$UI_BOLD" "$UI_RESET" "$svc_line"
+  printf ' %sBranch:%s %s | %sAPI:%s %s | %sSite:%s %s | %sDisco /opt:%s %s\n' \
+    "$UI_DIM" "$UI_RESET" "${branch:-n/d}" \
+    "$UI_DIM" "$UI_RESET" "${api_commit:-n/d}" \
+    "$UI_DIM" "$UI_RESET" "${site_commit:-n/d}" \
+    "$UI_DIM" "$UI_RESET" "${disk_free:-n/d}"
+  printf ' %sTLS:%s %s (%s) | %sTurnstile:%s %s\n' \
+    "$UI_DIM" "$UI_RESET" "${tls_provider:-n/d}" "$cert_info" \
+    "$UI_DIM" "$UI_RESET" "$turnstile_label"
+  ui_divider
 }
 
 # Carrega multiplas chaves de um arquivo KEY=VALUE em uma unica chamada awk,

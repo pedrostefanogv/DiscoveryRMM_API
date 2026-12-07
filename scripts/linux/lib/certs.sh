@@ -94,15 +94,22 @@ setup_self_signed_proxy_certificate() {
   # Verifica se o certificado ja existe e e valido (nao expirado) e cobre os SANs atuais
   if sudo test -f "$cert_path" && sudo test -f "$key_path"; then
     local cert_ok=1
-    sudo openssl x509 -in "$cert_path" -noout -checkend 0 >/dev/null 2>&1 || cert_ok=0
-    # O comentario original prometia validar os SANs: verifica o host primario
-    # atual — se o host mudou, o cert errado ficaria ativo ate expirar.
+    sudo openssl x509 -in "$cert_path" -noout -checkend 2592000 >/dev/null 2>&1 || cert_ok=0
+    # O comentario original prometia validar os SANs: verifica os hosts
+    # atuais — se algum host mudou, o cert errado ficaria ativo ate expirar.
     if [[ "$cert_ok" -eq 1 ]]; then
       local fido2_domain_now
       fido2_domain_now="$(resolve_fido2_server_domain)"
       if [[ -n "$fido2_domain_now" ]] \
          && ! sudo openssl x509 -in "$cert_path" -noout -checkhost "$fido2_domain_now" >/dev/null 2>&1; then
         cert_ok=0
+      fi
+      if [[ "$cert_ok" -eq 1 && "${ACCESS_MODE:-}" == "hybrid" && -n "${INTERNAL_API_HOST:-}" ]]; then
+        local internal_norm
+        internal_norm="$(normalize_host_without_scheme "$INTERNAL_API_HOST")"
+        if [[ -n "$internal_norm" ]] && ! sudo openssl x509 -in "$cert_path" -noout -checkhost "$internal_norm" >/dev/null 2>&1; then
+          cert_ok=0
+        fi
       fi
     fi
 
@@ -196,7 +203,10 @@ setup_zerossl_acme_certificate() {
 }
 
 setup_zerossl_renewal_timer() {
-  [[ "${TLS_CERT_PROVIDER:-self-signed}" == "zerossl-acme" ]] || return 0
+  if [[ "${TLS_CERT_PROVIDER:-self-signed}" != "zerossl-acme" ]]; then
+    sudo systemctl disable --now discovery-zerossl-renew.timer >/dev/null 2>&1 || true
+    return 0
+  fi
   normalize_zerossl_auto_renew_enabled
   if [[ "${ZEROSSL_AUTO_RENEW_ENABLED:-1}" != "1" ]]; then
     log "Timer de renovacao ZeroSSL desativado por configuracao."
@@ -267,7 +277,10 @@ setup_proxy_certificate() {
 }
 
 setup_letsencrypt_renewal_timer() {
-  [[ "${TLS_CERT_PROVIDER:-self-signed}" == "letsencrypt-acme" ]] || return 0
+  if [[ "${TLS_CERT_PROVIDER:-self-signed}" != "letsencrypt-acme" ]]; then
+    sudo systemctl disable --now discovery-letsencrypt-renew.timer >/dev/null 2>&1 || true
+    return 0
+  fi
   normalize_letsencrypt_auto_renew_enabled
   if [[ "${LETSENCRYPT_AUTO_RENEW_ENABLED:-1}" != "1" ]]; then
     log "Timer de renovacao Let's Encrypt desativado por configuracao."
@@ -493,12 +506,9 @@ install_cloudflared_via_apt() {
     warn "apt-get update do repositorio do cloudflared falhou; tentando o pacote mesmo assim."
   fi
 
-  if ! sudo apt-get install -y \
-      -o Dir::Etc::sourcelist="$list_file" \
-      -o Dir::Etc::sourceparts="-" \
-      -o APT::Get::List-Cleanup="0" \
-      cloudflared; then
+  if ! sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y cloudflared; then
     warn "Pacote cloudflared indisponivel no repositorio apt para a suite '${suite}'."
+    sudo rm -f "$list_file" 2>/dev/null || true
     return 1
   fi
 
@@ -523,12 +533,9 @@ setup_cloudflare_tunnel() {
 
   if ! command -v cloudflared >/dev/null 2>&1; then
     if [[ -f /etc/apt/sources.list.d/cloudflared.list ]]; then
-      # O .list so existe aqui se foi gravado por uma execucao ANTIGA (a versao
-      # nova valida o Release antes de gravar). Deixar um repo 404 na maquina
-      # quebra todo 'apt-get update' seguinte, inclusive de terceiros.
-      sudo mv /etc/apt/sources.list.d/cloudflared.list /tmp/cloudflared.list.quebrado 2>/dev/null \
+      sudo mv /etc/apt/sources.list.d/cloudflared.list /etc/apt/sources.list.d/cloudflared.list.disabled 2>/dev/null \
         || warn "Remova manualmente /etc/apt/sources.list.d/cloudflared.list (repositorio invalido)."
-      warn "Repositorio apt invalido do cloudflared foi desativado (backup: /tmp/cloudflared.list.quebrado); rode 'sudo apt-get update'."
+      warn "Repositorio apt invalido do cloudflared foi desativado (/etc/apt/sources.list.d/cloudflared.list.disabled); rode 'sudo apt-get update'."
     fi
     warn "cloudflared indisponivel nesta arquitetura/distribuicao; seguindo SEM tunnel automatico."
     warn "Instale manualmente e configure o tunnel (troque o asset pela sua arquitetura):"
@@ -548,6 +555,9 @@ setup_cloudflare_tunnel() {
     return 0
   fi
 
+  if sudo test -f /etc/systemd/system/cloudflared.service; then
+    sudo cloudflared service uninstall >/dev/null 2>&1 || true
+  fi
   if ! sudo cloudflared service install "${CLOUDFLARE_TUNNEL_TOKEN:-}"; then
     warn "Falha ao configurar cloudflared service install; siga com configuracao manual do tunnel."
     return 0

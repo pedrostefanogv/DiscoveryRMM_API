@@ -170,15 +170,8 @@ exec_installer() {
   log "Executando instalador"
   # `${VAR:-}` e obrigatorio: o fast-path de maintenance executa esta funcao
   # ANTES da deteccao de runtime (com set -u, referenciar var unset aborta).
-  if [[ "${non_interactive:-0}" -eq 1 ]]; then
-    exec env \
-      DISCOVERY_FROM_BOOTSTRAP=1 \
-      DISCOVERY_DOTNET_RUNTIME="${DISCOVERY_DOTNET_RUNTIME:-}" \
-      DISCOVERY_GIT_BRANCH="$BOOTSTRAP_BRANCH" \
-      DISCOVERY_RELEASE_CHANNEL="$BOOTSTRAP_BRANCH" \
-      bash "$installer_path" "$@"
-  fi
-
+  # Nao usa `exec` mesmo em --non-interactive para que o trap cleanup_bootstrap_workdir
+  # sempre limpe /tmp/discovery-bootstrap.* ao finalizar.
   local rc=0
   env \
     DISCOVERY_FROM_BOOTSTRAP=1 \
@@ -338,8 +331,8 @@ choose_operation_mode_interactive() {
     echo "5) Manutencao avancada (reset senha/MFA e recovery de usuario admin)" >&2
     echo "----------------------------------------" >&2
 
-    local selected_option
-    read -r -p "Opcao [${default_option}]: " selected_option
+    local selected_option=""
+    read -r -p "Opcao [${default_option}]: " selected_option || { echo >&2; exit 0; }
     selected_option="${selected_option:-$default_option}"
     selected_option="$(printf '%s' "$selected_option" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
@@ -347,12 +340,11 @@ choose_operation_mode_interactive() {
       1|full|install|complete)
         if [[ "$installed" -eq 1 ]]; then
           echo "Sistema ja instalado. Use a opcao 3 para atualizar ou a opcao 1 apenas se quiser reinstalar do zero." >&2
-          echo "Para reinstalar do zero, digite 'full' novamente para confirmar." >&2
-          local confirm
-          read -r -p "Confirmar reinstalacao completa? (s/N): " confirm
-          confirm="$(printf '%s' "${confirm:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          local confirm=""
+          read -r -p "Digite 'full' para confirmar a reinstalacao completa (Enter cancela): " confirm || { echo "Reinstalacao cancelada. Voltando ao menu..." >&2; continue; }
+          confirm="$(printf '%s' "${confirm:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           case "$confirm" in
-            s|sim|y|yes|1) printf 'full'; return ;;
+            full) printf 'full'; return ;;
             *) echo "Reinstalacao cancelada. Voltando ao menu..." >&2 ;;
           esac
         else
@@ -371,16 +363,22 @@ choose_operation_mode_interactive() {
       4|info|server|dados)
         echo >&2
         echo "========== Dados locais (/etc/discovery-api) ==========" >&2
-        if command -v sudo >/dev/null 2>&1 && sudo test -f /etc/discovery-api/discovery.env 2>/dev/null; then
-          sudo sed 's/^/  /' /etc/discovery-api/discovery.env >&2 || true
-        elif [[ -f /etc/discovery-api/discovery.env ]]; then
-          sed 's/^/  /' /etc/discovery-api/discovery.env >&2 || true
+        if run_privileged test -f /etc/discovery-api/discovery.env 2>/dev/null; then
+          run_privileged awk -F= '
+            {
+              v = toupper($1)
+              if (NF > 1 && v ~ /PASSWORD|PASSWD|SEED|TOKEN|SECRET|EAB|HMAC|SIGNINGKEY|CONNECTIONSTRINGS|PRIVATEKEY|ACCESS_KEY|ACCESSKEY|PAT/) {
+                print "  " $1 "=********"
+              } else {
+                print "  " $0
+              }
+            }' /etc/discovery-api/discovery.env >&2 || true
         else
           echo "  Arquivo /etc/discovery-api/discovery.env nao encontrado." >&2
         fi
         echo "=======================================================" >&2
         echo "Pressione Enter para voltar ao menu..." >&2
-        read -r _
+        read -r _ || true
         ;;
       5|maintenance|advanced|manutencao)
         printf 'maintenance'
@@ -410,6 +408,7 @@ while [[ $# -gt 0 ]]; do
     --branch|-b)
       BOOTSTRAP_BRANCH="${2:-}"
       [[ -n "$BOOTSTRAP_BRANCH" ]] || fail "Parametro --branch exige valor"
+      INITIAL_BRANCH_EXPLICIT=1
       shift 2
       ;;
     --repo-url)
@@ -449,8 +448,23 @@ done
 BASE_INSTALLER_ARGS=("${INSTALLER_ARGS[@]}")
 INITIAL_MODE_EXPLICIT=0
 [[ -n "$BOOTSTRAP_INSTALL_MODE" ]] && INITIAL_MODE_EXPLICIT=1
+INITIAL_BRANCH_EXPLICIT="${INITIAL_BRANCH_EXPLICIT:-0}"
+if [[ -n "${DISCOVERY_BOOTSTRAP_BRANCH:-}" || -n "${DISCOVERY_RELEASE_CHANNEL:-}" || -n "${DISCOVERY_GIT_BRANCH:-}" ]]; then
+  INITIAL_BRANCH_EXPLICIT=1
+fi
 INITIAL_BOOTSTRAP_WORKDIR="$BOOTSTRAP_WORKDIR"
 BOOTSTRAP_WORKDIR_CREATED=0
+
+if [[ -n "$INITIAL_BOOTSTRAP_WORKDIR" ]]; then
+  case "$INITIAL_BOOTSTRAP_WORKDIR" in
+    /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/sys|/tmp|/usr|/var)
+      fail "--workdir invalido (diretorio protegido do sistema): $INITIAL_BOOTSTRAP_WORKDIR"
+      ;;
+  esac
+  if [[ -e "$INITIAL_BOOTSTRAP_WORKDIR" ]] && [[ -n "$(ls -A "$INITIAL_BOOTSTRAP_WORKDIR" 2>/dev/null || true)" ]]; then
+    fail "--workdir '$INITIAL_BOOTSTRAP_WORKDIR' ja existe e nao esta vazio. Informe um diretorio vazio ou novo."
+  fi
+fi
 
 # A branch existe no remoto? Distingue "branch inexistente" de "falha de
 # rede ao clonar" — sem isso, um erro transitorio do GitHub derrubava o pedido
@@ -467,7 +481,11 @@ clone_branch_with_retry() {
   local branch="$1"
   local attempt
   for attempt in 1 2 3; do
-    rm -rf "$BOOTSTRAP_WORKDIR"
+    if [[ "${BOOTSTRAP_WORKDIR_CREATED:-0}" -eq 1 ]]; then
+      rm -rf "$BOOTSTRAP_WORKDIR"
+    elif [[ -d "$BOOTSTRAP_WORKDIR" ]]; then
+      find "$BOOTSTRAP_WORKDIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    fi
     mkdir -p "$BOOTSTRAP_WORKDIR"
     if git clone --depth 1 --branch "$branch" "$BOOTSTRAP_REPO_URL" "$BOOTSTRAP_WORKDIR" >/dev/null 2>&1; then
       return 0
@@ -490,34 +508,37 @@ while true; do
   BOOTSTRAP_WORKDIR="$INITIAL_BOOTSTRAP_WORKDIR"
   BOOTSTRAP_WORKDIR_CREATED=0
 
-  if [[ -z "${DISCOVERY_BOOTSTRAP_BRANCH:-}" && -z "${DISCOVERY_RELEASE_CHANNEL:-}" && -z "${DISCOVERY_GIT_BRANCH:-}" ]]; then
-    if [[ "$non_interactive" -eq 0 ]]; then
-      while true; do
-        if [[ -z "$BOOTSTRAP_INSTALL_MODE" ]]; then
-          BOOTSTRAP_INSTALL_MODE="$(choose_operation_mode_interactive)"
-        fi
-        if is_maintenance_mode "$BOOTSTRAP_INSTALL_MODE"; then
+  if [[ "$non_interactive" -eq 0 ]]; then
+    while true; do
+      if [[ -z "$BOOTSTRAP_INSTALL_MODE" ]]; then
+        BOOTSTRAP_INSTALL_MODE="$(choose_operation_mode_interactive)"
+      fi
+      if is_maintenance_mode "$BOOTSTRAP_INSTALL_MODE"; then
+        if [[ "$INITIAL_BRANCH_EXPLICIT" -eq 0 ]]; then
           BOOTSTRAP_BRANCH="dev"
           log "Modo maintenance: usando branch 'dev' (unica com suporte a manutencao)"
-          break
         fi
-        branch_rc=0
-        chosen_branch="$(choose_branch_interactive "$BOOTSTRAP_INSTALL_MODE")" || branch_rc=$?
-        if [[ "$branch_rc" -eq "$BOOTSTRAP_BACK_RC" ]]; then
-          if [[ "$INITIAL_MODE_EXPLICIT" -eq 0 ]]; then
-            BOOTSTRAP_INSTALL_MODE=""
-            continue
-          fi
-          echo "Modo de operacao fixado via --mode; nao e possivel voltar ao menu anterior." >&2
+        break
+      fi
+      if [[ "$INITIAL_BRANCH_EXPLICIT" -eq 1 ]]; then
+        break
+      fi
+      branch_rc=0
+      chosen_branch="$(choose_branch_interactive "$BOOTSTRAP_INSTALL_MODE")" || branch_rc=$?
+      if [[ "$branch_rc" -eq "$BOOTSTRAP_BACK_RC" ]]; then
+        if [[ "$INITIAL_MODE_EXPLICIT" -eq 0 ]]; then
+          BOOTSTRAP_INSTALL_MODE=""
           continue
         fi
-        if [[ "$branch_rc" -ne 0 ]]; then
-          exit "$branch_rc"
-        fi
-        BOOTSTRAP_BRANCH="$chosen_branch"
-        break
-      done
-    fi
+        echo "Modo de operacao fixado via --mode; nao e possivel voltar ao menu anterior." >&2
+        continue
+      fi
+      if [[ "$branch_rc" -ne 0 ]]; then
+        exit "$branch_rc"
+      fi
+      BOOTSTRAP_BRANCH="$chosen_branch"
+      break
+    done
   fi
 
   if is_maintenance_mode "$BOOTSTRAP_INSTALL_MODE" && [[ "$BOOTSTRAP_BRANCH" == "release" || "$BOOTSTRAP_BRANCH" == "lts" ]]; then
@@ -610,10 +631,13 @@ while true; do
     # SEM `local` aqui: este trecho roda no top-level do script e `local` fora de
     # funcao falha fatalmente com set -e ("local: can only be used in a function").
     confirm_fallback=""
-    read -r confirm_fallback
+    read -r confirm_fallback || confirm_fallback="n"
     confirm_fallback="$(printf '%s' "${confirm_fallback:-n}" | tr '[:upper:]' '[:lower:]')"
     case "$confirm_fallback" in
-      s|sim|y|yes) log "Fallback confirmado: usando '$CLONED_BRANCH'." ;;
+      s|sim|y|yes)
+        log "Fallback confirmado: usando '$CLONED_BRANCH'."
+        BOOTSTRAP_BRANCH="$CLONED_BRANCH"
+        ;;
       *) fail "Instalacao cancelada pelo usuario. Branch '$BOOTSTRAP_BRANCH' nao disponivel." ;;
     esac
   fi

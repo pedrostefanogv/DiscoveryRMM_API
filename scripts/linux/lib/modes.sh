@@ -213,9 +213,22 @@ _trigger_agent_rebuild_via_api() {
       ;;
   esac
 
+  _json_field() {
+    local json="$1" field="$2"
+    if command -v jq >/dev/null 2>&1; then
+      printf '%s' "$json" | jq -r --arg f "$field" '.[$f] // empty' 2>/dev/null || true
+    else
+      printf '%s' "$json" | grep -o "\"${field}\":\"[^\"]*\"" | head -1 | cut -d'"' -f4 || true
+    fi
+  }
+
   local run_id already_running
-  run_id="$(printf '%s' "$body" | grep -o '"runId":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-  already_running="$(printf '%s' "$body" | grep -o '"alreadyRunning":[a-z]*' | head -1 | cut -d: -f2 || true)"
+  run_id="$(_json_field "$body" "runId")"
+  if command -v jq >/dev/null 2>&1; then
+    already_running="$(printf '%s' "$body" | jq -r '.alreadyRunning // empty' 2>/dev/null || true)"
+  else
+    already_running="$(printf '%s' "$body" | grep -o '"alreadyRunning":[a-z]*' | head -1 | cut -d: -f2 || true)"
+  fi
 
   if [[ "$already_running" == "true" ]]; then
     log "Ja existe rebuild do agent em andamento (runId=${run_id:-?}); acompanhando sem reiniciar"
@@ -223,15 +236,18 @@ _trigger_agent_rebuild_via_api() {
     log "Rebuild do agent iniciado em background (runId=${run_id:-?})"
   fi
 
+  [[ "$poll_interval" =~ ^[0-9]+$ ]] && (( poll_interval >= 1 )) || poll_interval=5
+  [[ "$max_wait" =~ ^[0-9]+$ ]] && (( max_wait >= 1 )) || max_wait=1800
+
   log "Aguardando conclusao do rebuild do agent (timeout ${max_wait}s, consulta a cada ${poll_interval}s)..."
-  local waited=0 state="" last_state="" status_body="" status_run_id=""
-  while [[ "$waited" -lt "$max_wait" ]]; do
+  local waited=0 state="" last_state="" status_body="" status_run_id="" last_progress_log=0
+  while (( waited < max_wait )); do
     sleep "$poll_interval"
     waited=$((waited + poll_interval))
 
     status_body="$(curl -s --max-time 15 --connect-timeout 5 "$status_endpoint" 2>/dev/null || true)"
-    state="$(printf '%s' "$status_body" | grep -o '"state":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-    status_run_id="$(printf '%s' "$status_body" | grep -o '"runId":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+    state="$(_json_field "$status_body" "state")"
+    status_run_id="$(_json_field "$status_body" "runId")"
 
     # Se a API reiniciou durante a espera, o run que estavamos acompanhando sumiu.
     if [[ -n "$run_id" && -n "$status_run_id" && "$status_run_id" != "$run_id" ]]; then
@@ -241,24 +257,25 @@ _trigger_agent_rebuild_via_api() {
 
     case "$state" in
       Running)
-        if [[ "$state" != "$last_state" ]]; then
-          log "Rebuild do agent em andamento (${waited}s)..."
+        if [[ "$state" != "$last_state" ]] || (( waited - last_progress_log >= 30 )); then
+          log "Rebuild do agent em andamento (${waited}s/${max_wait}s)..."
+          last_progress_log="$waited"
         fi
         ;;
       Succeeded)
         local build_id build_version build_file build_platform build_arch
-        build_id="$(printf '%s' "$status_body" | grep -o '"buildId":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-        build_version="$(printf '%s' "$status_body" | grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-        build_file="$(printf '%s' "$status_body" | grep -o '"fileName":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-        build_platform="$(printf '%s' "$status_body" | grep -o '"platform":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-        build_arch="$(printf '%s' "$status_body" | grep -o '"architecture":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-        log "Agent rebuild concluido com sucesso (sem downtime da API) em ${waited}s"
+        build_id="$(_json_field "$status_body" "buildId")"
+        build_version="$(_json_field "$status_body" "version")"
+        build_file="$(_json_field "$status_body" "fileName")"
+        build_platform="$(_json_field "$status_body" "platform")"
+        build_arch="$(_json_field "$status_body" "architecture")"
+        ui_ok "Agent rebuild concluido com sucesso (sem downtime da API) em ${waited}s"
         log "Build publicado: version=${build_version:-?}, platform=${build_platform:-?}/${build_arch:-?}, file=${build_file:-?}, id=${build_id:-?}"
         return 0
         ;;
       Failed)
         local build_error
-        build_error="$(printf '%s' "$status_body" | grep -o '"error":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+        build_error="$(_json_field "$status_body" "error")"
         warn "Rebuild do agent falhou: ${build_error:-erro desconhecido}"
         return 1
         ;;
@@ -467,9 +484,10 @@ apply_nats_reconfiguration_only() {
 
   setup_nats
   update_nats_environment_file
+  update_remote_access_environment_file
   update_site_realtime_environment_file
 
-  if sudo systemctl list-unit-files discovery-api.service >/dev/null 2>&1; then
+  if systemd_unit_exists discovery-api.service; then
     log "Reiniciando discovery-api para aplicar novas configuracoes NATS"
     sudo systemctl restart discovery-api
     wait_for_discovery_api_ready
@@ -503,21 +521,21 @@ load_existing_maintenance_defaults() {
 prompt_maintenance_login() {
   local prompt_text="${1:-Login alvo [admin]: }"
   local default_login="${2:-admin}"
-  local input
+  local input=""
 
-  read -r -p "$prompt_text" input
+  safe_read "$prompt_text" input || return $?
   if is_wizard_back_input "$input"; then
     return "${WIZARD_BACK_RC:-10}"
   fi
-  input="$(printf '%s' "$input" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  input="${input#"${input%%[![:space:]]*}"}"
+  input="${input%"${input##*[![:space:]]}"}"
   if [[ -z "$input" ]]; then input="$default_login"; fi
   printf '%s' "$input"
 }
 
 prompt_maintenance_password_optional() {
-  local password_input
-  read -r -s -p "Nova senha (Enter = gerar automaticamente): " password_input
-  echo >&2
+  local password_input=""
+  safe_read -s "Nova senha (Enter = gerar automaticamente): " password_input || return $?
   if is_wizard_back_input "$password_input"; then
     return "${WIZARD_BACK_RC:-10}"
   fi
@@ -533,20 +551,42 @@ run_recover_admin_maintenance() {
   local api_env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   local api_current="${DISCOVERY_API_CURRENT:-/opt/discovery-api/current}"
 
-  [[ -n "$target_login" ]] || fail "Login alvo nao informado para recover-admin."
+  if [[ -z "$target_login" ]]; then
+    warn "Login alvo nao informado para recover-admin."
+    return 1
+  fi
   if ! sudo -u discovery-api test -x "$api_current/Discovery.Api"; then
-    fail "Binario da API nao encontrado em $api_current/Discovery.Api"
+    warn "Binario da API nao encontrado em $api_current/Discovery.Api"
+    return 1
   fi
   if ! sudo -u discovery-api test -r "$api_env_file"; then
-    fail "Arquivo de ambiente da API nao encontrado ou sem leitura para discovery-api: $api_env_file"
+    warn "Arquivo de ambiente da API nao encontrado ou sem leitura para discovery-api: $api_env_file"
+    return 1
   fi
 
-  local output
+  local pw_file=""
+  if [[ -n "$target_password" ]]; then
+    local old_umask; old_umask="$(umask)"
+    umask 077
+    pw_file="$(mktemp)"
+    umask "$old_umask"
+    printf '%s\n' "$target_password" > "$pw_file"
+    sudo chown discovery-api:discovery-api "$pw_file"
+    sudo chmod 600 "$pw_file"
+  fi
+  cleanup_recover_pw() {
+    if [[ -n "${pw_file:-}" ]]; then
+      sudo rm -f "$pw_file" 2>/dev/null || rm -f "$pw_file" 2>/dev/null || true
+    fi
+  }
+  trap cleanup_recover_pw RETURN
+
+  local output rc=0
   output="$(sudo -u discovery-api env \
     DISCOVERY_API_MAINTENANCE_ENV_FILE="$api_env_file" \
     DISCOVERY_API_MAINTENANCE_CURRENT="$api_current" \
     DISCOVERY_API_BOOTSTRAP_LOGIN="$target_login" \
-    DISCOVERY_API_BOOTSTRAP_PASSWORD="$target_password" \
+    DISCOVERY_API_BOOTSTRAP_PASSWORD_FILE="$pw_file" \
     DISCOVERY_API_RECOVER_RESET_MFA="$reset_mfa" \
     DISCOVERY_API_RECOVER_CREATE_IF_MISSING="$create_if_missing" \
     DISCOVERY_API_RECOVER_REACTIVATE="$reactivate_user" \
@@ -554,7 +594,8 @@ run_recover_admin_maintenance() {
       set -euo pipefail
       while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'"'"'\r'"'"'}"
-        case "$line" in ""|\#*) continue ;; esac
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ "$line" == *=* ]] || continue
         export "$line"
       done < "$DISCOVERY_API_MAINTENANCE_ENV_FILE"
 
@@ -569,15 +610,18 @@ run_recover_admin_maintenance() {
       if [[ "$DISCOVERY_API_RECOVER_CREATE_IF_MISSING" == "1" ]]; then recover_args+=(--create-if-missing); else recover_args+=(--no-create-if-missing); fi
       if [[ "$DISCOVERY_API_RECOVER_REACTIVATE" == "1" ]]; then recover_args+=(--reactivate); else recover_args+=(--no-reactivate); fi
 
-      if [[ -n "${DISCOVERY_API_BOOTSTRAP_PASSWORD:-}" ]]; then
-        printf "%s\n" "$DISCOVERY_API_BOOTSTRAP_PASSWORD" | "${recover_args[@]}" --password-stdin
+      if [[ -n "${DISCOVERY_API_BOOTSTRAP_PASSWORD_FILE:-}" && -f "${DISCOVERY_API_BOOTSTRAP_PASSWORD_FILE:-}" ]]; then
+        "${recover_args[@]}" --password-stdin < "$DISCOVERY_API_BOOTSTRAP_PASSWORD_FILE"
       else
         "${recover_args[@]}"
       fi
-    ' 2>&1)" || {
-    local exit_code=$?
-    fail "recover-admin falhou com codigo ${exit_code}:\n${output}"
-  }
+    ' 2>&1)" || rc=$?
+
+  if (( rc != 0 )); then
+    warn "recover-admin falhou com codigo ${rc}:"
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
 
   printf '%s\n' "$output"
 }
@@ -686,70 +730,88 @@ apply_maintenance_mode() {
   fi
 
   while true; do
-    wizard_header "Manutencao avancada" "$(wizard_step_label "3/8" "2/7")"
-    echo "Escolha a acao administrativa desejada:"
-    echo "1) Resetar senha + MFA de um usuario (reativa e cria se ausente)"
-    echo "2) Resetar senha mantendo MFA (reativa e cria se ausente)"
-    echo "3) Resetar SOMENTE o MFA (senha inalterada, usuario deve existir)"
-    echo "4) Recriar/garantir admin padrao (login admin, senha automatica, reset MFA)"
-    echo "5) Ver ajuda completa do recover-admin"
-    echo "6) Trocar provedor de certificado TLS (self-signed/ZeroSSL/Let's Encrypt)"
-    echo "7) Limpeza de dados (builds antigos, temp, journal, cache)"
-    echo "8) Regravar/atualizar a configuracao do object storage (forcado)"
-    echo "9) Configuracoes avancadas de build e update (build incremental, updates do SO, branch, retencao)"
-    echo "10) Configurar Cloudflare Turnstile (CAPTCHA no login: ativar/desativar e chaves)"
-    echo "0) Voltar / Sair"
-    echo "Dica: digite 'voltar' (ou '<') para retornar ao menu anterior."
-    echo "----------------------------------------"
+    wizard_header "Manutencao avancada" ""
+    render_server_status_panel
+    ui_section "Acesso & Contas Admin"
+    printf '  %s1)%s Resetar senha + MFA de um usuario (reativa e cria se ausente)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s2)%s Resetar senha mantendo MFA (reativa e cria se ausente)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s3)%s Resetar SOMENTE o MFA (senha inalterada, usuario deve existir)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s4)%s Recriar/garantir admin padrao (login admin, senha automatica, reset MFA)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s5)%s Ver ajuda completa do recover-admin\n' "$UI_BOLD" "$UI_RESET"
 
-    local selected_option
-    read -r -p "Opcao [1]: " selected_option
-    if is_wizard_back_input "$selected_option"; then
+    ui_section "Seguranca & TLS"
+    printf '  %s6)%s Trocar provedor de certificado TLS (self-signed/ZeroSSL/Let'\''s Encrypt)\n' "$UI_BOLD" "$UI_RESET"
+    printf ' %s10)%s Configurar Cloudflare Turnstile (CAPTCHA no login: ativar/desativar e chaves)\n' "$UI_BOLD" "$UI_RESET"
+
+    ui_section "Armazenamento & Disco"
+    printf '  %s7)%s Limpeza de dados (builds antigos, temp, journal, cache)\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %s8)%s Regravar/atualizar a configuracao do object storage (forcado)\n' "$UI_BOLD" "$UI_RESET"
+
+    ui_section "Build & Atualizacoes"
+    printf '  %s9)%s Configuracoes avancadas de build e update (incremental, SO, branch, retencao)\n' "$UI_BOLD" "$UI_RESET"
+
+    echo
+    printf '  %sv)%s Voltar ao menu principal   %s0)%s Sair\n' "$UI_DIM" "$UI_RESET" "$UI_DIM" "$UI_RESET"
+    ui_divider
+
+    local selected_option=""
+    if ! safe_read "Opcao [v]: " selected_option; then
       return "${WIZARD_BACK_RC:-10}"
     fi
-    selected_option="${selected_option:-1}"
-    selected_option="$(printf '%s' "$selected_option" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    if is_wizard_back_input "$selected_option" || [[ "$(trim_lower "${selected_option:-v}")" == "v" ]]; then
+      return "${WIZARD_BACK_RC:-10}"
+    fi
+    selected_option="$(trim_lower "$selected_option")"
 
     local m_rc=0
     case "$selected_option" in
       1)
         local target_login="" target_password=""
         m_rc=0; target_login="$(prompt_maintenance_login "Login ou email alvo [admin]: " "admin")" || m_rc=$?
-        (( m_rc == ${WIZARD_BACK_RC:-10} )) && continue
+        (( m_rc != 0 )) && continue
         m_rc=0; target_password="$(prompt_maintenance_password_optional)" || m_rc=$?
-        (( m_rc == ${WIZARD_BACK_RC:-10} )) && continue
+        (( m_rc != 0 )) && continue
         log "Executando recover-admin para '$target_login' com reset de MFA"
-        run_recover_admin_maintenance "$target_login" "$target_password" "1" "1" "1"
+        run_recover_admin_maintenance "$target_login" "$target_password" "1" "1" "1" || true
         pause_maintenance_menu ;;
       2)
         local keep_login="" keep_password=""
         m_rc=0; keep_login="$(prompt_maintenance_login "Login ou email alvo [admin]: " "admin")" || m_rc=$?
-        (( m_rc == ${WIZARD_BACK_RC:-10} )) && continue
+        (( m_rc != 0 )) && continue
         m_rc=0; keep_password="$(prompt_maintenance_password_optional)" || m_rc=$?
-        (( m_rc == ${WIZARD_BACK_RC:-10} )) && continue
+        (( m_rc != 0 )) && continue
         log "Executando recover-admin para '$keep_login' mantendo MFA atual"
-        run_recover_admin_maintenance "$keep_login" "$keep_password" "0" "1" "1"
+        run_recover_admin_maintenance "$keep_login" "$keep_password" "0" "1" "1" || true
         pause_maintenance_menu ;;
       3)
         local mfa_login=""
         m_rc=0; mfa_login="$(prompt_maintenance_login "Login ou email alvo [admin]: " "admin")" || m_rc=$?
-        (( m_rc == ${WIZARD_BACK_RC:-10} )) && continue
+        (( m_rc != 0 )) && continue
         run_reset_mfa_only "$mfa_login" || true
         pause_maintenance_menu ;;
       4)
-        log "Executando recover-admin para login admin (cria se ausente)"
-        run_recover_admin_maintenance "admin" "" "1" "1" "1"
-        pause_maintenance_menu ;;
+        local confirm_admin=""
+        if ! safe_read "Confirmar recriacao do admin padrao 'admin' com nova senha e reset de MFA? (s/N): " confirm_admin; then
+          continue
+        fi
+        case "$(trim_lower "${confirm_admin:-n}")" in
+          s|sim|y|yes|1)
+            log "Executando recover-admin para login admin (cria se ausente)"
+            run_recover_admin_maintenance "admin" "" "1" "1" "1" || true
+            pause_maintenance_menu ;;
+          *)
+            log "Acao cancelada." ;;
+        esac ;;
       5)
         print_recover_admin_help
         pause_maintenance_menu ;;
       6)
-        switch_tls_provider
+        switch_tls_provider || true
         pause_maintenance_menu ;;
       7)
         data_cleanup_menu ;;
       8)
-        force_refresh_object_storage
+        force_refresh_object_storage || true
         pause_maintenance_menu ;;
       9)
         configure_update_build_settings ;;
@@ -847,43 +909,47 @@ switch_tls_provider() {
   load_existing_tls_defaults
 
   local current_provider="${TLS_CERT_PROVIDER:-self-signed}"
-  echo
-  echo "Provedor de certificado TLS atual: $current_provider"
-  echo "1) self-signed  - certificado local gerado pelo instalador"
-  echo "2) zerossl-acme - ZeroSSL via ACME com validacao DNS"
-  echo "3) letsencrypt-acme - Let's Encrypt via ACME com validacao DNS"
-  echo "0) Cancelar"
-  echo "----------------------------------------"
+  local new_provider=""
+  while true; do
+    echo
+    echo "Provedor de certificado TLS atual: $current_provider"
+    echo "1) self-signed  - certificado local gerado pelo instalador"
+    echo "2) zerossl-acme - ZeroSSL via ACME com validacao DNS"
+    echo "3) letsencrypt-acme - Let's Encrypt via ACME com validacao DNS"
+    echo "0) Cancelar"
+    ui_divider
 
-  local new_provider
-  read -r -p "Novo provedor [0]: " new_provider
-  if is_wizard_back_input "$new_provider"; then
-    log "Troca de TLS cancelada."
-    return 0
-  fi
-  new_provider="${new_provider:-0}"
-  new_provider="$(printf '%s' "$new_provider" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    safe_read "Novo provedor [0]: " new_provider || { log "Troca de TLS cancelada."; return 0; }
+    if is_wizard_back_input "$new_provider"; then
+      log "Troca de TLS cancelada."
+      return 0
+    fi
+    new_provider="$(trim_lower "${new_provider:-0}")"
 
-  case "$new_provider" in
-    1|self-signed) new_provider="self-signed" ;;
-    2|zerossl|zerossl-acme) new_provider="zerossl-acme" ;;
-    3|letsencrypt|lets-encrypt|letsencrypt-acme) new_provider="letsencrypt-acme" ;;
-    0|cancelar|sair|exit|q|quit) log "Troca de TLS cancelada."; return 0 ;;
-    *) echo "Opcao invalida: $new_provider" >&2; return 0 ;;
-  esac
+    case "$new_provider" in
+      1|self-signed) new_provider="self-signed"; break ;;
+      2|zerossl|zerossl-acme) new_provider="zerossl-acme"; break ;;
+      3|letsencrypt|lets-encrypt|letsencrypt-acme) new_provider="letsencrypt-acme"; break ;;
+      0|cancelar|sair|exit|q|quit) log "Troca de TLS cancelada."; return 0 ;;
+      *) echo "Opcao invalida: $new_provider" >&2 ;;
+    esac
+  done
 
   if [[ "$new_provider" == "$current_provider" ]]; then
     log "O provedor ja e $new_provider; nada a fazer."
     return 0
   fi
 
-  # Coleta configuracao do novo provider (se ACME).
+  # Coleta configuracao do novo provider (se ACME) permitindo revisar valores existentes.
   local tls_rc=0
+  local prev_reprompt="${WIZARD_REPROMPT:-0}"
+  WIZARD_REPROMPT=1
   if [[ "$new_provider" == "zerossl-acme" ]]; then
     prompt_zerossl_acme_configuration || tls_rc=$?
   elif [[ "$new_provider" == "letsencrypt-acme" ]]; then
     prompt_letsencrypt_acme_configuration || tls_rc=$?
   fi
+  WIZARD_REPROMPT="$prev_reprompt"
   if (( tls_rc == ${WIZARD_BACK_RC:-10} )); then
     log "Troca de TLS cancelada."
     return 0
@@ -896,132 +962,136 @@ switch_tls_provider() {
 
   # Persiste as credenciais do novo provedor ANTES de emitir: o template ACME
   # le os valores do discovery.env (nunca via argv — segredo em /proc).
-  local tmp_file; tmp_file="$(mktemp)"
-  sudo cat "$env_file" > "$tmp_file"
-
-  _set_env_key() {
-    local key="$1" value="$2"
-    if grep -q "^${key}=" "$tmp_file" 2>/dev/null; then
-      sed -i "s|^${key}=.*|${key}=${value}|" "$tmp_file"
-    else
-      printf '%s=%s\n' "$key" "$value" >> "$tmp_file"
-    fi
-  }
-
-  _set_env_key "TLS_CERT_PROVIDER" "$TLS_CERT_PROVIDER"
-  _set_env_key "ZEROSSL_CERT_DOMAIN" "${ZEROSSL_CERT_DOMAIN:-}"
-  _set_env_key "ZEROSSL_CERT_ALT_DOMAINS" "${ZEROSSL_CERT_ALT_DOMAINS:-}"
-  _set_env_key "ZEROSSL_ACME_EMAIL" "${ZEROSSL_ACME_EMAIL:-}"
-  _set_env_key "ZEROSSL_ACME_EAB_KID" "${ZEROSSL_ACME_EAB_KID:-}"
-  _set_env_key "ZEROSSL_ACME_EAB_HMAC_KEY" "${ZEROSSL_ACME_EAB_HMAC_KEY:-}"
-  _set_env_key "ZEROSSL_DNS_RESOLVERS" "${ZEROSSL_DNS_RESOLVERS:-1.1.1.1,8.8.8.8}"
-  _set_env_key "ZEROSSL_DNS_PROPAGATION_TIMEOUT_SECONDS" "${ZEROSSL_DNS_PROPAGATION_TIMEOUT_SECONDS:-600}"
-  _set_env_key "ZEROSSL_DNS_POLL_INTERVAL_SECONDS" "${ZEROSSL_DNS_POLL_INTERVAL_SECONDS:-15}"
-  _set_env_key "ZEROSSL_RENEW_DAYS_BEFORE_EXPIRY" "${ZEROSSL_RENEW_DAYS_BEFORE_EXPIRY:-30}"
-  _set_env_key "ZEROSSL_AUTO_RENEW_ENABLED" "${ZEROSSL_AUTO_RENEW_ENABLED:-1}"
-  _set_env_key "ZEROSSL_DNS_AUTOMATION_HOOK" "${ZEROSSL_DNS_AUTOMATION_HOOK:-}"
-  _set_env_key "LETSENCRYPT_CERT_DOMAIN" "${LETSENCRYPT_CERT_DOMAIN:-}"
-  _set_env_key "LETSENCRYPT_CERT_ALT_DOMAINS" "${LETSENCRYPT_CERT_ALT_DOMAINS:-}"
-  _set_env_key "LETSENCRYPT_ACME_EMAIL" "${LETSENCRYPT_ACME_EMAIL:-}"
-  _set_env_key "LETSENCRYPT_DNS_RESOLVERS" "${LETSENCRYPT_DNS_RESOLVERS:-1.1.1.1,8.8.8.8}"
-  _set_env_key "LETSENCRYPT_DNS_PROPAGATION_TIMEOUT_SECONDS" "${LETSENCRYPT_DNS_PROPAGATION_TIMEOUT_SECONDS:-600}"
-  _set_env_key "LETSENCRYPT_DNS_POLL_INTERVAL_SECONDS" "${LETSENCRYPT_DNS_POLL_INTERVAL_SECONDS:-15}"
-  _set_env_key "LETSENCRYPT_RENEW_DAYS_BEFORE_EXPIRY" "${LETSENCRYPT_RENEW_DAYS_BEFORE_EXPIRY:-30}"
-  _set_env_key "LETSENCRYPT_AUTO_RENEW_ENABLED" "${LETSENCRYPT_AUTO_RENEW_ENABLED:-1}"
-  _set_env_key "LETSENCRYPT_DNS_AUTOMATION_HOOK" "${LETSENCRYPT_DNS_AUTOMATION_HOOK:-}"
-
-  sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
-  rm -f "$tmp_file"
+  upsert_env_keys "$env_file" \
+    "TLS_CERT_PROVIDER=${TLS_CERT_PROVIDER}" \
+    "ZEROSSL_CERT_DOMAIN=${ZEROSSL_CERT_DOMAIN:-}" \
+    "ZEROSSL_CERT_ALT_DOMAINS=${ZEROSSL_CERT_ALT_DOMAINS:-}" \
+    "ZEROSSL_ACME_EMAIL=${ZEROSSL_ACME_EMAIL:-}" \
+    "ZEROSSL_ACME_EAB_KID=${ZEROSSL_ACME_EAB_KID:-}" \
+    "ZEROSSL_ACME_EAB_HMAC_KEY=${ZEROSSL_ACME_EAB_HMAC_KEY:-}" \
+    "ZEROSSL_DNS_RESOLVERS=${ZEROSSL_DNS_RESOLVERS:-1.1.1.1,8.8.8.8}" \
+    "ZEROSSL_DNS_PROPAGATION_TIMEOUT_SECONDS=${ZEROSSL_DNS_PROPAGATION_TIMEOUT_SECONDS:-600}" \
+    "ZEROSSL_DNS_POLL_INTERVAL_SECONDS=${ZEROSSL_DNS_POLL_INTERVAL_SECONDS:-15}" \
+    "ZEROSSL_RENEW_DAYS_BEFORE_EXPIRY=${ZEROSSL_RENEW_DAYS_BEFORE_EXPIRY:-30}" \
+    "ZEROSSL_AUTO_RENEW_ENABLED=${ZEROSSL_AUTO_RENEW_ENABLED:-1}" \
+    "ZEROSSL_DNS_AUTOMATION_HOOK=${ZEROSSL_DNS_AUTOMATION_HOOK:-}" \
+    "LETSENCRYPT_CERT_DOMAIN=${LETSENCRYPT_CERT_DOMAIN:-}" \
+    "LETSENCRYPT_CERT_ALT_DOMAINS=${LETSENCRYPT_CERT_ALT_DOMAINS:-}" \
+    "LETSENCRYPT_ACME_EMAIL=${LETSENCRYPT_ACME_EMAIL:-}" \
+    "LETSENCRYPT_DNS_RESOLVERS=${LETSENCRYPT_DNS_RESOLVERS:-1.1.1.1,8.8.8.8}" \
+    "LETSENCRYPT_DNS_PROPAGATION_TIMEOUT_SECONDS=${LETSENCRYPT_DNS_PROPAGATION_TIMEOUT_SECONDS:-600}" \
+    "LETSENCRYPT_DNS_POLL_INTERVAL_SECONDS=${LETSENCRYPT_DNS_POLL_INTERVAL_SECONDS:-15}" \
+    "LETSENCRYPT_RENEW_DAYS_BEFORE_EXPIRY=${LETSENCRYPT_RENEW_DAYS_BEFORE_EXPIRY:-30}" \
+    "LETSENCRYPT_AUTO_RENEW_ENABLED=${LETSENCRYPT_AUTO_RENEW_ENABLED:-1}" \
+    "LETSENCRYPT_DNS_AUTOMATION_HOOK=${LETSENCRYPT_DNS_AUTOMATION_HOOK:-}"
 
   # Emite o novo certificado (le os valores recem-persistidos do discovery.env).
   log "Trocando provedor TLS para $TLS_CERT_PROVIDER"
-  setup_proxy_certificate
+  if ! setup_proxy_certificate; then
+    warn "Falha ao emitir certificado $TLS_CERT_PROVIDER; revertendo TLS_CERT_PROVIDER para $current_provider em $env_file."
+    TLS_CERT_PROVIDER="$current_provider"
+    upsert_env_keys "$env_file" "TLS_CERT_PROVIDER=${current_provider}" || true
+    return 1
+  fi
 
   # Ajusta os timers de renovacao (desativa o antigo, ativa o novo).
-  sudo systemctl disable --now discovery-zerossl-renew.timer >/dev/null 2>&1 || true
-  sudo systemctl disable --now discovery-letsencrypt-renew.timer >/dev/null 2>&1 || true
   setup_zerossl_renewal_timer
   setup_letsencrypt_renewal_timer
 
-  log "Provedor TLS alterado para $TLS_CERT_PROVIDER com sucesso."
+  ui_ok "Provedor TLS alterado para $TLS_CERT_PROVIDER com sucesso."
 }
 
 # ── Limpeza de dados (M-fix: menu de manutenção, opção 7) ──────────────────
 
 data_cleanup_menu() {
-  wizard_header "Limpeza de dados" "Manutenção"
-  echo "Selecione o que deseja limpar (0 para sair, T para todos de uma vez):"
-  echo "1) Builds antigos do agente (agent-update-builds)"
-  echo "2) Journal do systemd (logs do systemd-journald)"
-  echo "3) Cache do Go build (GOCACHE)"
-  echo "4) Temp files (/tmp e staging)"
-  echo "T) TODOS os itens de uma vez"
-  echo "0) Voltar"
-  echo "----------------------------------------"
+  while true; do
+    wizard_header "Limpeza de dados" "Manutencao"
+    echo "Selecione o que deseja limpar:"
+    echo "1) Builds antigos do agente (agent-update-builds)"
+    echo "2) Journal do systemd (logs do systemd-journald)"
+    echo "3) Cache do Go build (GOCACHE)"
+    echo "4) Temp files (/tmp e staging)"
+    echo "T) TODOS os itens de uma vez"
+    echo "0) Voltar"
+    ui_divider
 
-  local selected_option
-  read -r -p "Opcao [0]: " selected_option
-  if is_wizard_back_input "$selected_option"; then
-    return 0
-  fi
-  selected_option="${selected_option:-0}"
+    local selected_option=""
+    if ! safe_read "Opcao [0]: " selected_option; then
+      return 0
+    fi
+    if is_wizard_back_input "$selected_option"; then
+      return 0
+    fi
+    selected_option="$(trim_lower "${selected_option:-0}")"
 
-  case "$selected_option" in
-    1)
-      cleanup_agent_builds
-      pause_maintenance_menu ;;
-    2)
-      cleanup_journal
-      pause_maintenance_menu ;;
-    3)
-      cleanup_go_cache
-      pause_maintenance_menu ;;
-    4)
-      cleanup_temp_files
-      pause_maintenance_menu ;;
-    T|t)
-      echo "--- Executando limpeza completa ---"
-      cleanup_agent_builds
-      cleanup_journal
-      cleanup_go_cache
-      cleanup_temp_files
-      echo "--- Limpeza completa concluída ---"
-      pause_maintenance_menu ;;
-    0)
-      return 0 ;;
-    *)
-      echo "Opção inválida." >&2 ;;
-  esac
+    case "$selected_option" in
+      1)
+        cleanup_agent_builds
+        pause_maintenance_menu ;;
+      2)
+        cleanup_journal
+        pause_maintenance_menu ;;
+      3)
+        cleanup_go_cache
+        pause_maintenance_menu ;;
+      4)
+        cleanup_temp_files
+        pause_maintenance_menu ;;
+      t)
+        local confirm_all=""
+        if ! safe_read "Confirmar limpeza COMPLETA de todos os 4 itens? (s/N): " confirm_all; then
+          continue
+        fi
+        case "$(trim_lower "${confirm_all:-n}")" in
+          s|sim|y|yes|1)
+            echo "--- Executando limpeza completa ---"
+            cleanup_agent_builds
+            cleanup_journal
+            cleanup_go_cache
+            cleanup_temp_files
+            echo "--- Limpeza completa concluida ---"
+            pause_maintenance_menu ;;
+          *)
+            log "Limpeza completa cancelada." ;;
+        esac ;;
+      0)
+        return 0 ;;
+      *)
+        echo "Opcao invalida: $selected_option" >&2 ;;
+    esac
+  done
 }
 
 cleanup_agent_builds() {
   local builds_dir="${DISCOVERY_API_SHARED:-/opt/discovery-api/shared}/agent-update-builds"
   if ! sudo test -d "$builds_dir"; then
-    echo "[cleanup] diretório não existe: $builds_dir"
+    echo "[cleanup] diretorio nao existe: $builds_dir"
     return
   fi
   local before after
-  before=$(sudo du -sh "$builds_dir" 2>/dev/null | cut -f1)
+  before="$(sudo du -sh "$builds_dir" 2>/dev/null | cut -f1 || echo "?")"
   echo "[cleanup] builds antigos — antes: $before"
-  # Remove TODOS os builds EXCETO a versão ativa (a mais recente).
-  local active_version
-  active_version=$(sudo ls "$builds_dir/agent-updates/current/" 2>/dev/null | sort -V | tail -1)
+  # Remove TODOS os builds EXCETO a versao ativa (a mais recente).
+  local active_version=""
+  if sudo test -d "$builds_dir/agent-updates/current"; then
+    active_version="$(sudo ls "$builds_dir/agent-updates/current/" 2>/dev/null | sort -V | tail -1 || true)"
+  fi
   if [[ -n "$active_version" ]]; then
-    echo "[cleanup] versão ativa: $active_version (preservada)"
+    echo "[cleanup] versao ativa: $active_version (preservada)"
     local ver_dir ver_name size
     while IFS= read -r ver_dir; do
       [[ -n "$ver_dir" ]] || continue
       ver_name=$(basename "$ver_dir")
       if [[ "$ver_name" != "$active_version" ]]; then
-        size=$(sudo du -sh "$ver_dir" 2>/dev/null | cut -f1)
+        size="$(sudo du -sh "$ver_dir" 2>/dev/null | cut -f1 || echo "?")"
         echo "[cleanup] removendo build antigo: $ver_name ($size)"
         sudo rm -rf "$ver_dir"
       fi
     done < <(sudo find "$builds_dir/agent-updates/current" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)
   fi
-  # Remove diretórios vazios.
-  sudo find "$builds_dir" -type d -empty -delete 2>/dev/null || true
-  after=$(sudo du -sh "$builds_dir" 2>/dev/null | cut -f1)
+  # Remove diretorios vazios dentro de $builds_dir (sem remover o proprio $builds_dir).
+  sudo find "$builds_dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+  after="$(sudo du -sh "$builds_dir" 2>/dev/null | cut -f1 || echo "0")"
   echo "[cleanup] builds antigos — depois: $after"
 }
 
@@ -1037,17 +1107,45 @@ cleanup_journal() {
 }
 
 cleanup_go_cache() {
-  local gocache
-  gocache=$(go env GOCACHE 2>/dev/null || echo "")
-  if [[ -z "$gocache" || ! -d "$gocache" ]]; then
-    echo "[cleanup] Go cache não encontrado (go não instalado ou GOCACHE vazio)"
+  local go_bin=""
+  if [[ -x /usr/local/go/bin/go ]]; then
+    go_bin="/usr/local/go/bin/go"
+  elif command -v go >/dev/null 2>&1; then
+    go_bin="$(command -v go)"
+  fi
+  if [[ -z "$go_bin" ]]; then
+    echo "[cleanup] Go nao encontrado no sistema"
     return
   fi
-  local before
-  before=$(du -sh "$gocache" 2>/dev/null | cut -f1)
-  echo "[cleanup] Go cache — antes: $before"
-  go clean -cache 2>/dev/null || true
-  echo "[cleanup] Go cache limpo"
+
+  local cleaned_any=0
+  if id -u discovery-api >/dev/null 2>&1; then
+    local svc_gocache=""
+    svc_gocache="$(sudo -u discovery-api -H "$go_bin" env GOCACHE 2>/dev/null || true)"
+    if [[ -n "$svc_gocache" ]] && sudo -u discovery-api test -d "$svc_gocache" 2>/dev/null; then
+      local svc_before
+      svc_before="$(sudo du -sh "$svc_gocache" 2>/dev/null | cut -f1 || echo "?")"
+      echo "[cleanup] Go cache (discovery-api) — antes: $svc_before"
+      sudo -u discovery-api -H "$go_bin" clean -cache 2>/dev/null || true
+      cleaned_any=1
+    fi
+  fi
+
+  local gocache=""
+  gocache="$("$go_bin" env GOCACHE 2>/dev/null || true)"
+  if [[ -n "$gocache" && -d "$gocache" ]]; then
+    local before
+    before="$(du -sh "$gocache" 2>/dev/null | cut -f1 || echo "?")"
+    echo "[cleanup] Go cache (usuario atual) — antes: $before"
+    "$go_bin" clean -cache 2>/dev/null || true
+    cleaned_any=1
+  fi
+
+  if [[ "$cleaned_any" -eq 1 ]]; then
+    echo "[cleanup] Go cache limpo"
+  else
+    echo "[cleanup] Go cache nao encontrado (GOCACHE vazio)"
+  fi
 }
 
 cleanup_temp_files() {
@@ -1073,19 +1171,12 @@ configure_update_build_settings() {
   }
 
   _persist_env_updates() {
-    local tmp_file; tmp_file="$(mktemp)"
-    sudo cat "$env_file" > "$tmp_file"
+    local -a pairs=()
     while (( $# >= 2 )); do
-      local k="$1" v="$2"
+      pairs+=("${1}=${2}")
       shift 2
-      if grep -q "^${k}=" "$tmp_file" 2>/dev/null; then
-        sed -i "s|^${k}=.*|${k}=${v}|" "$tmp_file"
-      else
-        printf '%s=%s\n' "$k" "$v" >> "$tmp_file"
-      fi
     done
-    sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
-    rm -f "$tmp_file"
+    upsert_env_keys "$env_file" "${pairs[@]}"
   }
 
   local clean_build_initial
@@ -1269,7 +1360,8 @@ configure_turnstile_settings() {
         else
           if [[ -z "${TURNSTILE_SITE_KEY:-}" ]]; then
             local new_site_key=""
-            read -r -p "Cloudflare Turnstile Site Key: " new_site_key
+            safe_read "Cloudflare Turnstile Site Key: " new_site_key || continue
+            is_wizard_back_input "$new_site_key" && continue
             new_site_key="$(printf '%s' "$new_site_key" | tr -d '[:space:]')"
             if [[ -z "$new_site_key" ]]; then
               warn "Site Key obrigatoria para ativar o Turnstile."
@@ -1279,8 +1371,8 @@ configure_turnstile_settings() {
           fi
           if [[ -z "${TURNSTILE_SECRET_KEY:-}" ]]; then
             local new_secret_key=""
-            read -r -s -p "Cloudflare Turnstile Secret Key: " new_secret_key
-            printf '\n'
+            safe_read -s "Cloudflare Turnstile Secret Key: " new_secret_key || continue
+            is_wizard_back_input "$new_secret_key" && continue
             new_secret_key="$(printf '%s' "$new_secret_key" | tr -d '[:space:]')"
             if [[ -z "$new_secret_key" ]]; then
               warn "Secret Key obrigatoria para ativar o Turnstile."
@@ -1296,7 +1388,8 @@ configure_turnstile_settings() {
         ;;
       2)
         local input_site_key=""
-        read -r -p "Nova Site Key [${TURNSTILE_SITE_KEY:-vazio}]: " input_site_key
+        safe_read "Nova Site Key [${TURNSTILE_SITE_KEY:-vazio}]: " input_site_key || continue
+        is_wizard_back_input "$input_site_key" && continue
         input_site_key="$(printf '%s' "$input_site_key" | tr -d '[:space:]')"
         if [[ -n "$input_site_key" ]]; then
           TURNSTILE_SITE_KEY="$input_site_key"
@@ -1309,8 +1402,8 @@ configure_turnstile_settings() {
         ;;
       3)
         local input_secret_key=""
-        read -r -s -p "Nova Secret Key (Enter para manter atual): " input_secret_key
-        printf '\n'
+        safe_read -s "Nova Secret Key (Enter para manter atual): " input_secret_key || continue
+        is_wizard_back_input "$input_secret_key" && continue
         input_secret_key="$(printf '%s' "$input_secret_key" | tr -d '[:space:]')"
         if [[ -n "$input_secret_key" ]]; then
           TURNSTILE_SECRET_KEY="$input_secret_key"
@@ -1324,9 +1417,11 @@ configure_turnstile_settings() {
       4)
         echo "Informe os hostnames separados por virgula ou digite 'auto' para derivar automaticamente."
         local input_hosts=""
-        read -r -p "Hostnames permitidos [${TURNSTILE_ALLOWED_HOSTNAMES:-auto}]: " input_hosts
-        input_hosts="$(printf '%s' "$input_hosts" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        if [[ "$input_hosts" == "auto" ]]; then
+        safe_read "Hostnames permitidos [${TURNSTILE_ALLOWED_HOSTNAMES:-auto}]: " input_hosts || continue
+        is_wizard_back_input "$input_hosts" && continue
+        input_hosts="${input_hosts#"${input_hosts%%[![:space:]]*}"}"
+        input_hosts="${input_hosts%"${input_hosts##*[![:space:]]}"}"
+        if [[ "$(trim_lower "$input_hosts")" == "auto" ]]; then
           TURNSTILE_ALLOWED_HOSTNAMES=""
           update_turnstile_environment_file 1
           changed=1

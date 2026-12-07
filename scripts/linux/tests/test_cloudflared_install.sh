@@ -79,7 +79,8 @@ cat > "$BIN/sudo" <<'STUB_SUDO'
 #!/bin/bash
 echo "sudo $*" >> "$TEST_TMP/sudo.log"
 case "$1" in
-  gpg)   cat > /dev/null; exit 0 ;;
+  env)     shift; while [[ "${1:-}" == *=* ]]; do shift; done; exec "$0" "$@" ;;
+  gpg)     cat > /dev/null; exit 0 ;;
   apt-get) shift; exec "$TEST_TMP/bin/apt-get" "$@" ;;
   tee)   cat > "$TEST_TMP/written.list"; exit 0 ;;
   install)

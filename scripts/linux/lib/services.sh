@@ -27,12 +27,12 @@ ensure_pgvector_package() {
   [[ -n "$pg_major" ]] || fail "Nao foi possivel detectar versao major do PostgreSQL."
 
   local vector_pkg="postgresql-${pg_major}-pgvector"
-  if dpkg -s "$vector_pkg" >/dev/null 2>&1; then
+  if is_pkg_installed "$vector_pkg"; then
     log "Pacote ${vector_pkg} ja instalado"; return
   fi
 
   log "Instalando suporte a embeddings no PostgreSQL (${vector_pkg})"
-  if ! sudo apt-get install -y "$vector_pkg"; then
+  if ! sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$vector_pkg"; then
     warn "Pacote ${vector_pkg} indisponivel neste host. O servidor continuara sem pgvector (embeddings)."
     return
   fi
@@ -40,6 +40,9 @@ ensure_pgvector_package() {
 
 setup_postgres() {
   log "Configurando PostgreSQL"
+  [[ "$POSTGRES_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || fail "POSTGRES_USER invalido: '$POSTGRES_USER'. Use apenas letras, digitos e '_'."
+  [[ "$POSTGRES_DB" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || fail "POSTGRES_DB invalido: '$POSTGRES_DB'. Use apenas letras, digitos e '_'."
+
   local escaped_db_user="${POSTGRES_USER//\'/\'\'}"
   local escaped_db_name="${POSTGRES_DB//\'/\'\'}"
   local escaped_db_password="${POSTGRES_PASSWORD//\'/\'\'}"
@@ -58,17 +61,25 @@ setup_postgres() {
   local user_exists db_exists
   user_exists="$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='${escaped_db_user}'" 2>/dev/null || true)"
   if [[ "$user_exists" != "1" ]]; then
-    sudo -u postgres psql -c "CREATE USER \"${POSTGRES_USER}\" WITH PASSWORD '${escaped_db_password}';"
+    sudo -u postgres psql -v ON_ERROR_STOP=1 >/dev/null <<EOF
+CREATE USER "${POSTGRES_USER}" WITH PASSWORD '${escaped_db_password}';
+EOF
   else
-    sudo -u postgres psql -c "ALTER USER \"${POSTGRES_USER}\" WITH PASSWORD '${escaped_db_password}';"
+    sudo -u postgres psql -v ON_ERROR_STOP=1 >/dev/null <<EOF
+ALTER USER "${POSTGRES_USER}" WITH PASSWORD '${escaped_db_password}';
+EOF
   fi
 
   db_exists="$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='${escaped_db_name}'" 2>/dev/null || true)"
   if [[ "$db_exists" != "1" ]]; then
-    sudo -u postgres psql -c "CREATE DATABASE \"${POSTGRES_DB}\" OWNER \"${POSTGRES_USER}\";"
+    sudo -u postgres psql -v ON_ERROR_STOP=1 >/dev/null <<EOF
+CREATE DATABASE "${POSTGRES_DB}" OWNER "${POSTGRES_USER}";
+EOF
   fi
 
-  sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE \"${POSTGRES_DB}\" TO \"${POSTGRES_USER}\";"
+  sudo -u postgres psql -v ON_ERROR_STOP=1 >/dev/null <<EOF
+GRANT ALL PRIVILEGES ON DATABASE "${POSTGRES_DB}" TO "${POSTGRES_USER}";
+EOF
 
   # C6: o design e warn-and-continue quando o pacote pgvector nao existe —
   # o CREATE EXTENSION nunca pode abortar a instalacao inteira nesse cenario.
@@ -99,7 +110,7 @@ install_nk_tool() {
   local tmp_dir; tmp_dir="$(mktemp -d)"
   local nk_zip="$tmp_dir/nkeys.zip"; local nk_path=""
   local release_tag
-  release_tag="$(curl -fsSL --connect-timeout 10 --retry 2 --retry-delay 2 "https://api.github.com/repos/nats-io/nkeys/releases/latest" | jq -r '.tag_name')"
+  release_tag="$(curl -fsSL --connect-timeout 10 --retry 2 --retry-delay 2 "https://api.github.com/repos/nats-io/nkeys/releases/latest" 2>/dev/null | jq -r '.tag_name' || true)"
   if [[ -z "$release_tag" || "$release_tag" == "null" ]]; then
     rm -rf "$tmp_dir"
     fail "Nao foi possivel descobrir a versao mais recente do nkeys."
@@ -188,7 +199,12 @@ install_nats_cli() {
 generate_nats_account_keys() {
   if [[ -n "${NATS_ACCOUNT_SEED:-}" && -n "${NATS_ACCOUNT_PUBLIC_KEY:-}" ]]; then
     log "Seeds NATS ja existentes – reutilizando (sem regenerar)"
-    if [[ -n "${NATS_XKEY_SEED:-}" && -z "${NATS_XKEY_PUBLIC_KEY:-}" ]]; then
+    if [[ -z "${NATS_XKEY_SEED:-}" ]]; then
+      install_nk_tool
+      NATS_XKEY_SEED="$(nk -gen curve | head -n 1 | tr -d '\r')"
+      NATS_XKEY_PUBLIC_KEY="$(nk -inkey <(printf '%s' "$NATS_XKEY_SEED") -pubout | tr -d '\r')"
+      log "Chave XKey NATS gerada para seed existente."
+    elif [[ -z "${NATS_XKEY_PUBLIC_KEY:-}" ]]; then
       install_nk_tool
       NATS_XKEY_PUBLIC_KEY="$(nk -inkey <(printf '%s' "$NATS_XKEY_SEED") -pubout 2>/dev/null || true)"
       [[ -n "$NATS_XKEY_PUBLIC_KEY" ]] || fail "Falha ao derivar chave publica XKey do seed existente."
@@ -459,7 +475,7 @@ ensure_nats_jetstream_store_access() {
 
   # Host sem NATS instalado: nada a verificar.
   if ! command -v nats-server >/dev/null 2>&1 \
-     && ! systemctl list-unit-files nats-server.service >/dev/null 2>&1 \
+     && ! systemd_unit_exists nats-server.service \
      && [[ ! -f "$nats_conf" ]]; then
     return 0
   fi
@@ -550,7 +566,7 @@ ensure_nats_jetstream_store_access() {
 # ("can not connect uris: nats://127.0.0.1:4222"), derrubando o update no
 # health-check sem chance de rollback.
 ensure_nats_service_running() {
-  if ! systemctl list-unit-files nats-server.service >/dev/null 2>&1; then
+  if ! systemd_unit_exists nats-server.service; then
     return 0
   fi
   if systemctl is-active --quiet nats-server; then
@@ -588,7 +604,7 @@ setup_nats() {
   local nats_js_max_file_store="${NATS_JS_MAX_FILE_STORE:-1024M}"
 
   local jetstream_block=""
-  if [[ "$nats_js_enabled" == "1" ]]; then
+  if [[ "$nats_js_enabled" == "1" || "${nats_js_enabled,,}" == "true" ]]; then
     # Cria o store_dir e garante TRAVESSIA + ESCRITA do usuario de servico do NATS
     # em todo o caminho, com auto-reparo (ACL/chmod/chown + probe de escrita).
     # Antes isso era um chmod 751 pontual no diretorio pai, sem verificacao de
@@ -843,36 +859,47 @@ ensure_mc_cli() {
 # no primeiro uso quando ele nao existe.
 create_rustfs_bucket() {
   local bucket="$1" env_file=/etc/default/rustfs access secret
-  [[ -f "$env_file" ]] || return 0
+  sudo test -f "$env_file" || return 0
   access="$(sudo awk -F= '/^RUSTFS_ACCESS_KEY=/{sub("^[^=]*=","");print;exit}' "$env_file" 2>/dev/null || true)"
   secret="$(sudo awk -F= '/^RUSTFS_SECRET_KEY=/{sub("^[^=]*=","");print;exit}' "$env_file" 2>/dev/null || true)"
   [[ -n "$access" && -n "$secret" ]] || return 0
   ensure_mc_cli || return 0
-  "$MINIO_MC_BIN" alias set discovery-local "http://127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT:-9000}" "$access" "$secret" >/dev/null 2>&1 || return 0
+
+  local old_umask; old_umask="$(umask)"
+  umask 077
+  local mc_cfg_dir; mc_cfg_dir="$(mktemp -d)"
+  umask "$old_umask"
+  trap 'rm -rf "${mc_cfg_dir:-}" 2>/dev/null || true' RETURN
+
+  export MC_CONFIG_DIR="$mc_cfg_dir"
+  export MC_HOST_discovery_local="http://${access}:${secret}@127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT:-9000}"
 
   # Idempotencia: bucket ja existente e privado nao e recriado/reconfigurado a
-  # cada update. So reaplica a politica quando ela nao estiver mais em "none"
-  # (ex.: alguem publicou o bucket manualmente).
-  if "$MINIO_MC_BIN" ls "discovery-local/${bucket}" >/dev/null 2>&1; then
+  # cada update. So reaplica a politica quando ela nao estiver mais em "none".
+  if "$MINIO_MC_BIN" ls "discovery_local/${bucket}" >/dev/null 2>&1; then
     local policy
-    policy="$("$MINIO_MC_BIN" anonymous get "discovery-local/${bucket}" 2>/dev/null || true)"
+    policy="$("$MINIO_MC_BIN" anonymous get "discovery_local/${bucket}" 2>/dev/null || true)"
     case "$policy" in
       *none*)
         log "Bucket ${bucket} ja existe e esta privado no RustFS; mantendo sem regravar."
+        unset MC_HOST_discovery_local MC_CONFIG_DIR
         return 0 ;;
     esac
     warn "Bucket ${bucket} existia com politica diferente de privado; reaplicando."
-    "$MINIO_MC_BIN" anonymous set none "discovery-local/${bucket}" >/dev/null 2>&1 || true
+    "$MINIO_MC_BIN" anonymous set none "discovery_local/${bucket}" >/dev/null 2>&1 || true
     log "Bucket ${bucket} pronto no RustFS (privado)."
+    unset MC_HOST_discovery_local MC_CONFIG_DIR
     return 0
   fi
 
-  "$MINIO_MC_BIN" mb --ignore-existing "discovery-local/${bucket}" >/dev/null 2>&1 || true
-  "$MINIO_MC_BIN" anonymous set none "discovery-local/${bucket}" >/dev/null 2>&1 || true
-  if "$MINIO_MC_BIN" ls "discovery-local/${bucket}" >/dev/null 2>&1; then
+  "$MINIO_MC_BIN" mb --ignore-existing "discovery_local/${bucket}" >/dev/null 2>&1 || true
+  "$MINIO_MC_BIN" anonymous set none "discovery_local/${bucket}" >/dev/null 2>&1 || true
+  if "$MINIO_MC_BIN" ls "discovery_local/${bucket}" >/dev/null 2>&1; then
     log "Bucket ${bucket} criado no RustFS (privado)."
+    unset MC_HOST_discovery_local MC_CONFIG_DIR
     return 0
   fi
+  unset MC_HOST_discovery_local MC_CONFIG_DIR
   warn "Nao foi possivel confirmar o bucket ${bucket}; a API cria no primeiro uso."
   return 0
 }
@@ -884,12 +911,15 @@ write_rustfs_env_file() {
   fi
   local access="discoveryrustfs" secret tmp
   secret="$(generate_random_password 28)"
+  local old_umask; old_umask="$(umask)"
+  umask 077
   tmp="$(mktemp)"
+  umask "$old_umask"
   {
     printf 'RUSTFS_ACCESS_KEY=%s\n' "$access"
     printf 'RUSTFS_SECRET_KEY=%s\n' "$secret"
     printf 'RUSTFS_VOLUMES="%s"\n' "${RUSTFS_DATA_DIR:-/opt/rustfs/data}"
-    printf 'RUSTFS_ADDRESS="%s"\n' "${RUSTFS_ADDRESS:-127.0.0.1:9000}"
+    printf 'RUSTFS_ADDRESS="%s"\n' "${RUSTFS_ADDRESS:-127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT:-9000}}"
     printf 'RUSTFS_CONSOLE_ADDRESS="127.0.0.1:9001"\n'
   } > "$tmp"
   sudo install -m 600 -o root -g root "$tmp" /etc/default/rustfs

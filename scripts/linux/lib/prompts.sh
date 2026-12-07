@@ -13,7 +13,7 @@ prompt_if_empty() {
     return 0
   fi
 
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
+  if [[ "${NON_INTERACTIVE:-0}" -eq 1 ]]; then
     if [[ -n "$current_value" ]]; then
       return 0
     fi
@@ -29,18 +29,17 @@ prompt_if_empty() {
   while true; do
     if [[ "$secret" -eq 1 ]]; then
       if [[ -n "$current_value" ]]; then
-        read -r -s -p "$prompt_text (Enter para manter atual): " input
+        safe_read -s "$prompt_text (Enter para manter atual): " input || return $?
       elif [[ -n "$effective_default" ]]; then
-        read -r -s -p "$prompt_text (pressione Enter para usar o valor padrao): " input
+        safe_read -s "$prompt_text (pressione Enter para usar o valor padrao): " input || return $?
       else
-        read -r -s -p "$prompt_text: " input
+        safe_read -s "$prompt_text: " input || return $?
       fi
-      printf '\n'
     else
       if [[ -n "$effective_default" ]]; then
-        read -r -p "$prompt_text [$effective_default]: " input
+        safe_read "$prompt_text [$effective_default]: " input || return $?
       else
-        read -r -p "$prompt_text: " input
+        safe_read "$prompt_text: " input || return $?
       fi
     fi
 
@@ -76,19 +75,19 @@ prompt_yes_no() {
     esac
   fi
 
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
+  if [[ "${NON_INTERACTIVE:-0}" -eq 1 ]]; then
     printf -v "$var_name" '%s' "$norm_default"
     return 0
   fi
 
   local input="" normalized=""
   while true; do
-    read -r -p "$prompt_text [$norm_default]: " input
+    safe_read "$prompt_text [$norm_default]: " input || return $?
     if is_wizard_back_input "$input"; then
       return "${WIZARD_BACK_RC:-10}"
     fi
     input="${input:-$norm_default}"
-    normalized="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    normalized="$(trim_lower "$input")"
     case "$normalized" in
       1|true|yes|y|sim|s) printf -v "$var_name" '%s' "y"; return 0 ;;
       0|false|no|n|nao)   printf -v "$var_name" '%s' "n"; return 0 ;;
@@ -109,7 +108,7 @@ prompt_repo_url() {
     return 0
   fi
 
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
+  if [[ "${NON_INTERACTIVE:-0}" -eq 1 ]]; then
     if [[ -n "$current_value" ]]; then
       is_valid_repo_url "$current_value" || fail "URL invalida para $var_name: $current_value"
       return 0
@@ -125,9 +124,9 @@ prompt_repo_url() {
   while true; do
     local input=""
     if [[ -n "$effective_default" ]]; then
-      read -r -p "$prompt_text [$effective_default]: " input
+      safe_read "$prompt_text [$effective_default]: " input || return $?
     else
-      read -r -p "$prompt_text: " input
+      safe_read "$prompt_text: " input || return $?
     fi
     if is_wizard_back_input "$input"; then
       return "${WIZARD_BACK_RC:-10}"
@@ -474,20 +473,31 @@ load_existing_remote_session_defaults() {
 # encerrada. Padrao: 1 hora.
 prompt_remote_session_duration() {
   load_existing_remote_session_defaults
+  local current="${REMOTE_SESSION_MAX_DURATION_HOURS:-1}"
+
+  if [[ "${NON_INTERACTIVE:-0}" -eq 1 ]]; then
+    if [[ "$current" =~ ^[0-9]+$ ]] && (( current >= 1 && current <= 24 )); then
+      REMOTE_SESSION_MAX_DURATION_HOURS="$current"
+      return 0
+    fi
+    fail "REMOTE_SESSION_MAX_DURATION_HOURS invalido: $current (use inteiro entre 1 e 24)"
+  fi
+
+  if [[ -n "${REMOTE_SESSION_MAX_DURATION_HOURS:-}" && "${WIZARD_REPROMPT:-0}" -eq 0 ]]; then
+    if [[ "$current" =~ ^[0-9]+$ ]] && (( current >= 1 && current <= 24 )); then
+      return 0
+    fi
+  fi
+
   wizard_header "Sessoes remotas" "$(wizard_step_label "9/10" "9/10")"
   echo "Duracao maxima de uma sessao remota sem precisar reconectar."
   echo "Enquanto o navegador estiver saudavel a sessao se renova sozinha;"
   echo "ao atingir este teto ela e encerrada. Padrao: 1 hora."
-  echo "----------------------------------------"
+  ui_divider
 
-  local current="${REMOTE_SESSION_MAX_DURATION_HOURS:-1}"
   local answer=""
   while true; do
-    if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
-      REMOTE_SESSION_MAX_DURATION_HOURS="$current"
-      return 0
-    fi
-    read -r -p "Duracao maxima da sessao remota (horas, 1-24) [$current]: " answer
+    safe_read "Duracao maxima da sessao remota (horas, 1-24) [$current]: " answer || return $?
     if is_wizard_back_input "$answer"; then
       return "${WIZARD_BACK_RC:-10}"
     fi
@@ -512,12 +522,8 @@ prompt_selfupdate_settings() {
   echo "e aplica os updates do SO (apt-get update + upgrade) nesta instalacao e"
   echo "nos updates manuais seguintes. Para pular os pacotes do SO, use"
   echo "DISCOVERY_APPLY_SYSTEM_UPDATES=0."
-  echo "----------------------------------------"
+  ui_divider
 
-  # Valor efetivo atual: ambiente (--config/export) > discovery.env (preserva a
-  # escolha de instalacao existente, inclusive 0) > padrao 1 (nova instalacao).
-  # Sem isso, um re-run/reinstalacao reativaria os updates do SO em silencio
-  # mesmo com DISCOVERY_APPLY_SYSTEM_UPDATES=0 gravado.
   local current_apply_updates="${DISCOVERY_APPLY_SYSTEM_UPDATES:-}"
   if [[ -z "$current_apply_updates" ]]; then
     current_apply_updates="$(resolve_apply_system_updates_value)"
@@ -528,31 +534,30 @@ prompt_selfupdate_settings() {
     DISCOVERY_CLEAN_BUILD="$(sudo awk -F= '/^DISCOVERY_CLEAN_BUILD=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
   fi
 
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
+  if [[ "${NON_INTERACTIVE:-0}" -eq 1 ]]; then
     DISCOVERY_CLEAN_BUILD="${DISCOVERY_CLEAN_BUILD:-1}"
     case "$DISCOVERY_CLEAN_BUILD" in 0|1) ;; *) DISCOVERY_CLEAN_BUILD="1" ;; esac
-    DISCOVERY_APPLY_SYSTEM_UPDATES="${current_apply_updates:-1}"
-    case "$DISCOVERY_APPLY_SYSTEM_UPDATES" in 0|1) ;; *) DISCOVERY_APPLY_SYSTEM_UPDATES="1" ;; esac
+    case "$(trim_lower "${current_apply_updates:-1}")" in
+      0|false|no|n|nao) DISCOVERY_APPLY_SYSTEM_UPDATES="0" ;;
+      1|true|yes|y|sim|s|"") DISCOVERY_APPLY_SYSTEM_UPDATES="1" ;;
+      *) DISCOVERY_APPLY_SYSTEM_UPDATES="1" ;;
+    esac
     return 0
   fi
 
-  # Interativo: Enter mantem o valor atual (S em instalacao nova, N quando ja
-  # estava desabilitado). Um valor explicito no --config/ambiente pula a
-  # pergunta na primeira passagem, mas permite alterar ao voltar (WIZARD_REPROMPT=1).
   if [[ -z "${DISCOVERY_APPLY_SYSTEM_UPDATES:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ]]; then
     local apply_updates_default="S"
     [[ "$current_apply_updates" == "0" ]] && apply_updates_default="N"
     echo
     echo "Verificar e instalar tambem os updates do SO (apt-get update + upgrade)?"
     echo "Vale para esta instalacao e para os updates manuais seguintes."
-    local apply_updates_choice
+    local apply_updates_choice=""
     while true; do
-      read -r -p "Atualizar o SO automaticamente (S/n) [$apply_updates_default]: " apply_updates_choice
+      safe_read "Atualizar o SO automaticamente (S/n) [$apply_updates_default]: " apply_updates_choice || return $?
       if is_wizard_back_input "$apply_updates_choice"; then
         return "${WIZARD_BACK_RC:-10}"
       fi
-      apply_updates_choice="${apply_updates_choice:-$apply_updates_default}"
-      apply_updates_choice="$(printf '%s' "$apply_updates_choice" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      apply_updates_choice="$(trim_lower "${apply_updates_choice:-$apply_updates_default}")"
       case "$apply_updates_choice" in
         n|nao|não|no|0) DISCOVERY_APPLY_SYSTEM_UPDATES="0"; break ;;
         s|sim|y|yes|1)  DISCOVERY_APPLY_SYSTEM_UPDATES="1"; break ;;
@@ -566,16 +571,15 @@ prompt_selfupdate_settings() {
     [[ "${DISCOVERY_CLEAN_BUILD:-1}" == "0" ]] && clean_default="1"
     echo
     echo "Ativar build incremental para os updates manuais (API, portal e cache Go)?"
-    echo "  1) Sim - Incremental (recomendado: mais rapido, reaproveita cache .NET/npm/Go)"
-    echo "  2) Nao - Limpo (remove caches antes de cada build)"
-    local clean_build_choice
+    echo "  1) Sim - Incremental (mais rapido, reaproveita cache .NET/npm/Go)"
+    echo "  2) Nao - Limpo (padrao seguro: remove caches antes de cada build)"
+    local clean_build_choice=""
     while true; do
-      read -r -p "Escolha [$clean_default]: " clean_build_choice
+      safe_read "Escolha [$clean_default]: " clean_build_choice || return $?
       if is_wizard_back_input "$clean_build_choice"; then
         return "${WIZARD_BACK_RC:-10}"
       fi
-      clean_build_choice="${clean_build_choice:-$clean_default}"
-      clean_build_choice="$(printf '%s' "$clean_build_choice" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      clean_build_choice="$(trim_lower "${clean_build_choice:-$clean_default}")"
       case "$clean_build_choice" in
         1|s|sim|y|yes|incremental) DISCOVERY_CLEAN_BUILD="0"; break ;;
         2|n|nao|não|no|limpo|clean) DISCOVERY_CLEAN_BUILD="1"; break ;;
@@ -627,9 +631,9 @@ prompt_zerossl_acme_configuration() {
   echo "aguardara sua confirmacao e validara o DNS com dig antes de continuar."
   echo
   prompt_if_empty ZEROSSL_CERT_DOMAIN "Dominio do certificado" 0 "$(resolve_fido2_server_domain)" || return $?
-  if [[ ( -z "${ZEROSSL_CERT_ALT_DOMAINS:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ) && "$NON_INTERACTIVE" -eq 0 ]]; then
+  if [[ ( -z "${ZEROSSL_CERT_ALT_DOMAINS:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ) && "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
     local alt_input=""
-    read -r -p "SANs adicionais separados por virgula (opcional) [${ZEROSSL_CERT_ALT_DOMAINS:-}]: " alt_input
+    safe_read "SANs adicionais separados por virgula (opcional) [${ZEROSSL_CERT_ALT_DOMAINS:-}]: " alt_input || return $?
     if is_wizard_back_input "$alt_input"; then
       return "${WIZARD_BACK_RC:-10}"
     fi
@@ -638,13 +642,13 @@ prompt_zerossl_acme_configuration() {
   ZEROSSL_CERT_ALT_DOMAINS="${ZEROSSL_CERT_ALT_DOMAINS:-}"
   prompt_if_empty ZEROSSL_ACME_EMAIL "Email da conta ZeroSSL/ACME" || return $?
   prompt_if_empty ZEROSSL_ACME_EAB_KID "ZeroSSL EAB KID" || return $?
-  prompt_if_empty ZEROSSL_ACME_EAB_HMAC_KEY "ZeroSSL EAB HMAC Key" || return $?
+  prompt_if_empty ZEROSSL_ACME_EAB_HMAC_KEY "ZeroSSL EAB HMAC Key" 1 || return $?
   prompt_if_empty ZEROSSL_DNS_RESOLVERS "Resolvers para validar DNS (separados por virgula)" 0 "1.1.1.1,8.8.8.8" || return $?
   prompt_if_empty ZEROSSL_DNS_PROPAGATION_TIMEOUT_SECONDS "Timeout de propagacao DNS em segundos" 0 "600" || return $?
   prompt_if_empty ZEROSSL_DNS_POLL_INTERVAL_SECONDS "Intervalo de consulta DNS em segundos" 0 "15" || return $?
   ZEROSSL_RENEW_DAYS_BEFORE_EXPIRY="${ZEROSSL_RENEW_DAYS_BEFORE_EXPIRY:-30}"
   echo "Renovacao recomendada: checar diariamente e renovar quando faltar ate ${ZEROSSL_RENEW_DAYS_BEFORE_EXPIRY} dias."
-  prompt_if_empty ZEROSSL_AUTO_RENEW_ENABLED "Criar timer automatico de renovacao ZeroSSL? (1/0)" 0 "1" || return $?
+  prompt_yes_no ZEROSSL_AUTO_RENEW_ENABLED "Criar timer automatico de renovacao ZeroSSL? (S/n)" "y" || return $?
   normalize_zerossl_auto_renew_enabled
   normalize_tls_certificate_provider
 }
@@ -656,9 +660,9 @@ prompt_letsencrypt_acme_configuration() {
   echo "Nao requer EAB (diferente do ZeroSSL)."
   echo
   prompt_if_empty LETSENCRYPT_CERT_DOMAIN "Dominio do certificado" 0 "$(resolve_fido2_server_domain)" || return $?
-  if [[ ( -z "${LETSENCRYPT_CERT_ALT_DOMAINS:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ) && "$NON_INTERACTIVE" -eq 0 ]]; then
+  if [[ ( -z "${LETSENCRYPT_CERT_ALT_DOMAINS:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ) && "${NON_INTERACTIVE:-0}" -eq 0 ]]; then
     local alt_input=""
-    read -r -p "SANs adicionais separados por virgula (opcional) [${LETSENCRYPT_CERT_ALT_DOMAINS:-}]: " alt_input
+    safe_read "SANs adicionais separados por virgula (opcional) [${LETSENCRYPT_CERT_ALT_DOMAINS:-}]: " alt_input || return $?
     if is_wizard_back_input "$alt_input"; then
       return "${WIZARD_BACK_RC:-10}"
     fi
@@ -671,7 +675,7 @@ prompt_letsencrypt_acme_configuration() {
   prompt_if_empty LETSENCRYPT_DNS_POLL_INTERVAL_SECONDS "Intervalo de consulta DNS em segundos" 0 "15" || return $?
   LETSENCRYPT_RENEW_DAYS_BEFORE_EXPIRY="${LETSENCRYPT_RENEW_DAYS_BEFORE_EXPIRY:-30}"
   echo "Renovacao recomendada: checar diariamente e renovar quando faltar ate ${LETSENCRYPT_RENEW_DAYS_BEFORE_EXPIRY} dias."
-  prompt_if_empty LETSENCRYPT_AUTO_RENEW_ENABLED "Criar timer automatico de renovacao Let's Encrypt? (1/0)" 0 "1" || return $?
+  prompt_yes_no LETSENCRYPT_AUTO_RENEW_ENABLED "Criar timer automatico de renovacao Let's Encrypt? (S/n)" "y" || return $?
   normalize_letsencrypt_auto_renew_enabled
   normalize_tls_certificate_provider
 }
@@ -679,48 +683,52 @@ prompt_letsencrypt_acme_configuration() {
 # ── Admin bootstrap wizard ─────────────────────────────────────────────────
 
 prepare_bootstrap_admin_login() {
-  local step_label="${1:-$(wizard_step_label "9/10" "8/9")}"
+  local step_label="${1:-$(wizard_step_label "9/10" "9/10")}"
+  local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   local existing_login="${DISCOVERY_BOOTSTRAP_ADMIN_LOGIN:-}"
   local login_input=""
   local password_input=""
 
   DISCOVERY_BOOTSTRAP_ADMIN_LOGIN_AUTO=0
 
-  if [[ -z "$existing_login" ]] && sudo test -f /etc/discovery-api/discovery.env; then
-    existing_login="$(sudo awk -F= '/^DISCOVERY_BOOTSTRAP_ADMIN_LOGIN=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
+  if [[ -z "$existing_login" ]] && sudo test -f "$env_file"; then
+    existing_login="$(sudo awk -F= '/^DISCOVERY_BOOTSTRAP_ADMIN_LOGIN=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
   fi
 
-  if [[ "$NON_INTERACTIVE" -eq 0 && -z "${DISCOVERY_BOOTSTRAP_ADMIN_LOGIN:-}" ]]; then
+  if [[ "${NON_INTERACTIVE:-0}" -eq 0 && -z "${DISCOVERY_BOOTSTRAP_ADMIN_LOGIN:-}" ]]; then
     wizard_header "Primeiro acesso administrativo" "$step_label"
     echo "Informe o usuario administrador do primeiro acesso."
     echo "Se deixar em branco, o instalador gera um login temporario automaticamente."
     echo "A senha tambem pode ficar em branco para ser gerada pelo recover-admin."
     echo "Se digitar, ela precisa atender a politica da API (minimo 12 caracteres,"
     echo "com maiuscula, numero e caractere especial) — senao sera pedida de novo."
-    echo "----------------------------------------"
+    ui_divider
 
     if [[ -n "$existing_login" ]]; then
-      read -r -p "Usuario administrador inicial [$existing_login]: " login_input
+      safe_read "Usuario administrador inicial [$existing_login]: " login_input || return $?
+      if is_wizard_back_input "$login_input"; then
+        return "${WIZARD_BACK_RC:-10}"
+      fi
       login_input="${login_input:-$existing_login}"
     else
-      read -r -p "Usuario administrador inicial [gerar automaticamente]: " login_input
+      safe_read "Usuario administrador inicial [gerar automaticamente]: " login_input || return $?
+      if is_wizard_back_input "$login_input"; then
+        return "${WIZARD_BACK_RC:-10}"
+      fi
     fi
+    login_input="${login_input#"${login_input%%[![:space:]]*}"}"
+    login_input="${login_input%"${login_input##*[![:space:]]}"}"
 
-    # Mesma politica da API (Authentication:PasswordPolicy; defaults: 12 chars,
-    # maiuscula, digito e especial). Sem isso, uma senha curta so era recusada
-    # pelo --recover-admin no ULTIMO passo da instalacao — depois de tudo mais
-    # instalado — e abortava o bootstrap do admin.
     local policy_min policy_upper policy_digit policy_special
-    policy_min="$(sudo awk -F= '/^Authentication__PasswordPolicy__MinLength=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
-    policy_upper="$(sudo awk -F= '/^Authentication__PasswordPolicy__RequireUppercase=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
-    policy_digit="$(sudo awk -F= '/^Authentication__PasswordPolicy__RequireDigit=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
-    policy_special="$(sudo awk -F= '/^Authentication__PasswordPolicy__RequireSpecialChar=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
+    policy_min="$(sudo awk -F= '/^Authentication__PasswordPolicy__MinLength=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+    policy_upper="$(sudo awk -F= '/^Authentication__PasswordPolicy__RequireUppercase=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+    policy_digit="$(sudo awk -F= '/^Authentication__PasswordPolicy__RequireDigit=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+    policy_special="$(sudo awk -F= '/^Authentication__PasswordPolicy__RequireSpecialChar=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
     policy_min="${policy_min:-12}"
     [[ "$policy_min" =~ ^[0-9]+$ ]] || policy_min=12
 
     while true; do
-      read -r -s -p "Senha administrativa inicial [gerar automaticamente]: " password_input
-      printf '\n'
+      safe_read -s "Senha administrativa inicial [gerar automaticamente]: " password_input || return $?
 
       # Enter = deixa o --recover-admin gerar uma senha forte.
       [[ -z "$password_input" ]] && break
@@ -910,7 +918,7 @@ print_selected_configuration_summary() {
       echo "  - bucket: ${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}"
       echo "  - endpoint publico: ${DISCOVERY_OBJECT_STORAGE_ENDPOINT:-<auto>}"
       echo "  - regiao: ${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1} | versao RustFS: ${RUSTFS_VERSION:-1.0.1}"
-      echo "  - publicar bucket pelo nginx: ${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}"
+      echo "  - publicar bucket pelo nginx: $( [[ "${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}" == "y" ]] && echo habilitado || echo desativado )"
       ;;
     external)
       echo "- Storage de arquivos: provedor externo S3"
@@ -928,7 +936,11 @@ print_selected_configuration_summary() {
       ;;
   esac
   echo "- OpenAPI (contrato /openapi): $( [[ "${OPENAPI_ENABLED:-0}" == "1" ]] && echo habilitado || echo desativado )"
-  echo "- Scalar (UI /scalar em producao): $( [[ "${OPENAPI_SCALAR_ENABLED:-${OPENAPI_ENABLED:-0}}" == "1" ]] && echo habilitado || echo desativado )"
+  if [[ "${OPENAPI_ENABLED:-0}" == "1" ]]; then
+    echo "- Scalar (UI /scalar em producao): $( [[ "${OPENAPI_SCALAR_ENABLED:-0}" == "1" ]] && echo habilitado || echo desativado )"
+  else
+    echo "- Scalar (UI /scalar em producao): desativado"
+  fi
   if [[ "${TURNSTILE_ENABLED:-0}" == "1" ]]; then
     echo "- Cloudflare Turnstile (CAPTCHA login): habilitado (siteKey=${TURNSTILE_SITE_KEY:-}, secret=informada)"
   else
@@ -959,6 +971,7 @@ print_selected_configuration_summary() {
   fi
   echo "- NATS JetStream: $( [[ "${NATS_JS_ENABLED:-1}" == "1" ]] && echo habilitado || echo desativado )"
   echo "- Sessao remota (maxima): ${REMOTE_SESSION_MAX_DURATION_HOURS:-1} hora(s)"
+  echo "- Updates do SO nos updates manuais: $( [[ "${DISCOVERY_APPLY_SYSTEM_UPDATES:-1}" == "1" ]] && echo habilitado || echo desativado )"
   echo "- Build para updates manuais: $( [[ "${DISCOVERY_CLEAN_BUILD:-1}" == "1" ]] && echo limpo || echo incremental )"
   echo "- Diretorios: API=${DISCOVERY_API_BASE:-/opt/discovery-api} | Site=${DISCOVERY_SITE_BASE:-/opt/discovery-site} | Agent src=${DISCOVERY_AGENT_SRC:-/opt/discovery-agent-src}"
   if [[ -n "${DISCOVERY_BOOTSTRAP_ADMIN_LOGIN:-}" ]]; then
@@ -1108,10 +1121,10 @@ prompt_object_storage_configuration() {
       "Endpoint invalido: use host[:porta] ou http(s)://host[:porta], SEM path." || return $?
     prompt_if_empty DISCOVERY_OBJECT_STORAGE_REGION "Regiao S3" 0 "us-east-1" || return $?
     prompt_if_empty RUSTFS_VERSION "Versao do RustFS a instalar (fixa, sem auto-update)" 0 "1.0.1" || return $?
-    prompt_yes_no DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED "Publicar o bucket pelo nginx? (y/N)" "y" || return $?
-    if [[ "$NON_INTERACTIVE" -eq 0 && ( -z "${RUSTFS_SHA256:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ) ]]; then
+    prompt_yes_no DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED "Publicar o bucket pelo nginx? (S/n)" "y" || return $?
+    if [[ "${NON_INTERACTIVE:-0}" -eq 0 && ( -z "${RUSTFS_SHA256:-}" || "${WIZARD_REPROMPT:-0}" -eq 1 ) ]]; then
       local sha_input=""
-      read -r -p "sha256 do pacote do RustFS (opcional, recomendado; Enter = ${RUSTFS_SHA256:-nao verificar}): " sha_input
+      safe_read "sha256 do pacote do RustFS (opcional, recomendado; Enter = ${RUSTFS_SHA256:-nao verificar}): " sha_input || return $?
       if is_wizard_back_input "$sha_input"; then
         return "${WIZARD_BACK_RC:-10}"
       fi
@@ -1130,8 +1143,8 @@ prompt_object_storage_configuration() {
     prompt_if_empty DISCOVERY_OBJECT_STORAGE_REGION "Regiao S3" 0 "us-east-1" || return $?
     prompt_if_empty DISCOVERY_OBJECT_STORAGE_ACCESS_KEY "Access key" || return $?
     prompt_if_empty DISCOVERY_OBJECT_STORAGE_SECRET_KEY "Secret key" 1 || return $?
-    prompt_yes_no DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE "Usar path-style? (y/N)" "y" || return $?
-    prompt_yes_no DISCOVERY_OBJECT_STORAGE_SSL_VERIFY "Verificar certificado TLS do storage? (y/N)" "y" || return $?
+    prompt_yes_no DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE "Usar path-style? (S/n)" "y" || return $?
+    prompt_yes_no DISCOVERY_OBJECT_STORAGE_SSL_VERIFY "Verificar certificado TLS do storage? (S/n)" "y" || return $?
   else
     log "Storage de arquivos: configuracao adiada (nada sera instalado/alterado)."
   fi
@@ -1174,7 +1187,7 @@ prompt_turnstile_configuration() {
   echo "── Protecao de Login: Cloudflare Turnstile (Opcional) ──"
   print_turnstile_setup_guidance
 
-  prompt_yes_no TURNSTILE_ENABLED "Ativar Cloudflare Turnstile no login? (y/N)" "n" || return $?
+  prompt_yes_no TURNSTILE_ENABLED "Ativar Cloudflare Turnstile no login? (s/N)" "n" || return $?
   normalize_turnstile_enabled
 
   if [[ "$TURNSTILE_ENABLED" == "1" ]]; then
@@ -1185,7 +1198,7 @@ prompt_turnstile_configuration() {
       echo "Hostnames permitidos no siteverify (opcional, separados por virgula)."
       echo "Deixe vazio para derivar automaticamente dos hosts configurados."
       local hostnames_input=""
-      read -r -p "Hostnames permitidos [${TURNSTILE_ALLOWED_HOSTNAMES:-automatico}]: " hostnames_input
+      safe_read "Hostnames permitidos [${TURNSTILE_ALLOWED_HOSTNAMES:-automatico}]: " hostnames_input || return $?
       if is_wizard_back_input "$hostnames_input"; then
         return "${WIZARD_BACK_RC:-10}"
       fi
@@ -1203,12 +1216,12 @@ prompt_turnstile_configuration() {
 }
 
 confirm_installation() {
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then return 0; fi
+  if [[ "${NON_INTERACTIVE:-0}" -eq 1 ]]; then return 0; fi
 
   WIZARD_JUMP_STEP=""
   wizard_header "Revisao final" "$(wizard_step_label "10/10" "10/10")"
   echo "Revise TODOS os campos abaixo antes de executar. Nada foi alterado no servidor ainda."
-  echo "----------------------------------------"
+  ui_divider
   print_selected_configuration_summary
   echo
   echo "Pre-requisitos/acoes que serao executados:"
@@ -1224,17 +1237,17 @@ confirm_installation() {
 
   local confirm="" edit_step=""
   while true; do
-    read -r -p "Acao: (s) Confirmar e iniciar | (v) Voltar etapa | (e) Editar etapa (1-9) | (c) Cancelar [s]: " confirm
+    safe_read "Acao: (s) Confirmar e iniciar | (v) Voltar etapa | (e) Editar etapa (1-9) | (c) Cancelar [s]: " confirm || return $?
     if is_wizard_back_input "$confirm"; then
       return "${WIZARD_BACK_RC:-10}"
     fi
-    confirm="$(printf '%s' "${confirm:-s}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    confirm="$(trim_lower "${confirm:-s}")"
     case "$confirm" in
       s|sim|y|yes) return 0 ;;
       v|voltar|back) return "${WIZARD_BACK_RC:-10}" ;;
       e|editar|edit)
-        read -r -p "Informe o numero da etapa para editar (1-9): " edit_step
-        edit_step="$(printf '%s' "$edit_step" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        safe_read "Informe o numero da etapa para editar (1-9): " edit_step || return $?
+        edit_step="$(trim_lower "$edit_step")"
         if [[ "$edit_step" =~ ^[1-9]$ ]]; then
           WIZARD_JUMP_STEP="$edit_step"
           return 20
@@ -1242,7 +1255,8 @@ confirm_installation() {
         echo "Etapa invalida: '$edit_step'. Informe um numero de 1 a 9." >&2
         ;;
       c|cancelar|n|nao|no)
-        fail "Instalacao cancelada pelo usuario." ;;
+        log "Instalacao cancelada pelo usuario."
+        exit 0 ;;
       *)
         echo "Opcao invalida: '$confirm'. Use s (confirmar), v (voltar), e (editar 1-9) ou c (cancelar)." >&2 ;;
     esac

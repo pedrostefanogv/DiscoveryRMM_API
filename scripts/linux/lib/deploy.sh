@@ -80,14 +80,21 @@ publish_api() {
 
   ensure_discovery_api_working_directory
   ensure_discovery_tree_writable "$DISCOVERY_API_SOURCE" "source da API"
+  DISCOVERY_API_PREVIOUS_RELEASE=""
+  if sudo -u discovery-api test -L "${DISCOVERY_API_CURRENT:-}" 2>/dev/null; then
+    DISCOVERY_API_PREVIOUS_RELEASE="$(sudo -u discovery-api readlink -f "$DISCOVERY_API_CURRENT" 2>/dev/null || true)"
+  fi
   sudo -u discovery-api mkdir -p "$release_dir"
   if [[ "${DISCOVERY_CLEAN_BUILD:-1}" == "1" ]]; then
     log "Limpando cache de build da API (obj/ bin/)"
     sudo -u discovery-api find "$DISCOVERY_API_SOURCE" -maxdepth 4 \( -name obj -o -name bin \) -type d -exec rm -rf {} +
   fi
-  sudo -u discovery-api env DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+  if ! sudo -u discovery-api env DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
     dotnet publish "$DISCOVERY_API_SOURCE/src/Discovery.Api/Discovery.Api.csproj" \
-    -c Release -r "$DISCOVERY_DOTNET_RUNTIME" --self-contained false --nologo -o "$release_dir" /p:UseAppHost=true
+    -c Release -r "$DISCOVERY_DOTNET_RUNTIME" --self-contained false --nologo -o "$release_dir" /p:UseAppHost=true; then
+    sudo -u discovery-api rm -rf "$release_dir" 2>/dev/null || true
+    fail "Falha no dotnet publish da release $release_id"
+  fi
 
   # O appsettings*.json pubicado e removido de proposito (config vem do
   # discovery.env). Consequencia: o publisher do generate_discovery_env precisa
@@ -98,9 +105,11 @@ publish_api() {
   # Valida o binario ANTES de trocar o symlink: falha de publish parcial nao
   # pode deixar `current` apontando para uma release quebrada.
   if ! sudo -u discovery-api test -x "$release_dir/Discovery.Api"; then
+    sudo -u discovery-api rm -rf "$release_dir" 2>/dev/null || true
     fail "Binario Discovery.Api nao gerado na release $release_id"
   fi
-  sudo -u discovery-api ln -sfn "$release_dir" "$DISCOVERY_API_CURRENT"
+  sudo -u discovery-api ln -s "$release_dir" "${DISCOVERY_API_CURRENT}.tmp.$$"
+  sudo -u discovery-api mv -Tf "${DISCOVERY_API_CURRENT}.tmp.$$" "$DISCOVERY_API_CURRENT"
 
   cleanup_old_releases "$DISCOVERY_API_RELEASES"
 }
@@ -232,7 +241,7 @@ publish_site() {
     sudo -u discovery-api rm -rf "$DISCOVERY_SITE_SOURCE/node_modules/.cache" "$DISCOVERY_SITE_SOURCE/dist"
   fi
   install_site_dependencies "$DISCOVERY_SITE_SOURCE"
-  sudo -u discovery-api -H env \
+  if ! sudo -u discovery-api -H env \
     VITE_API_URL="$DISCOVERY_SITE_API_URL" \
     VITE_REALTIME_PROVIDER="$DISCOVERY_SITE_REALTIME_PROVIDER" \
     VITE_NATS_ENABLED="$DISCOVERY_SITE_NATS_ENABLED" \
@@ -241,15 +250,20 @@ publish_site() {
     VITE_AGENT_OFFLINE_FALLBACK_MS="${DISCOVERY_SITE_AGENT_OFFLINE_FALLBACK_MS:-60000}" \
     VITE_TURNSTILE_ENABLED="$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )" \
     VITE_TURNSTILE_SITE_KEY="${TURNSTILE_SITE_KEY:-}" \
-    npm --prefix "$DISCOVERY_SITE_SOURCE" run build
+    npm --prefix "$DISCOVERY_SITE_SOURCE" run build; then
+    sudo -u discovery-api rm -rf "$release_dir" 2>/dev/null || true
+    fail "Falha no build do portal web (release $release_id)"
+  fi
 
   if ! sudo -u discovery-api test -f "$DISCOVERY_SITE_SOURCE/dist/index.html"; then
+    sudo -u discovery-api rm -rf "$release_dir" 2>/dev/null || true
     fail "Build do portal web nao gerou dist/index.html"
   fi
 
   sudo -u discovery-api cp -a "$DISCOVERY_SITE_SOURCE/dist/." "$release_dir/"
   apply_site_release_permissions "$release_dir"
-  sudo -u discovery-api ln -sfn "$release_dir" "$DISCOVERY_SITE_CURRENT"
+  sudo -u discovery-api ln -s "$release_dir" "${DISCOVERY_SITE_CURRENT}.tmp.$$"
+  sudo -u discovery-api mv -Tf "${DISCOVERY_SITE_CURRENT}.tmp.$$" "$DISCOVERY_SITE_CURRENT"
 
   cleanup_old_releases "$DISCOVERY_SITE_RELEASES"
 }
@@ -615,7 +629,13 @@ write_environment_file() {
     log "RemoteAccess: chave JWT de sessao gerada e gravada no discovery.env."
   fi
 
-  sudo tee /etc/discovery-api/discovery.env >/dev/null <<EOF
+  local old_umask; old_umask="$(umask)"
+  umask 077
+  local tmp_env_file; tmp_env_file="$(mktemp)"
+  umask "$old_umask"
+  trap 'rm -f "${tmp_env_file:-}" 2>/dev/null || true' RETURN
+
+  cat > "$tmp_env_file" <<EOF
 ASPNETCORE_ENVIRONMENT=Production
 ASPNETCORE_URLS=http://127.0.0.1:8080
 # ── Operacional (o publish remove o appsettings*.json da release) ──────────
@@ -629,37 +649,37 @@ Logging__LogLevel__Default=Information
 Logging__LogLevel__Microsoft=Warning
 Logging__LogLevel__FluentMigrator=Warning
 OPENAPI__ENABLED=$( [[ "${OPENAPI_ENABLED:-0}" == "1" ]] && echo true || echo false )
-OpenApi__Scalar__Enabled=$( [[ "${OPENAPI_SCALAR_ENABLED:-$OPENAPI_ENABLED}" == "1" ]] && echo true || echo false )
+OpenApi__Scalar__Enabled=$( [[ "${OPENAPI_SCALAR_ENABLED:-${OPENAPI_ENABLED:-0}}" == "1" ]] && echo true || echo false )
 # ── Web Push (notificacoes do navegador) ───────────────────────────────────
 # O par VAPID e gerado na primeira instalacao e PRESERVADO nos updates: trocar
 # as chaves invalida todas as inscricoes de navegador existentes. Para usar um
 # par proprio, defina PUSH_VAPID_PUBLIC_KEY / PUSH_VAPID_PRIVATE_KEY (e
 # opcionalmente PUSH_VAPID_SUBJECT) no discovery-install.env ou no ambiente.
 Push__Enabled=$( [[ "${PUSH_ENABLED:-1}" == "1" ]] && echo true || echo false )
-Push__VapidPublicKey=${PUSH_VAPID_PUBLIC_KEY}
-Push__VapidPrivateKey=${PUSH_VAPID_PRIVATE_KEY}
-Push__VapidSubject=${PUSH_VAPID_SUBJECT}
+Push__VapidPublicKey=${PUSH_VAPID_PUBLIC_KEY:-}
+Push__VapidPrivateKey=${PUSH_VAPID_PRIVATE_KEY:-}
+Push__VapidSubject=${PUSH_VAPID_SUBJECT:-}
 ConnectionStrings__DefaultConnection=Host=127.0.0.1;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
 # Credenciais ficam em Nats__AuthUser/Nats__AuthPassword (abaixo) — nunca na URL:
 # caracteres especiais da senha quebrariam o parser de URI.
 Nats__Url=nats://127.0.0.1:4222
-Nats__AuthUser=${NATS_AUTH_USER}
-Nats__AuthPassword=${NATS_AUTH_PASSWORD}
+Nats__AuthUser=${NATS_AUTH_USER:-}
+Nats__AuthPassword=${NATS_AUTH_PASSWORD:-}
 Nats__AccountSeed=${NATS_ACCOUNT_SEED:-}
 Nats__XKeySeed=${NATS_XKEY_SEED:-}
 Nats__AccountPublicKey=${NATS_ACCOUNT_PUBLIC_KEY:-}
 Nats__XKeyPublicKey=${NATS_XKEY_PUBLIC_KEY:-}
-Nats__AuthCallout__Enabled=$( [[ "$NATS_AUTH_CALLOUT_ENABLED" == "1" ]] && echo true || echo false )
+Nats__AuthCallout__Enabled=$( [[ "${NATS_AUTH_CALLOUT_ENABLED:-0}" == "1" ]] && echo true || echo false )
 Nats__AuthCallout__Subject=${callout_subject}
 Nats__ServerHostExternal=${nats_server_external_host}
-Nats__ServerHostInternal=127.0.0.1
+Nats__ServerHostInternal=${NATS_SERVER_HOST_INTERNAL:-127.0.0.1}
 Nats__UseWssExternal=${nats_use_wss_external}
 # Vazio = a API deriva wss://<host externo>/nats/ (NatsWebSocketUrlNormalizer).
 Nats__WebSocketExternalUrl=${nats_ws_external_url}
 NATS_JS_ENABLED=${NATS_JS_ENABLED:-1}
 NATS_JS_STORE_DIR=${NATS_JS_STORE_DIR:-${DISCOVERY_OPS_DIR:-/opt/discovery-ops}/nats/jetstream}
 NATS_JS_MAX_MEMORY_STORE=${NATS_JS_MAX_MEMORY_STORE:-64M}
-NATS_JS_MAX_FILE_STORE=${NATS_JS_MAX_FILE_STORE:-512M}
+NATS_JS_MAX_FILE_STORE=${NATS_JS_MAX_FILE_STORE:-1024M}
 NATS_JS_FANOUT_STREAM_ENABLED=${NATS_JS_FANOUT_STREAM_ENABLED:-1}
 NATS_JS_FANOUT_STREAM_NAME=${NATS_JS_FANOUT_STREAM_NAME:-DISCOVERY_FANOUT_COMMANDS}
 NATS_JS_FANOUT_STREAM_SUBJECTS=${NATS_JS_FANOUT_STREAM_SUBJECTS:-tenant.*.site.*.agents.command,tenant.*.agents.command}
@@ -814,7 +834,7 @@ ObjectStorage__Bucket=${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}
 ObjectStorage__Region=${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1}
 ObjectStorage__AccessKey=${DISCOVERY_OBJECT_STORAGE_ACCESS_KEY:-}
 ObjectStorage__SecretKey=${DISCOVERY_OBJECT_STORAGE_SECRET_KEY:-}
-ObjectStorage__UsePathStyle=true
+ObjectStorage__UsePathStyle=${DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE:-true}
 ObjectStorage__SslVerify=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
 ObjectStorage__UrlTtlHours=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
 # <<< DISCOVERY_OBJECT_STORAGE_END
@@ -829,8 +849,9 @@ Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
 ${turnstile_hostname_lines}Security__Turnstile__ExpectedAction=login
 EOF
 
-  sudo chmod 640 /etc/discovery-api/discovery.env
-  sudo chown root:discovery-api /etc/discovery-api/discovery.env
+  [[ -s "$tmp_env_file" ]] || fail "Arquivo discovery.env gerado vazio."
+  sudo install -m 640 -o root -g discovery-api "$tmp_env_file" /etc/discovery-api/discovery.env
+  rm -f "$tmp_env_file"
 
   # Retencao: nao deixar .bak do env acumulando indefinidamente.
   prune_backups "${DISCOVERY_KEEP_ENV_BACKUPS:-2}" /etc/discovery-api/discovery.env.bak*
@@ -940,10 +961,10 @@ EOF
   rm -f "$tmp_service"
 
   sudo systemctl enable discovery-api
-  if [[ "$needs_restart" -eq 1 ]]; then
+  if [[ "$needs_restart" -eq 1 ]] || ! sudo systemctl is-active --quiet discovery-api 2>/dev/null; then
     sudo systemctl restart discovery-api
   else
-    log "Servico discovery-api sem alteracoes; pulando restart."
+    log "Servico discovery-api ja ativo e unit inalterado; pulando restart."
   fi
 
   write_health_monitor_units
@@ -1088,17 +1109,37 @@ write_site_proxy_config() {
   DISCOVERY_FIDO2_SERVER_DOMAIN="${DISCOVERY_FIDO2_SERVER_DOMAIN:-$(_env_key DISCOVERY_FIDO2_SERVER_DOMAIN)}"
   INTERNAL_API_HOST="${INTERNAL_API_HOST:-$(_env_key INTERNAL_API_HOST)}"
   EXTERNAL_API_HOST="${EXTERNAL_API_HOST:-$(_env_key EXTERNAL_API_HOST)}"
+  if [[ -z "${AGENT_MTLS_STRICT:-}" ]]; then
+    local env_mtls_strict
+    env_mtls_strict="$(_env_key AgentMtls__StrictMode)"
+    if [[ "${env_mtls_strict,,}" == "true" || "$env_mtls_strict" == "1" ]]; then
+      AGENT_MTLS_STRICT="1"
+    fi
+  fi
 
   local access_mode="${ACCESS_MODE:-internal}"
   local fido2_server_domain; fido2_server_domain="$(resolve_fido2_server_domain)"
 
+  _normalize_nginx_host() {
+    local h
+    h="$(normalize_host_without_scheme "${1:-}")"
+    if [[ -n "$h" && "$h" != \[* ]]; then
+      h="${h%%:*}"
+    fi
+    printf '%s' "$h"
+  }
+
   local -a server_names=("localhost" "127.0.0.1")
-  [[ -n "$fido2_server_domain" ]] && server_names+=("$fido2_server_domain")
+  local norm_fido2 norm_internal norm_external
+  norm_fido2="$(_normalize_nginx_host "$fido2_server_domain")"
+  [[ -n "$norm_fido2" ]] && server_names+=("$norm_fido2")
   if [[ "$access_mode" == "internal" || "$access_mode" == "hybrid" ]] && [[ -n "${INTERNAL_API_HOST:-}" ]]; then
-    server_names+=("$INTERNAL_API_HOST")
+    norm_internal="$(_normalize_nginx_host "$INTERNAL_API_HOST")"
+    [[ -n "$norm_internal" ]] && server_names+=("$norm_internal")
   fi
   if [[ "$access_mode" == "external" || "$access_mode" == "hybrid" ]] && [[ -n "${EXTERNAL_API_HOST:-}" ]]; then
-    server_names+=("$EXTERNAL_API_HOST")
+    norm_external="$(_normalize_nginx_host "$EXTERNAL_API_HOST")"
+    [[ -n "$norm_external" ]] && server_names+=("$norm_external")
   fi
 
   # M-fix: o dominio do CERTIFICADO sempre entra no server_name — o cert so
@@ -1107,12 +1148,16 @@ write_site_proxy_config() {
   local cert_domain cert_alt
   cert_domain="$(_env_key ZEROSSL_CERT_DOMAIN)"
   [[ -z "$cert_domain" ]] && cert_domain="$(_env_key LETSENCRYPT_CERT_DOMAIN)"
+  cert_domain="$(_normalize_nginx_host "$cert_domain")"
   [[ -n "$cert_domain" ]] && server_names+=("$cert_domain")
   cert_alt="$(_env_key ZEROSSL_CERT_ALT_DOMAINS)"
   [[ -z "$cert_alt" ]] && cert_alt="$(_env_key LETSENCRYPT_CERT_ALT_DOMAINS)"
   if [[ -n "$cert_alt" ]]; then
+    local -a alt_list=()
     local alt
-    for alt in ${cert_alt//,/ }; do
+    IFS=',' read -ra alt_list <<< "$cert_alt"
+    for alt in "${alt_list[@]}"; do
+      alt="$(_normalize_nginx_host "${alt// /}")"
       [[ -n "$alt" ]] && server_names+=("$alt")
     done
   fi
@@ -1252,12 +1297,19 @@ MTLS_EOF
       print
     }' "$NGINX_TEMPLATE_PATH" > "$rendered_conf"
 
-  # M-fix: preserva o config anterior em .bak antes de sobrescrever — o update
-  # agora regenera o nginx por padrao, e customizacoes manuais ficam recuperaveis.
+  local nginx_changed=1
+  local nginx_backup_file=""
   if sudo test -f /etc/nginx/sites-available/discovery-rmm; then
-    sudo cp -f /etc/nginx/sites-available/discovery-rmm /etc/nginx/sites-available/discovery-rmm.bak
+    if sudo cmp -s "$rendered_conf" /etc/nginx/sites-available/discovery-rmm 2>/dev/null; then
+      nginx_changed=0
+    else
+      nginx_backup_file="/etc/nginx/sites-available/discovery-rmm.bak.$(date +%Y%m%d%H%M%S)"
+      sudo cp -f /etc/nginx/sites-available/discovery-rmm "$nginx_backup_file"
+    fi
   fi
-  sudo install -m 644 -o root -g root "$rendered_conf" /etc/nginx/sites-available/discovery-rmm
+  if [[ "$nginx_changed" -eq 1 ]]; then
+    sudo install -m 644 -o root -g root "$rendered_conf" /etc/nginx/sites-available/discovery-rmm
+  fi
   rm -f "$rendered_conf"
 
   sudo rm -f /etc/nginx/sites-enabled/default
@@ -1291,14 +1343,22 @@ MTLS_EOF
   fi
 
   if ! sudo nginx -t; then
-    if sudo test -f /etc/nginx/sites-available/discovery-rmm.bak; then
-      warn "nginx -t falhou; restaurando /etc/nginx/sites-available/discovery-rmm.bak para manter o proxy ativo."
-      sudo cp -f /etc/nginx/sites-available/discovery-rmm.bak /etc/nginx/sites-available/discovery-rmm
+    if [[ -n "$nginx_backup_file" ]] && sudo test -f "$nginx_backup_file"; then
+      warn "nginx -t falhou; restaurando $nginx_backup_file para manter o proxy ativo."
+      sudo cp -f "$nginx_backup_file" /etc/nginx/sites-available/discovery-rmm
     fi
     return 1
   fi
   sudo systemctl enable nginx
-  sudo systemctl restart nginx
+  if sudo systemctl is-active --quiet nginx 2>/dev/null; then
+    if [[ "$nginx_changed" -eq 1 ]]; then
+      sudo systemctl reload nginx
+    else
+      log "Configuracao do nginx inalterada; mantendo worker ativo."
+    fi
+  else
+    sudo systemctl restart nginx
+  fi
 }
 
 # ── Admin recovery ─────────────────────────────────────────────────────────
@@ -1367,21 +1427,27 @@ restart_api_with_rollback() {
   # comparar; se `current` nao resolver, a mais recente (publicada agora) e
   # ignorada.
   local previous_release=""
-  local releases_root
-  releases_root="$(dirname "${DISCOVERY_API_CURRENT:-/opt/discovery-api/current}")/releases"
-  if sudo -u discovery-api test -d "$releases_root" 2>/dev/null; then
-    local candidate resolved skipped_newest=0
-    while IFS= read -r candidate; do
-      resolved="$(sudo -u discovery-api readlink -f "$candidate" 2>/dev/null || true)"
-      [[ -z "$resolved" ]] && continue
-      if [[ -z "$current_release" && "$skipped_newest" -eq 0 ]]; then
-        skipped_newest=1
-        continue
-      fi
-      [[ -n "$current_release" && "$resolved" == "$current_release" ]] && continue
-      previous_release="$resolved"
-      break
-    done < <(sudo -u discovery-api ls -1dt "$releases_root"/*/ 2>/dev/null || true)
+  if [[ -n "${DISCOVERY_API_PREVIOUS_RELEASE:-}" && "$DISCOVERY_API_PREVIOUS_RELEASE" != "$current_release" ]] \
+     && sudo -u discovery-api test -x "$DISCOVERY_API_PREVIOUS_RELEASE/Discovery.Api" 2>/dev/null; then
+    previous_release="$DISCOVERY_API_PREVIOUS_RELEASE"
+  else
+    local releases_root
+    releases_root="$(dirname "${DISCOVERY_API_CURRENT:-/opt/discovery-api/current}")/releases"
+    if sudo -u discovery-api test -d "$releases_root" 2>/dev/null; then
+      local candidate resolved skipped_newest=0
+      while IFS= read -r candidate; do
+        resolved="$(sudo -u discovery-api readlink -f "$candidate" 2>/dev/null || true)"
+        [[ -z "$resolved" ]] && continue
+        if [[ -z "$current_release" && "$skipped_newest" -eq 0 ]]; then
+          skipped_newest=1
+          continue
+        fi
+        [[ -n "$current_release" && "$resolved" == "$current_release" ]] && continue
+        sudo -u discovery-api test -x "$resolved/Discovery.Api" 2>/dev/null || continue
+        previous_release="$resolved"
+        break
+      done < <(sudo -u discovery-api ls -1dt "$releases_root"/*/ 2>/dev/null || true)
+    fi
   fi
 
   if ! sudo systemctl restart discovery-api; then
@@ -1394,32 +1460,54 @@ restart_api_with_rollback() {
   # 2 min antigos abortavam (com rollback) um deploy que ia ficar saudavel.
   # Ajustavel por DISCOVERY_API_HEALTH_ATTEMPTS.
   local health_attempts="${DISCOVERY_API_HEALTH_ATTEMPTS:-180}"
-  local attempt
+  local max_restarts="${DISCOVERY_API_MAX_RESTARTS_BEFORE_FAIL:-4}"
+  local attempt svc_state restarts
   for attempt in $(seq 1 "$health_attempts"); do
     if sudo systemctl is-active --quiet discovery-api 2>/dev/null \
        && curl -fsS --max-time 5 http://127.0.0.1:8080/health >/dev/null 2>&1; then
-      log "discovery-api saudavel apos o update."
+      ui_ok "discovery-api saudavel apos o update."
       return 0
     fi
-    if sudo systemctl is-failed --quiet discovery-api 2>/dev/null; then break; fi
+    if sudo systemctl is-failed --quiet discovery-api 2>/dev/null; then
+      warn "discovery-api entrou em estado failed durante o startup."
+      break
+    fi
+    restarts="$(sudo systemctl show discovery-api -p NRestarts --value 2>/dev/null || echo 0)"
+    if [[ "$restarts" =~ ^[0-9]+$ ]] && (( restarts >= max_restarts )); then
+      warn "discovery-api em crash-loop (NRestarts=${restarts}); abortando espera para iniciar rollback."
+      break
+    fi
+    if (( attempt % 8 == 0 )); then
+      svc_state="$(sudo systemctl is-active discovery-api 2>/dev/null || echo unknown)"
+      log "Aguardando /health da API (${attempt}/${health_attempts}, estado=${svc_state}, restarts=${restarts:-0})..."
+    fi
     sleep 2
   done
 
-  warn "API nao ficou saudavel apos o update; executando rollback para a release anterior."
+  local health_code health_body
+  health_code="$(curl -s -o /tmp/discovery-health-err.tmp -w '%{http_code}' --max-time 5 http://127.0.0.1:8080/health 2>/dev/null || echo 000)"
+  health_body="$(head -c 300 /tmp/discovery-health-err.tmp 2>/dev/null || true)"
+  rm -f /tmp/discovery-health-err.tmp 2>/dev/null || true
+  warn "API nao ficou saudavel apos o update (HTTP=${health_code}${health_body:+, body=${health_body}})."
+  warn "Ultimas linhas do journalctl -u discovery-api:"
+  sudo journalctl -u discovery-api -n 25 --no-pager >&2 || true
+
+  warn "Executando rollback para a release anterior."
   if [[ -n "$previous_release" ]] && sudo -u discovery-api test -d "$previous_release" 2>/dev/null; then
-    sudo -u discovery-api ln -sfn "$previous_release" "$DISCOVERY_API_CURRENT"
+    sudo -u discovery-api ln -s "$previous_release" "${DISCOVERY_API_CURRENT}.tmp.$$"
+    sudo -u discovery-api mv -Tf "${DISCOVERY_API_CURRENT}.tmp.$$" "$DISCOVERY_API_CURRENT"
     sudo systemctl restart discovery-api || true
     for attempt in $(seq 1 60); do
       if sudo systemctl is-active --quiet discovery-api 2>/dev/null \
          && curl -fsS --max-time 5 http://127.0.0.1:8080/health >/dev/null 2>&1; then
-        warn "Rollback concluido: release anterior ativa novamente."
+        warn "Rollback concluido: release anterior ativa novamente ($previous_release)."
         return 1
       fi
       sleep 2
     done
     warn "Rollback aplicado, mas a API segue sem resposta. Verifique: sudo journalctl -u discovery-api -n 100"
   else
-    warn "Sem release anterior para rollback. Verifique: sudo journalctl -u discovery-api -n 100"
+    warn "Sem release anterior valida para rollback. Verifique: sudo journalctl -u discovery-api -n 100"
   fi
   return 1
 }
@@ -1558,14 +1646,18 @@ ensure_vapid_environment_file() {
     return 0
   fi
 
+  local old_umask; old_umask="$(umask)"
+  umask 077
   local tmp_file; tmp_file="$(mktemp)"
+  umask "$old_umask"
+  trap 'rm -f "${tmp_file:-}" 2>/dev/null || true' RETURN
 
   # Reescreve APENAS o bloco do Web Push; o resto do arquivo e preservado.
-  # (mesmo padrao dos demais update_*_environment_file)
-  set +e
-  sudo awk '!/^Push__Enabled=/ && !/^Push__VapidPublicKey=/ && !/^Push__VapidPrivateKey=/ && !/^Push__VapidSubject=/' \
-    "$env_file" > "$tmp_file" 2>/dev/null
-  set -e
+  if ! sudo awk '!/^Push__Enabled=/ && !/^Push__VapidPublicKey=/ && !/^Push__VapidPrivateKey=/ && !/^Push__VapidSubject=/ && !/^# ── Web Push \(notificacoes do navegador\)/' \
+    "$env_file" > "$tmp_file"; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    fail "Falha ao filtrar $env_file durante atualizacao de Web Push."
+  fi
 
   cat >> "$tmp_file" <<EOF
 # ── Web Push (notificacoes do navegador) ───────────────────────────────────
@@ -1575,6 +1667,10 @@ Push__VapidPrivateKey=${PUSH_VAPID_PRIVATE_KEY}
 Push__VapidSubject=${PUSH_VAPID_SUBJECT}
 EOF
 
+  if [[ ! -s "$tmp_file" ]]; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    fail "Arquivo temporario vazio ao atualizar Web Push."
+  fi
   sudo install -m 640 -o root -g discovery-api "$tmp_file" "$env_file"
   rm -f "$tmp_file"
   log "Variaveis de Web Push atualizadas no $env_file"
@@ -1606,16 +1702,17 @@ update_remote_access_environment_file() {
   local remote_session_max_minutes
   remote_session_max_minutes="$(resolve_remote_session_max_minutes)"
 
+  local old_umask; old_umask="$(umask)"
+  umask 077
   local tmp_file; tmp_file="$(mktemp)"
+  umask "$old_umask"
+  trap 'rm -f "${tmp_file:-}" 2>/dev/null || true' RETURN
 
   # Copia todas as linhas que NAO pertencem aos blocos reescritos abaixo.
-  # IMPORTANTE: o heredoc adiante grava RemoteAccess__ E RemoteDebug__. Se
-  # apenas RemoteAccess__ for filtrado, cada execucao acrescenta um novo
-  # bloco RemoteDebug__ ao arquivo (era a origem das 36 copias duplicadas).
-  # set +e evita que awk quebre o script em caso de pipe fechado
-  set +e
-  sudo awk '!/^RemoteAccess__/ && !/^RemoteDebug__/' "$env_file" > "$tmp_file" 2>/dev/null
-  set -e
+  if ! sudo awk '!/^RemoteAccess__/ && !/^RemoteDebug__/' "$env_file" > "$tmp_file"; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    fail "Falha ao filtrar $env_file durante atualizacao de RemoteAccess."
+  fi
 
   cat >> "$tmp_file" <<EOF
 RemoteAccess__Enabled=$( [[ "${REMOTE_ACCESS_ENABLED:-1}" == "1" ]] && echo true || echo false )
@@ -1760,10 +1857,16 @@ update_turnstile_environment_file() {
   turnstile_hostname_lines="$(build_turnstile_allowed_hostnames_lines)"
   [[ -n "$turnstile_hostname_lines" ]] && turnstile_hostname_lines+=$'\n'
 
+  local old_umask; old_umask="$(umask)"
+  umask 077
   local tmp_file; tmp_file="$(mktemp)"
-  set +e
-  sudo awk '!/^TURNSTILE_/ && !/^Security__Turnstile__/ && !/^# ── Cloudflare Turnstile \(CAPTCHA no login\)/' "$env_file" > "$tmp_file" 2>/dev/null
-  set -e
+  umask "$old_umask"
+  trap 'rm -f "${tmp_file:-}" 2>/dev/null || true' RETURN
+
+  if ! sudo awk '!/^TURNSTILE_/ && !/^Security__Turnstile__/ && !/^# ── Cloudflare Turnstile \(CAPTCHA no login\)/' "$env_file" > "$tmp_file"; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    fail "Falha ao filtrar $env_file durante atualizacao do Turnstile."
+  fi
 
   cat >> "$tmp_file" <<EOF
 # ── Cloudflare Turnstile (CAPTCHA no login) ────────────────────────────────
@@ -1800,9 +1903,13 @@ update_object_storage_environment_file() {
   # versoes antigas (que acumulava comentario a cada update). Isso deixa o
   # arquivo regenerado estavel: se nada mudou, o cmp abaixo detecta e nao
   # regrava.
+  local old_umask; old_umask="$(umask)"
+  umask 077
   local tmp_file; tmp_file="$(mktemp)"
-  set +e
-  sudo awk '
+  umask "$old_umask"
+  trap 'rm -f "${tmp_file:-}" 2>/dev/null || true' RETURN
+
+  if ! sudo awk '
     /^# >>> DISCOVERY_OBJECT_STORAGE_BEGIN/ { in_block=1; next }
     /^# <<< DISCOVERY_OBJECT_STORAGE_END/   { in_block=0; next }
     in_block { next }
@@ -1810,8 +1917,10 @@ update_object_storage_environment_file() {
     in_legacy_comments { if ($0 ~ /^#/) next; in_legacy_comments=0 }
     /^DISCOVERY_OBJECT_STORAGE_/ || /^RUSTFS_/ || /^ObjectStorage__/ { next }
     { print }
-  ' "$env_file" > "$tmp_file" 2>/dev/null
-  set -e
+  ' "$env_file" > "$tmp_file"; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    fail "Falha ao filtrar $env_file durante atualizacao de object storage."
+  fi
 
   cat >> "$tmp_file" <<EOF
 # >>> DISCOVERY_OBJECT_STORAGE_BEGIN
@@ -1832,7 +1941,7 @@ DISCOVERY_OBJECT_STORAGE_PORT=${DISCOVERY_OBJECT_STORAGE_PORT:-9000}
 DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED=${DISCOVERY_OBJECT_STORAGE_NGINX_ENABLED:-y}
 DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD=${DISCOVERY_OBJECT_STORAGE_MAX_UPLOAD:-64m}
 RUSTFS_VERSION=${RUSTFS_VERSION:-1.0.1}
-RUSTFS_ADDRESS=${RUSTFS_ADDRESS:-127.0.0.1:9000}
+RUSTFS_ADDRESS=${RUSTFS_ADDRESS:-127.0.0.1:${DISCOVERY_OBJECT_STORAGE_PORT:-9000}}
 RUSTFS_DATA_DIR=${RUSTFS_DATA_DIR:-/opt/rustfs/data}
 # Modo interno (RustFS do servidor): o CLI --set-object-storage grava o flag no
 # banco e a API usa os ObjectStorage__* abaixo. No modo interno o SERVIDOR opera
@@ -1846,19 +1955,10 @@ ObjectStorage__Bucket=${DISCOVERY_OBJECT_STORAGE_BUCKET:-discovery-files}
 ObjectStorage__Region=${DISCOVERY_OBJECT_STORAGE_REGION:-us-east-1}
 ObjectStorage__AccessKey=${DISCOVERY_OBJECT_STORAGE_ACCESS_KEY:-}
 ObjectStorage__SecretKey=${DISCOVERY_OBJECT_STORAGE_SECRET_KEY:-}
-ObjectStorage__UsePathStyle=true
+ObjectStorage__UsePathStyle=${DISCOVERY_OBJECT_STORAGE_USE_PATH_STYLE:-true}
 ObjectStorage__SslVerify=${DISCOVERY_OBJECT_STORAGE_SSL_VERIFY:-true}
 ObjectStorage__UrlTtlHours=${DISCOVERY_OBJECT_STORAGE_URL_TTL_HOURS:-24}
 # <<< DISCOVERY_OBJECT_STORAGE_END
-# ── Cloudflare Turnstile (CAPTCHA no login) ────────────────────────────────
-TURNSTILE_ENABLED=${TURNSTILE_ENABLED:-0}
-TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
-TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
-TURNSTILE_ALLOWED_HOSTNAMES=${TURNSTILE_ALLOWED_HOSTNAMES:-}
-Security__Turnstile__Enabled=$( [[ "${TURNSTILE_ENABLED:-0}" == "1" ]] && echo true || echo false )
-Security__Turnstile__SiteKey=${TURNSTILE_SITE_KEY:-}
-Security__Turnstile__SecretKey=${TURNSTILE_SECRET_KEY:-}
-${turnstile_hostname_lines}Security__Turnstile__ExpectedAction=login
 EOF
 
   # Idempotencia: se o bloco gerado e byte-identico ao arquivo atual, nao
@@ -1941,15 +2041,20 @@ update_nats_environment_file() {
   fi
 
   log "Atualizando variaveis NATS no /etc/discovery-api/discovery.env"
+  local old_umask; old_umask="$(umask)"
+  umask 077
   local tmp_file; tmp_file="$(mktemp)"
+  umask "$old_umask"
+  trap 'rm -f "${tmp_file:-}" 2>/dev/null || true' RETURN
 
-  sudo awk '
+  if ! sudo awk '
     !/^Nats__Url=/ &&
     !/^Nats__AuthUser=/ &&
     !/^Nats__AuthPassword=/ &&
     !/^Nats__ServerHostExternal=/ &&
     !/^Nats__ServerHostInternal=/ &&
     !/^Nats__UseWssExternal=/ &&
+    !/^Nats__WebSocketExternalUrl=/ &&
     !/^Nats__AuthCallout__Enabled=/ &&
     !/^Nats__AuthCallout__Subject=/ &&
     !/^Nats__AccountSeed=/ &&
@@ -1970,7 +2075,10 @@ update_nats_environment_file() {
     !/^NATS_WS_PORT=/ &&
     !/^NATS_WS_HOST=/ &&
     !/^NATS_WS_TLS_ENABLED=/
-  ' "$env_file" > "$tmp_file"
+  ' "$env_file" > "$tmp_file"; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    fail "Falha ao filtrar $env_file durante atualizacao NATS."
+  fi
 
   local nats_server_external_host
   nats_server_external_host="$(normalize_host_without_scheme "${NATS_SERVER_HOST_EXTERNAL:-${EXTERNAL_API_HOST:-${INTERNAL_API_HOST:-}}}")"
@@ -1990,14 +2098,14 @@ update_nats_environment_file() {
   cat >> "$tmp_file" <<EOF
 # Credenciais ficam em Nats__AuthUser/Nats__AuthPassword — nunca na URL.
 Nats__Url=nats://127.0.0.1:4222
-Nats__AuthUser=${NATS_AUTH_USER}
-Nats__AuthPassword=${NATS_AUTH_PASSWORD}
+Nats__AuthUser=${NATS_AUTH_USER:-}
+Nats__AuthPassword=${NATS_AUTH_PASSWORD:-}
 Nats__ServerHostExternal=${nats_server_external_host}
 Nats__ServerHostInternal=${NATS_SERVER_HOST_INTERNAL:-127.0.0.1}
 Nats__UseWssExternal=${NATS_USE_WSS_EXTERNAL:-false}
 # Vazio = a API deriva wss://<host externo>/nats/ (NatsWebSocketUrlNormalizer).
 Nats__WebSocketExternalUrl=${nats_ws_external_url}
-Nats__AuthCallout__Enabled=$( [[ "$NATS_AUTH_CALLOUT_ENABLED" == "1" ]] && echo true || echo false )
+Nats__AuthCallout__Enabled=$( [[ "${NATS_AUTH_CALLOUT_ENABLED:-0}" == "1" ]] && echo true || echo false )
 Nats__AuthCallout__Subject=${callout_subject}
 Nats__AccountSeed=${NATS_ACCOUNT_SEED:-}
 Nats__XKeySeed=${NATS_XKEY_SEED:-}
@@ -2006,7 +2114,7 @@ Nats__XKeyPublicKey=${NATS_XKEY_PUBLIC_KEY:-}
 NATS_JS_ENABLED=${NATS_JS_ENABLED:-1}
 NATS_JS_STORE_DIR=${NATS_JS_STORE_DIR:-${DISCOVERY_OPS_DIR:-/opt/discovery-ops}/nats/jetstream}
 NATS_JS_MAX_MEMORY_STORE=${NATS_JS_MAX_MEMORY_STORE:-64M}
-NATS_JS_MAX_FILE_STORE=${NATS_JS_MAX_FILE_STORE:-512M}
+NATS_JS_MAX_FILE_STORE=${NATS_JS_MAX_FILE_STORE:-1024M}
 NATS_JS_FANOUT_STREAM_ENABLED=${NATS_JS_FANOUT_STREAM_ENABLED:-1}
 NATS_JS_FANOUT_STREAM_NAME=${NATS_JS_FANOUT_STREAM_NAME:-DISCOVERY_FANOUT_COMMANDS}
 NATS_JS_FANOUT_STREAM_SUBJECTS=${NATS_JS_FANOUT_STREAM_SUBJECTS:-tenant.*.site.*.agents.command,tenant.*.agents.command}
@@ -2128,9 +2236,6 @@ show_summary() {
   echo
 
   print_selected_configuration_summary
-  if [[ -n "${ADMIN_RECOVERY_LOGIN:-}" ]]; then echo "- Usuario administrador: $ADMIN_RECOVERY_LOGIN"
-  elif [[ -n "${ADMIN_RECOVERY_OUTPUT:-}" ]]; then echo "- Usuario administrador: admin"
-  else echo "- Usuario administrador: (nao gerado nesta execucao)"; fi
   echo
 
   if [[ -n "${ADMIN_RECOVERY_OUTPUT:-}" || -n "${ADMIN_RECOVERY_PASSWORD:-}" ]]; then
