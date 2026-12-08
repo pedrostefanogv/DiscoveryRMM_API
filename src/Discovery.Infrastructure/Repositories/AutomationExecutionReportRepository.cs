@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Text.Json;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.DTOs;
@@ -44,9 +45,54 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
         _messaging = messaging;
     }
 
+    /// <summary>Limite máximo de caracteres para stdout/stderr em texto puro encapsulado em JSONB.</summary>
+    internal const int MaxRawOutputChars = 65_536;
+
+    /// <summary>
+    /// Garante que o payload gravado em colunas <c>jsonb</c> (<c>request_metadata_json</c>,
+    /// <c>ack_metadata_json</c>, <c>result_metadata_json</c>) seja sempre JSON válido:
+    /// - Se já for um objeto/array JSON válido, preserva como está (removendo NUL bytes rejeitados pelo PostgreSQL).
+    /// - Se for texto puro (ex.: stdout de scripts PowerShell/Bash recebidos via NATS),
+    ///   encapsula em <c>{"output":"..."}</c> (com <c>outputTruncated:true</c> acima de 64 KiB),
+    ///   no formato esperado por <c>executionOutputFromMetadata</c> no console web.
+    /// </summary>
+    internal static string? NormalizeMetadataJson(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var sanitized = raw.IndexOf('\0') >= 0 ? raw.Replace("\0", string.Empty) : raw;
+        var trimmed = sanitized.Trim();
+        if (trimmed.Length == 0)
+            return null;
+
+        if ((trimmed[0] == '{' && trimmed[^1] == '}') || (trimmed[0] == '[' && trimmed[^1] == ']'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                if (doc.RootElement.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    return trimmed;
+            }
+            catch (JsonException)
+            {
+                // Não é JSON válido — trata como texto puro abaixo.
+            }
+        }
+
+        var truncated = sanitized.Length > MaxRawOutputChars;
+        var text = truncated ? sanitized[..MaxRawOutputChars] : sanitized;
+        return truncated
+            ? JsonSerializer.Serialize(new { output = text, outputTruncated = true })
+            : JsonSerializer.Serialize(new { output = text });
+    }
+
     public async Task<AutomationExecutionReport> CreateAsync(AutomationExecutionReport report)
     {
         report.Id = IdGenerator.NewId();
+        report.RequestMetadataJson = NormalizeMetadataJson(report.RequestMetadataJson);
+        report.AckMetadataJson = NormalizeMetadataJson(report.AckMetadataJson);
+        report.ResultMetadataJson = NormalizeMetadataJson(report.ResultMetadataJson);
         report.CreatedAt = DateTime.UtcNow;
         report.UpdatedAt = DateTime.UtcNow;
         _db.AutomationExecutionReports.Add(report);
@@ -213,6 +259,8 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             .OrderByDescending(x => x.CreatedAt)
             .FirstOrDefaultAsync(x => x.CommandId == commandId);
 
+        var normalizedAckJson = NormalizeMetadataJson(ackMetadataJson);
+
         // UPDATE condicional ao estado terminal: um ack que chega depois do
         // result (fila de callbacks do agent reenviada quando a API volta) não
         // pode regredir a execução nem republicar o evento de ack.
@@ -222,7 +270,7 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(x => x.TaskId, _ => taskId)
                 .SetProperty(x => x.ScriptId, _ => scriptId)
-                .SetProperty(x => x.AckMetadataJson, _ => ackMetadataJson)
+                .SetProperty(x => x.AckMetadataJson, _ => normalizedAckJson)
                 .SetProperty(x => x.AcknowledgedAt, _ => acknowledgedAt)
                 .SetProperty(x => x.Status, _ => AutomationExecutionStatus.Acknowledged)
                 .SetProperty(x => x.CorrelationId, x => correlationId ?? x.CorrelationId)
@@ -247,6 +295,8 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             return;
         }
 
+        var normalizedResultJson = NormalizeMetadataJson(resultMetadataJson);
+
         // Filtro de status no próprio UPDATE: torna a idempotência atômica
         // mesmo com NATS e endpoint de automação reportando em paralelo.
         var affected = await _db.AutomationExecutionReports
@@ -255,7 +305,7 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(x => x.TaskId, _ => taskId)
                 .SetProperty(x => x.ScriptId, _ => scriptId)
-                .SetProperty(x => x.ResultMetadataJson, _ => resultMetadataJson)
+                .SetProperty(x => x.ResultMetadataJson, _ => normalizedResultJson)
                 .SetProperty(x => x.ResultReceivedAt, _ => resultReceivedAt)
                 .SetProperty(x => x.ExitCode, _ => exitCode)
                 .SetProperty(x => x.ErrorMessage, _ => errorMessage)
@@ -285,13 +335,14 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             return;
 
         var finalStatus = success ? AutomationExecutionStatus.Completed : AutomationExecutionStatus.Failed;
+        var normalizedResultJson = NormalizeMetadataJson(resultMetadataJson);
 
         // UPDATE condicional ao status terminal: atômico contra corrida NATS x HTTP.
         var affected = await _db.AutomationExecutionReports
             .Where(x => x.CommandId == commandId)
             .Where(NotTerminal)
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(x => x.ResultMetadataJson, _ => resultMetadataJson)
+                .SetProperty(x => x.ResultMetadataJson, _ => normalizedResultJson)
                 .SetProperty(x => x.ResultReceivedAt, _ => resultReceivedAt)
                 .SetProperty(x => x.ExitCode, _ => exitCode)
                 .SetProperty(x => x.ErrorMessage, _ => errorMessage)

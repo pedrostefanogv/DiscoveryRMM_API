@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
+using Discovery.Infrastructure.Repositories;
 using NUnit.Framework;
 
 namespace Discovery.Tests;
@@ -49,6 +51,57 @@ public class AutomationExecutionReportTests
             AutomationExecutionSourceType.ForceSync, new { mode = "force-sync" }, correlationId);
 
         Assert.That(repo.Created[0].CorrelationId, Is.Null);
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("   ")]
+    public void NormalizeMetadataJson_BlankReturnsNull(string? raw)
+    {
+        Assert.That(AutomationExecutionReportRepository.NormalizeMetadataJson(raw), Is.Null);
+    }
+
+    [Test]
+    public void NormalizeMetadataJson_PreservesValidJsonObject()
+    {
+        const string valid = "{\"stage\":\"result\",\"noOp\":true}";
+        var normalized = AutomationExecutionReportRepository.NormalizeMetadataJson(valid);
+
+        Assert.That(normalized, Is.EqualTo(valid));
+    }
+
+    [Test]
+    public void NormalizeMetadataJson_WrapsPlainStdoutIntoOutputJson()
+    {
+        const string stdout = "App       : AnyDesk\nID        : 1602799292";
+        var normalized = AutomationExecutionReportRepository.NormalizeMetadataJson(stdout);
+
+        Assert.That(normalized, Is.Not.Null);
+        using var doc = JsonDocument.Parse(normalized!);
+        Assert.That(doc.RootElement.GetProperty("output").GetString(), Is.EqualTo(stdout));
+        Assert.That(doc.RootElement.TryGetProperty("outputTruncated", out _), Is.False);
+    }
+
+    [Test]
+    public void NormalizeMetadataJson_StripsNulBytes()
+    {
+        var normalized = AutomationExecutionReportRepository.NormalizeMetadataJson("abc\0def");
+
+        Assert.That(normalized, Is.Not.Null);
+        using var doc = JsonDocument.Parse(normalized!);
+        Assert.That(doc.RootElement.GetProperty("output").GetString(), Is.EqualTo("abcdef"));
+    }
+
+    [Test]
+    public void NormalizeMetadataJson_TruncatesOversizedOutputWithFlag()
+    {
+        var oversized = new string('x', AutomationExecutionReportRepository.MaxRawOutputChars + 100);
+        var normalized = AutomationExecutionReportRepository.NormalizeMetadataJson(oversized);
+
+        Assert.That(normalized, Is.Not.Null);
+        using var doc = JsonDocument.Parse(normalized!);
+        Assert.That(doc.RootElement.GetProperty("output").GetString()!.Length, Is.EqualTo(AutomationExecutionReportRepository.MaxRawOutputChars));
+        Assert.That(doc.RootElement.GetProperty("outputTruncated").GetBoolean(), Is.True);
     }
 
     private sealed class CapturingReportRepo : IAutomationExecutionReportRepository

@@ -160,7 +160,7 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Falha ao atualizar auditoria do comando {CommandId}", result.CommandId);
+            _logger.LogWarning(ex, "Falha ao atualizar auditoria do comando {CommandId}", result.CommandId);
         }
     }
 

@@ -29,6 +29,19 @@ public sealed class DashboardEventContractNormalizer
         // O conteúdo das mensagens nunca trafega pelo canal de dashboard — o
         // console busca o delta por REST autenticado e escopado por chamado.
         "TicketChatActivity",
+        "TicketChatTyping",
+        // Eventos de ciclo de vida de chamados (atualização reativa de listas/detalhes).
+        "TicketCreated",
+        "TicketUpdated",
+        "TicketDeleted",
+        "TicketRestored",
+        "TicketCommentAdded",
+        "TicketActivity",
+        // Eventos de automação (scripts e tarefas) e sensores.
+        "AutomationExecutionCreated",
+        "AutomationExecutionAcknowledged",
+        "AutomationExecutionResult",
+        "SensorStatusChanged",
         // Gerenciador de patches do Windows (eventos de alto nível; o console
         // invalida as queries de patches/agent-updates ao recebê-los).
         "PatchScanCompleted",
