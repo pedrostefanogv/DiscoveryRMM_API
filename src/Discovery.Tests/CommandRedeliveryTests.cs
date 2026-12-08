@@ -1,3 +1,4 @@
+using Discovery.Api.Services;
 using Discovery.Core.Configuration;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
@@ -5,6 +6,9 @@ using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using NUnit.Framework;
 
 namespace Discovery.Tests;
@@ -387,5 +391,83 @@ public class CommandRedeliveryRepositoryTests
 
             modelBuilder.Entity<AgentCommand>(entity => entity.HasKey(command => command.Id));
         }
+    }
+}
+
+[TestFixture]
+public class PendingCommandRedeliveryStaleReportTests
+{
+    [Test]
+    public async Task ExpireStaleAsync_ExpiresOrphanReportsEvenWhenNoCommandsExpired()
+    {
+        var reportRepo = new StubReportRepo();
+        var services = new ServiceCollection();
+        services.AddSingleton<IAutomationExecutionReportRepository>(reportRepo);
+        using var provider = services.BuildServiceProvider();
+
+        var service = new PendingCommandRedeliveryService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new StaticOptionsMonitor(new NatsCommandRedeliveryOptions()),
+            NullLogger<PendingCommandRedeliveryService>.Instance);
+
+        var cutoff = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        var window = new NatsCommandRedeliveryWindow(
+            Interval: TimeSpan.FromSeconds(120),
+            CreatedAfterUtc: cutoff,
+            StaleBeforeUtc: cutoff.AddHours(23),
+            BatchSize: 100);
+
+        await service.ExpireStaleAsync(provider, new EmptyCommandRepo(), window, CancellationToken.None);
+
+        Assert.That(reportRepo.ExpireCalls, Is.EqualTo(1));
+        Assert.That(reportRepo.LastCutoffUtc, Is.EqualTo(cutoff));
+        Assert.That(reportRepo.LastErrorMessage, Does.Contain("expirada"));
+    }
+
+    private sealed class StaticOptionsMonitor(NatsCommandRedeliveryOptions current) : IOptionsMonitor<NatsCommandRedeliveryOptions>
+    {
+        public NatsCommandRedeliveryOptions CurrentValue => current;
+        public NatsCommandRedeliveryOptions Get(string? name) => current;
+        public IDisposable? OnChange(Action<NatsCommandRedeliveryOptions, string?> listener) => null;
+    }
+
+    private sealed class EmptyCommandRepo : ICommandRepository
+    {
+        public Task<IReadOnlyList<AgentCommand>> GetExpiredUnconfirmedAsync(DateTime createdBeforeUtc, int batchSize, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<AgentCommand>>([]);
+
+        public Task<AgentCommand?> GetByIdAsync(Guid id) => throw new NotSupportedException();
+        public Task<IEnumerable<AgentCommand>> GetPendingByAgentIdAsync(Guid agentId) => throw new NotSupportedException();
+        public Task<IEnumerable<AgentCommand>> GetByAgentIdAsync(Guid agentId, int limit = 50) => throw new NotSupportedException();
+        public Task<IReadOnlyList<AgentCommand>> GetRedeliveryCandidatesAsync(IReadOnlyCollection<Guid> agentIds, DateTime createdAfterUtc, DateTime staleBeforeUtc, int batchSize, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<AgentCommand> CreateAsync(AgentCommand command) => throw new NotSupportedException();
+        public Task UpdateStatusAsync(Guid id, CommandStatus status, string? result = null, int? exitCode = null, string? errorMessage = null) => throw new NotSupportedException();
+        public Task<int> CancelPendingByAgentAndTypeAsync(Guid agentId, CommandType commandType, string reason, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class StubReportRepo : IAutomationExecutionReportRepository
+    {
+        public int ExpireCalls { get; private set; }
+        public DateTime LastCutoffUtc { get; private set; }
+        public string? LastErrorMessage { get; private set; }
+
+        public Task<int> ExpireStaleAsync(DateTime createdBeforeUtc, string errorMessage, DateTime expiredAtUtc, CancellationToken cancellationToken = default)
+        {
+            ExpireCalls++;
+            LastCutoffUtc = createdBeforeUtc;
+            LastErrorMessage = errorMessage;
+            return Task.FromResult(2);
+        }
+
+        public Task<AutomationExecutionReport> CreateAsync(AutomationExecutionReport report) => throw new NotSupportedException();
+        public Task<AutomationExecutionReport?> GetByCommandIdAsync(Guid commandId) => throw new NotSupportedException();
+        public Task<AutomationExecutionReport?> GetByIdAsync(Guid id) => throw new NotSupportedException();
+        public Task<bool> MarkCancelledAsync(Guid executionId, string? errorMessage, DateTime cancelledAt) => throw new NotSupportedException();
+        public Task<IReadOnlyList<AutomationExecutionReport>> GetByAgentIdAsync(Guid agentId, int limit = 100, AutomationExecutionStatus? status = null, AutomationExecutionSourceType? sourceType = null, Guid? taskId = null, Guid? scriptId = null, string? correlationId = null) => throw new NotSupportedException();
+        public Task<IReadOnlyList<AutomationExecutionReport>> GetByTaskIdAsync(Guid taskId, int limit = 100) => throw new NotSupportedException();
+        public Task UpdateAckAsync(Guid commandId, Guid? taskId, Guid? scriptId, string? ackMetadataJson, DateTime acknowledgedAt, string? correlationId) => throw new NotSupportedException();
+        public Task UpdateResultAsync(Guid commandId, Guid? taskId, Guid? scriptId, bool success, int? exitCode, string? errorMessage, string? resultMetadataJson, DateTime resultReceivedAt, string? correlationId) => throw new NotSupportedException();
+        public Task UpdateResultFromCommandAsync(Guid commandId, bool success, int? exitCode, string? errorMessage, string? resultMetadataJson, DateTime resultReceivedAt) => throw new NotSupportedException();
+        public Task UpsertPolicyExecutionAsync(Guid agentId, Guid commandId, Guid? taskId, Guid? scriptId, AutomationExecutionSourceType sourceType, AutomationExecutionStatus status, string? correlationId) => throw new NotSupportedException();
     }
 }

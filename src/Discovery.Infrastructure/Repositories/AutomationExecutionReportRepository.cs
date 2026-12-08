@@ -365,6 +365,23 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             await PublishDashboardEventAsync("AutomationExecutionResult", updated.AgentId, commandId, finalStatus, updated.TaskId, updated.ScriptId, updated.CorrelationId, exitCode, errorMessage);
     }
 
+    public async Task<int> ExpireStaleAsync(
+        DateTime createdBeforeUtc,
+        string errorMessage,
+        DateTime expiredAtUtc,
+        CancellationToken cancellationToken = default)
+    {
+        return await _db.AutomationExecutionReports
+            .Where(x => x.CreatedAt < createdBeforeUtc)
+            .Where(NotTerminal)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.Status, _ => AutomationExecutionStatus.Failed)
+                .SetProperty(x => x.ErrorMessage, _ => errorMessage)
+                .SetProperty(x => x.ResultReceivedAt, _ => expiredAtUtc)
+                .SetProperty(x => x.UpdatedAt, _ => expiredAtUtc),
+                cancellationToken);
+    }
+
     private async Task PublishDashboardEventAsync(
         string eventType,
         Guid agentId,

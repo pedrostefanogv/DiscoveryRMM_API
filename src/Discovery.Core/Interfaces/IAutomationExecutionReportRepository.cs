@@ -45,4 +45,16 @@ public interface IAutomationExecutionReportRepository
     /// pelo agent via policy-sync (commandId gerado pelo próprio agent, sem comando dispatchado).
     /// </summary>
     Task UpsertPolicyExecutionAsync(Guid agentId, Guid commandId, Guid? taskId, Guid? scriptId, AutomationExecutionSourceType sourceType, AutomationExecutionStatus status, string? correlationId);
+
+    /// <summary>
+    /// Encerra reports de execução ainda em estado não-terminal (<c>Dispatched</c>/<c>Acknowledged</c>)
+    /// criados antes de <paramref name="createdBeforeUtc"/> (ex.: execuções <c>ForceSync</c>/<c>Policy</c>
+    /// sem linha correspondente em <c>agent_commands</c> ou cujo agente reiniciou após o Ack).
+    /// </summary>
+    Task<int> ExpireStaleAsync(
+        DateTime createdBeforeUtc,
+        string errorMessage,
+        DateTime expiredAtUtc,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(0);
 }

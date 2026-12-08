@@ -251,32 +251,48 @@ public class PendingCommandRedeliveryService(
     /// mas o report de automação tem guarda de estado terminal — nesse caso ele
     /// permanece marcado como não entregue (mensagem explícita).
     /// </summary>
-    private async Task ExpireStaleAsync(
+    internal async Task ExpireStaleAsync(
         IServiceProvider serviceProvider,
         ICommandRepository commandRepo,
         NatsCommandRedeliveryWindow window,
         CancellationToken ct)
     {
+        var reportRepo = serviceProvider.GetService<IAutomationExecutionReportRepository>();
         var expired = await commandRepo.GetExpiredUnconfirmedAsync(window.CreatedAfterUtc, window.BatchSize, ct);
-        if (expired.Count == 0)
-            return;
-
-        var reportRepo = serviceProvider.GetRequiredService<IAutomationExecutionReportRepository>();
-        const string reason = "Não entregue: agente offline além da janela de reentrega.";
-
-        foreach (var command in expired)
+        if (expired.Count > 0)
         {
-            ct.ThrowIfCancellationRequested();
+            const string reason = "Não entregue: agente offline além da janela de reentrega.";
 
-            await commandRepo.UpdateStatusAsync(command.Id, CommandStatus.Timeout, null, null, reason);
+            foreach (var command in expired)
+            {
+                ct.ThrowIfCancellationRequested();
 
-            // Atualiza a execução correspondente (quando existir) para o histórico
-            // não exibir "em andamento" eterno. Idempotente por natureza.
-            await reportRepo.UpdateResultFromCommandAsync(
-                command.Id, success: false, exitCode: null, errorMessage: reason,
-                resultMetadataJson: null, DateTime.UtcNow);
+                await commandRepo.UpdateStatusAsync(command.Id, CommandStatus.Timeout, null, null, reason);
+
+                // Atualiza a execução correspondente (quando existir) para o histórico
+                // não exibir "em andamento" eterno. Idempotente por natureza.
+                if (reportRepo is not null)
+                {
+                    await reportRepo.UpdateResultFromCommandAsync(
+                        command.Id, success: false, exitCode: null, errorMessage: reason,
+                        resultMetadataJson: null, DateTime.UtcNow);
+                }
+            }
+
+            logger.LogInformation("Comandos expirados (sem confirmação): {Count}.", expired.Count);
         }
 
-        logger.LogInformation("Comandos expirados (sem confirmação): {Count}.", expired.Count);
+        if (reportRepo is not null)
+        {
+            const string staleReportReason = "Execução expirada: sem resultado recebido dentro da janela de retenção.";
+            var expiredReports = await reportRepo.ExpireStaleAsync(
+                window.CreatedAfterUtc, staleReportReason, DateTime.UtcNow, ct);
+            if (expiredReports > 0)
+            {
+                logger.LogInformation(
+                    "Execuções de automação órfãs expiradas (sem resultado): {Count}.",
+                    expiredReports);
+            }
+        }
     }
 }
