@@ -4,6 +4,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AgentAuth.Configuration;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Security;
 using MediatR;
@@ -189,7 +190,7 @@ public sealed class GetAgentConfigurationHandler(
                 ?? serverConfig.McpToolCallsPerMinute),
 
             // Branding & notification
-            ["brandingSettings"] = TryDeserializeJson(serverConfig.BrandingSettingsJson),
+            ["brandingSettings"] = BrandingSettingsValidator.DeserializeNormalized(serverConfig.BrandingSettingsJson),
 
             // PSADT settings (from server config)
             ["psadtEnabled"] = false,

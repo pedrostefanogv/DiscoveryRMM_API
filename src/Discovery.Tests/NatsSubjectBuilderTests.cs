@@ -155,4 +155,10 @@ public class NatsSubjectBuilderTests
         Assert.That(NatsSubjectBuilder.TryParseAgentSubject($"tenant.{clientId}.site.{siteId}.agent.{agentId}.supportchat.*", out _, out _, out _), Is.False);
         Assert.That(NatsSubjectBuilder.TryParseAgentSubject(null, out _, out _, out _), Is.False);
     }
+
+    [Test]
+    public void BrandingUpdatedSubject_ReturnsCanonicalPublicBroadcastSubject()
+    {
+        Assert.That(NatsSubjectBuilder.BrandingUpdatedSubject(), Is.EqualTo("public.branding.updated"));
+    }
 }

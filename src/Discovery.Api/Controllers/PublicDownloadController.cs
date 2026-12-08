@@ -42,7 +42,11 @@ public class PublicDownloadController(
         CancellationToken ct = default)
     {
         var server = await configResolver.GetServerAsync();
-        var branding = await configResolver.GetConfigurationObjectAsync<BrandingSettings>("branding");
+        var branding = await configResolver.GetBrandingSettingsAsync();
+
+        var brandName = FirstNonEmpty(branding?.ApplicationName, branding?.CompanyName, "Discovery RMM");
+        var logoLightUrl = FirstNonEmpty(branding?.LogoLightUrl, branding?.LogoUrl);
+        var logoDarkUrl = FirstNonEmpty(branding?.LogoDarkUrl, branding?.LogoUrl);
 
         if (!server.PublicDownloadPageEnabled)
         {
@@ -50,12 +54,16 @@ public class PublicDownloadController(
                 Enabled: false,
                 Title: null,
                 Description: null,
-                BrandName: branding?.CompanyName ?? "Discovery RMM",
-                LogoUrl: branding?.LogoUrl,
+                BrandName: brandName,
+                LogoUrl: logoLightUrl,
                 ZeroTouch: new PublicZeroTouchInfoDto(false, false, null, null, null, null),
                 Files: [],
                 Categories: [],
-                Folders: []));
+                Folders: [],
+                LogoLightUrl: logoLightUrl,
+                LogoDarkUrl: logoDarkUrl,
+                PrimaryColor: branding?.PrimaryColor,
+                SecondaryColor: branding?.SecondaryColor));
         }
 
         var (files, categories, folders) = await fileService.ListPublicFilesAsync(search, category, folder, ct);
@@ -81,12 +89,27 @@ public class PublicDownloadController(
             Enabled: true,
             Title: server.PublicDownloadTitle,
             Description: server.PublicDownloadDescription,
-            BrandName: branding?.CompanyName ?? "Discovery RMM",
-            LogoUrl: branding?.LogoUrl,
+            BrandName: brandName,
+            LogoUrl: logoLightUrl,
             ZeroTouch: zeroTouch,
             Files: files,
             Categories: categories,
-            Folders: folders));
+            Folders: folders,
+            LogoLightUrl: logoLightUrl,
+            LogoDarkUrl: logoDarkUrl,
+            PrimaryColor: branding?.PrimaryColor,
+            SecondaryColor: branding?.SecondaryColor));
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                return value.Trim();
+        }
+
+        return null;
     }
 
     [HttpPost("downloads/files/{id:guid}/download")]

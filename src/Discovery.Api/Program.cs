@@ -181,6 +181,7 @@ builder.Services.AddScoped<IObjectStorageService>(sp =>
     sp.GetRequiredService<IObjectStorageProviderFactory>().CreateObjectStorageService());
 builder.Services.AddScoped<IManagedFileService, ManagedFileService>();
 builder.Services.AddScoped<IFileLinkService, FileLinkService>();
+builder.Services.AddScoped<IBrandingAssetService, BrandingAssetService>();
 
 // Special singletons
 builder.Services.AddSingleton<ChocolateyApiClient>();

@@ -95,6 +95,17 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         return _connection.PublishAsync(subject, payload, headers: headers, cancellationToken: cancellationToken);
     }
 
+    public async Task PublishBrandingUpdatedAsync(string brandingJson, CancellationToken cancellationToken = default)
+    {
+        if (_connection is null && _publishOverride is null)
+            return;
+
+        await PublishRawAsync(
+            NatsSubjectBuilder.BrandingUpdatedSubject(),
+            brandingJson,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Atualiza o report de execução (update/uninstall de software e automação)
     /// com o resultado do agent dentro de um escopo curto já aberto.

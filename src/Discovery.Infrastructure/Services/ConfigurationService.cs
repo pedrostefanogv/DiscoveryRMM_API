@@ -8,6 +8,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Services.Email;
+using Microsoft.Extensions.Hosting;
 
 namespace Discovery.Infrastructure.Services;
 
@@ -28,6 +29,8 @@ public class ConfigurationService : IConfigurationService
     private readonly INatsConnectionValidator _natsConnectionValidator;
     private readonly IObjectStorageProviderFactory? _objectStorageFactory;
     private readonly ObjectStorage.ObjectStorageHealthService? _objectStorageHealth;
+    private readonly IHostEnvironment? _hostEnvironment;
+    private readonly IAgentMessaging? _agentMessaging;
 
     public ConfigurationService(
         IServerConfigurationRepository serverRepo,
@@ -40,7 +43,9 @@ public class ConfigurationService : IConfigurationService
         IRedisService redisService,
         INatsConnectionValidator natsConnectionValidator,
         IObjectStorageProviderFactory? objectStorageFactory = null,
-        ObjectStorage.ObjectStorageHealthService? objectStorageHealth = null)
+        ObjectStorage.ObjectStorageHealthService? objectStorageHealth = null,
+        IHostEnvironment? hostEnvironment = null,
+        IAgentMessaging? agentMessaging = null)
     {
         _serverRepo = serverRepo;
         _clientRepo = clientRepo;
@@ -53,6 +58,8 @@ public class ConfigurationService : IConfigurationService
         _natsConnectionValidator = natsConnectionValidator;
         _objectStorageFactory = objectStorageFactory;
         _objectStorageHealth = objectStorageHealth;
+        _hostEnvironment = hostEnvironment;
+        _agentMessaging = agentMessaging;
     }
 
     // ============ Server ============
@@ -138,6 +145,19 @@ public class ConfigurationService : IConfigurationService
                 converted = PrepareEmailJsonForPersist(emailJson, isOverride: false);
             }
 
+            if (prop.Name.Equals(nameof(ServerConfiguration.BrandingSettingsJson), StringComparison.OrdinalIgnoreCase))
+            {
+                var brandingRaw = converted as string;
+                if (!BrandingSettingsValidator.TryParseAndNormalize(brandingRaw, out var normalizedBranding, out var brandingErrors))
+                {
+                    throw new ArgumentException($"BrandingSettingsJson: {string.Join(" ", brandingErrors)}");
+                }
+
+                converted = string.IsNullOrWhiteSpace(brandingRaw)
+                    ? string.Empty
+                    : BrandingSettingsValidator.ToCanonicalJson(normalizedBranding);
+            }
+
             prop.SetValue(config, converted);
             await _audit.LogChangeAsync("Server", config.Id, key, MaskForAudit(key, oldValue), MaskForAudit(key, converted?.ToString()), null, updatedBy);
         }
@@ -184,6 +204,10 @@ public class ConfigurationService : IConfigurationService
         _objectStorageFactory?.InvalidateCache();
         _objectStorageHealth?.Invalidate();
         await _redisService.DeleteAsync(ServerConfigCacheKey);
+        if (updates.Keys.Any(k => string.Equals(k, nameof(ServerConfiguration.BrandingSettingsJson), StringComparison.OrdinalIgnoreCase)))
+        {
+            await PublishBrandingUpdatedSafeAsync(config.BrandingSettingsJson);
+        }
         return config;
     }
 
@@ -199,12 +223,31 @@ public class ConfigurationService : IConfigurationService
             Version = existing.Version + 1
         };
         await _serverRepo.UpdateAsync(reset);
+        await BrandingAssetService.DeleteAllSlotFilesAsync(_objectStorageFactory, _hostEnvironment?.ContentRootPath);
         _resolver.ClearCache();
         _objectStorageFactory?.InvalidateCache();
         _objectStorageHealth?.Invalidate();
         await _redisService.DeleteAsync(ServerConfigCacheKey);
         await _audit.LogChangeAsync("Server", existing.Id, "*", null, null, "Reset to defaults", resetBy);
+        await PublishBrandingUpdatedSafeAsync(reset.BrandingSettingsJson);
         return reset;
+    }
+
+    private async Task PublishBrandingUpdatedSafeAsync(string? brandingSettingsJson)
+    {
+        if (_agentMessaging is null)
+            return;
+
+        try
+        {
+            var normalized = BrandingSettingsValidator.DeserializeNormalized(brandingSettingsJson);
+            var canonicalJson = BrandingSettingsValidator.ToCanonicalJson(normalized);
+            await _agentMessaging.PublishBrandingUpdatedAsync(canonicalJson);
+        }
+        catch
+        {
+            // Best-effort: falha de NATS nunca pode impedir salvar ou resetar configurações.
+        }
     }
 
     // ============ Client ============
@@ -625,6 +668,12 @@ public class ConfigurationService : IConfigurationService
             var settings = TicketAttachmentSettings.FromServerConfiguration(serverConfiguration);
             errors.AddRange(settings.Validate());
             errors.AddRange(ValidateAgentUpdatePolicyJson(serverConfiguration.AgentUpdatePolicyJson, nameof(ServerConfiguration.AgentUpdatePolicyJson)));
+
+            if (!BrandingSettingsValidator.TryParseAndNormalize(serverConfiguration.BrandingSettingsJson, out _, out var brandingErrors))
+            {
+                foreach (var brandingError in brandingErrors)
+                    errors.Add($"BrandingSettingsJson: {brandingError}");
+            }
 
             if (serverConfiguration.NatsAuthEnabled && !serverConfiguration.NatsUseScopedSubjects)
                 errors.Add("NatsUseScopedSubjects must remain enabled while NATS auth is active.");

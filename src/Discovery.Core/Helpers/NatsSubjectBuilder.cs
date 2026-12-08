@@ -162,6 +162,14 @@ public static class NatsSubjectBuilder
         => GlobalPongSubject;
 
     /// <summary>
+    /// Subject global de broadcast quando o branding white-label é atualizado.
+    /// </summary>
+    public const string GlobalBrandingUpdatedSubject = "public.branding.updated";
+
+    public static string BrandingUpdatedSubject()
+        => GlobalBrandingUpdatedSubject;
+
+    /// <summary>
     /// Subject de eventos P2P por cliente (peer.online, peer.offline).
     /// Agents assinam este subject para descobrir peers em tempo real.
     /// </summary>

@@ -407,6 +407,57 @@ public class ConfigurationsController(
             failure: errors => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
+    [HttpPost("server/branding/assets/{slot}")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Edit, ScopeSource.Global)]
+    [RequestSizeLimit(2_097_152)]
+    public async Task<IActionResult> UploadBrandingAsset(
+        string slot,
+        IFormFile? file,
+        [FromServices] IBrandingAssetService brandingAssetService,
+        CancellationToken ct)
+    {
+        if (!brandingAssetService.IsValidSlot(slot))
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = $"Slot de branding inválido: '{slot}'." } } });
+
+        if (file is null || file.Length <= 0)
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = "Selecione um arquivo de imagem para enviar." } } });
+
+        if (file.Length > 2_097_152)
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = "Arquivo excede o limite de upload." } } });
+
+        try
+        {
+            await using var stream = file.OpenReadStream();
+            var result = await brandingAssetService.UploadAsync(slot, stream, CurrentUser, ct);
+            return Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = ex.Message } } });
+        }
+    }
+
+    [HttpDelete("server/branding/assets/{slot}")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Edit, ScopeSource.Global)]
+    public async Task<IActionResult> DeleteBrandingAsset(
+        string slot,
+        [FromServices] IBrandingAssetService brandingAssetService,
+        CancellationToken ct)
+    {
+        if (!brandingAssetService.IsValidSlot(slot))
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = $"Slot de branding inválido: '{slot}'." } } });
+
+        try
+        {
+            var result = await brandingAssetService.DeleteAsync(slot, CurrentUser, ct);
+            return Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { errors = new[] { new { Code = "VALIDATION", Message = ex.Message } } });
+        }
+    }
+
     /// <summary>
     /// Impacto de bloquear campos no servidor: overrides de clientes/sites que a
     /// cascata removeria. Usado para confirmar antes de aplicar locks.

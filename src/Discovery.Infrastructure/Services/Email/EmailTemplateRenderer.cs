@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.ValueObjects;
 
 namespace Discovery.Infrastructure.Services.Email;
 
@@ -16,7 +18,7 @@ namespace Discovery.Infrastructure.Services.Email;
 ///   membros — logo não há superfície para template injection.
 ///
 /// Layout: tabela com atributos de apresentação (não CSS moderno/flex/grid),
-/// porque Outlook (motor Word) e clientes web antigos ignoram <style> no <head>
+/// porque Outlook (motor Word) e clientes web antigos ignoram &lt;style&gt; no &lt;head&gt;
 /// e não entendem flex/grid. Tabela + estilo inline é o que renderiza igual em
 /// Outlook, Gmail, Apple Mail e webmail corporativo. UTF-8 sempre.
 /// </summary>
@@ -29,9 +31,10 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
 
     /// <summary>
     /// Cores do produto para o e-mail. Não usamos var(--token): cliente de e-mail
-    /// não tem CSS custom property. Valores fixos e neutros.
+    /// não tem CSS custom property. Valores fixos e neutros como fallback.
     /// </summary>
-    private const string BrandColor = "#1f6feb";
+    private const string DefaultBrandName = "Discovery RMM";
+    private const string DefaultBrandColor = "#1f6feb";
     private const string TextColor = "#1f2328";
     private const string MutedColor = "#59636e";
     private const string BorderColor = "#d1d9e0";
@@ -41,6 +44,13 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
         EmailTemplate template,
         IReadOnlyDictionary<string, object?> data,
         CancellationToken ct)
+        => RenderAsync(template, data, branding: null, ct);
+
+    public (string Html, string Text) RenderAsync(
+        EmailTemplate template,
+        IReadOnlyDictionary<string, object?> data,
+        BrandingSettings? branding,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -49,7 +59,11 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
         if (template is null)
             return (string.Empty, string.Empty);
 
-        var values = data ?? new Dictionary<string, object?>();
+        if (branding is null && data is not null && data.TryGetValue("brand", out var brandObj) && brandObj is BrandingSettings dictBranding)
+            branding = dictBranding;
+
+        var resolvedBrand = ResolveEmailBranding(branding);
+        var values = BuildTemplateValues(data, resolvedBrand);
 
         var subject = SubstitutePlain(template.Subject ?? string.Empty, values);
         var bodyHtml = SubstituteHtml(template.HtmlTemplate ?? string.Empty, values);
@@ -61,8 +75,90 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
         if (string.IsNullOrWhiteSpace(bodyText))
             bodyText = HtmlToText(bodyHtml);
 
-        var html = WrapInLayout(subject, bodyHtml);
+        var html = WrapInLayout(subject, bodyHtml, resolvedBrand);
         return (html, bodyText);
+    }
+
+    private sealed record ResolvedEmailBranding(
+        string BrandName,
+        string CompanyName,
+        string? LogoUrl,
+        string PrimaryColor,
+        string SecondaryColor,
+        string? SupportEmail,
+        string? CompanyWebsite);
+
+    private static ResolvedEmailBranding ResolveEmailBranding(BrandingSettings? branding)
+    {
+        if (branding is null)
+        {
+            return new ResolvedEmailBranding(
+                BrandName: DefaultBrandName,
+                CompanyName: DefaultBrandName,
+                LogoUrl: null,
+                PrimaryColor: DefaultBrandColor,
+                SecondaryColor: BrandingSettings.DefaultSecondaryColor,
+                SupportEmail: null,
+                CompanyWebsite: null);
+        }
+
+        var brandName = FirstNonEmpty(branding.ApplicationName, branding.CompanyName, DefaultBrandName) ?? DefaultBrandName;
+        var companyName = FirstNonEmpty(branding.CompanyName, branding.ApplicationName, DefaultBrandName) ?? DefaultBrandName;
+
+        var rawLogo = FirstNonEmpty(branding.LogoLightUrl, branding.LogoUrl);
+        var safeLogo = BrandingSettingsValidator.IsSafeAssetOrExternalUrl(rawLogo) ? rawLogo!.Trim() : null;
+
+        var primaryColor = BrandingSettingsValidator.NormalizeHexOrNull(branding.PrimaryColor) ?? DefaultBrandColor;
+        var secondaryColor = BrandingSettingsValidator.NormalizeHexOrNull(branding.SecondaryColor) ?? BrandingSettings.DefaultSecondaryColor;
+
+        var safeWebsite = BrandingSettingsValidator.IsSafeExternalHttpUrl(branding.CompanyWebsite)
+            ? branding.CompanyWebsite!.Trim()
+            : null;
+
+        var safeEmail = BrandingSettingsValidator.IsValidEmail(branding.SupportEmail)
+            ? branding.SupportEmail!.Trim()
+            : null;
+
+        return new ResolvedEmailBranding(
+            BrandName: brandName,
+            CompanyName: companyName,
+            LogoUrl: safeLogo,
+            PrimaryColor: primaryColor,
+            SecondaryColor: secondaryColor,
+            SupportEmail: safeEmail,
+            CompanyWebsite: safeWebsite);
+    }
+
+    private static Dictionary<string, object?> BuildTemplateValues(
+        IReadOnlyDictionary<string, object?>? data,
+        ResolvedEmailBranding brand)
+    {
+        var copy = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (data is not null)
+        {
+            foreach (var kv in data)
+                copy[kv.Key] = kv.Value;
+        }
+
+        copy.TryAdd("brand.applicationName", brand.BrandName);
+        copy.TryAdd("brand.companyName", brand.CompanyName);
+        copy.TryAdd("brand.logoUrl", brand.LogoUrl ?? string.Empty);
+        copy.TryAdd("brand.primaryColor", brand.PrimaryColor);
+        copy.TryAdd("brand.secondaryColor", brand.SecondaryColor);
+        copy.TryAdd("brand.supportEmail", brand.SupportEmail ?? string.Empty);
+        copy.TryAdd("brand.companyWebsite", brand.CompanyWebsite ?? string.Empty);
+
+        return copy;
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                return value.Trim();
+        }
+        return null;
     }
 
     /// <summary>
@@ -127,16 +223,20 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
     /// fixa (600px, padrão de e-mail transacional) e cabeçalho/rodapé.
     /// </summary>
     internal static string WrapInLayout(string subject, string bodyHtml)
-    {
-        var header = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(subject) ? "Discovery RMM" : subject);
+        => WrapInLayout(subject, bodyHtml, ResolveEmailBranding(null));
 
-        var sb = new StringBuilder(bodyHtml.Length + 1024);
+    private static string WrapInLayout(string subject, string bodyHtml, ResolvedEmailBranding brand)
+    {
+        var encodedBrandName = WebUtility.HtmlEncode(brand.BrandName);
+        var title = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(subject) ? brand.BrandName : subject);
+
+        var sb = new StringBuilder(bodyHtml.Length + 1280);
         sb.Append("<!DOCTYPE html>\n");
         sb.Append("<html lang=\"pt-BR\"><head>\n");
         sb.Append("<meta charset=\"utf-8\" />\n");
         // viewport: sem isso o e-mail abre minúsculo no celular.
         sb.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n");
-        sb.Append("<title>").Append(header).Append("</title>\n");
+        sb.Append("<title>").Append(title).Append("</title>\n");
         sb.Append("</head>\n");
         sb.Append("<body style=\"margin:0;padding:0;background-color:").Append(BackgroundColor)
           .Append(";\">\n");
@@ -151,8 +251,14 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
 
         // Cabeçalho com a marca.
         sb.Append("<tr><td style=\"padding:20px 24px;border-bottom:1px solid ").Append(BorderColor).Append(";\">\n");
-        sb.Append("<span style=\"font-family:Segoe UI,Arial,Helvetica,sans-serif;font-size:16px;font-weight:600;color:")
-          .Append(BrandColor).Append(";\">Discovery RMM</span>\n");
+        if (!string.IsNullOrWhiteSpace(brand.LogoUrl))
+        {
+            var encodedLogo = WebUtility.HtmlEncode(brand.LogoUrl);
+            sb.Append("<img src=\"").Append(encodedLogo).Append("\" alt=\"").Append(encodedBrandName)
+              .Append("\" style=\"max-height:32px;max-width:180px;vertical-align:middle;margin-right:10px;border:0;\" />");
+        }
+        sb.Append("<span style=\"font-family:Segoe UI,Arial,Helvetica,sans-serif;font-size:16px;font-weight:600;vertical-align:middle;color:")
+          .Append(brand.PrimaryColor).Append(";\">").Append(encodedBrandName).Append("</span>\n");
         sb.Append("</td></tr>\n");
 
         // Corpo.
@@ -164,8 +270,33 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
         // Rodapé.
         sb.Append("<tr><td style=\"padding:16px 24px;border-top:1px solid ").Append(BorderColor)
           .Append(";font-family:Segoe UI,Arial,Helvetica,sans-serif;font-size:12px;color:").Append(MutedColor).Append(";\">\n");
-        sb.Append("Mensagem automática enviada pelo Discovery RMM. Não responda a este e-mail.\n");
-        sb.Append("</td></tr>\n");
+        sb.Append("Mensagem automática enviada pelo ").Append(encodedBrandName).Append(". Não responda a este e-mail.");
+
+        if (!string.IsNullOrWhiteSpace(brand.SupportEmail) || !string.IsNullOrWhiteSpace(brand.CompanyWebsite))
+        {
+            sb.Append("<div style=\"margin-top:6px;\">");
+            if (!string.IsNullOrWhiteSpace(brand.SupportEmail))
+            {
+                var encodedEmail = WebUtility.HtmlEncode(brand.SupportEmail);
+                sb.Append("Suporte: <a href=\"mailto:").Append(encodedEmail)
+                  .Append("\" style=\"color:").Append(brand.PrimaryColor).Append(";text-decoration:none;\">")
+                  .Append(encodedEmail).Append("</a>");
+            }
+            if (!string.IsNullOrWhiteSpace(brand.SupportEmail) && !string.IsNullOrWhiteSpace(brand.CompanyWebsite))
+            {
+                sb.Append(" &middot; ");
+            }
+            if (!string.IsNullOrWhiteSpace(brand.CompanyWebsite))
+            {
+                var encodedSite = WebUtility.HtmlEncode(brand.CompanyWebsite);
+                sb.Append("<a href=\"").Append(encodedSite)
+                  .Append("\" style=\"color:").Append(brand.PrimaryColor).Append(";text-decoration:none;\">")
+                  .Append(encodedSite).Append("</a>");
+            }
+            sb.Append("</div>");
+        }
+
+        sb.Append("\n</td></tr>\n");
 
         sb.Append("</table>\n");
         sb.Append("</td></tr></table>\n");
@@ -175,7 +306,7 @@ public sealed class EmailTemplateRenderer : IEmailTemplateRenderer
 
     /// <summary>
     /// Converte HTML em texto puro para a alternativa text/plain.
-    /// Implementação proposital e simples (não é um parser): troca <br>/<p> por
+    /// Implementação proposital e simples (não é um parser): troca &lt;br&gt;/&lt;p&gt; por
     /// quebra de linha, remove o resto das tags, decodifica entidades e colapsa
     /// linhas em branco repetidas.
     /// </summary>

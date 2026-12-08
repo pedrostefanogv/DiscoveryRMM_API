@@ -29,6 +29,10 @@ public interface IAgentMessaging
     /// <summary>Publica evento para o dashboard (broadcast).</summary>
     Task PublishDashboardEventAsync(DashboardEventMessage message, CancellationToken cancellationToken = default);
 
+    /// <summary>Publica broadcast global de atualização de branding para o painel web.</summary>
+    Task PublishBrandingUpdatedAsync(string brandingJson, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
     /// <summary>Envia um ping leve de invalidacao de sync para um agent especifico.</summary>
     Task PublishSyncPingAsync(Guid agentId, SyncInvalidationPingMessage ping, CancellationToken cancellationToken = default);
 

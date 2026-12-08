@@ -1,3 +1,5 @@
+using Discovery.Core.ValueObjects;
+
 namespace Discovery.Core.Interfaces;
 
 /// <summary>
@@ -25,4 +27,15 @@ public interface IEmailTemplateRenderer
         EmailTemplate template,
         IReadOnlyDictionary<string, object?> data,
         CancellationToken ct);
+
+    /// <summary>
+    /// Overload que recebe o branding global resolvido de forma assíncrona pelo
+    /// chamador, preservando a pureza e sincronia do renderer.
+    /// </summary>
+    (string Html, string Text) RenderAsync(
+        EmailTemplate template,
+        IReadOnlyDictionary<string, object?> data,
+        BrandingSettings? branding,
+        CancellationToken ct)
+        => RenderAsync(template, data, ct);
 }

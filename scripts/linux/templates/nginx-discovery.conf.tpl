@@ -91,6 +91,16 @@ client_max_body_size 64m;
   root __DISCOVERY_SITE_CURRENT__;
   index index.html;
 
+  location = /manifest.webmanifest {
+    proxy_pass http://discovery_api_backend/api/v1/public/branding/manifest.webmanifest;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
   location /api/ {
     proxy_pass http://discovery_api_backend;
     proxy_http_version 1.1;

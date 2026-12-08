@@ -68,9 +68,13 @@ public class MarkdownReportRenderer : IReportRenderer
         }
 
         // Footer
+        var brandName = context.Branding is not null
+            ? FirstNonEmpty(context.Branding.ApplicationName, context.Branding.CompanyName, "Discovery RMM")!
+            : "Discovery RMM";
+
         sb.AppendLine("---");
         sb.AppendLine();
-        sb.AppendLine($"_Gerado por Discovery RMM em {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC_");
+        sb.AppendLine($"_Gerado por {EscapeHeading(brandName)} em {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC_");
 
         return Task.FromResult(new ReportDocument
         {
@@ -420,6 +424,16 @@ public class MarkdownReportRenderer : IReportRenderer
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
         return value.Replace("|", "\\|").Replace("\n", " ").Replace("\r", "");
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                return value.Trim();
+        }
+        return null;
     }
 
     private sealed record ReportLayoutColumn(string Field, string Header, string? Format, string? SectionTitle);

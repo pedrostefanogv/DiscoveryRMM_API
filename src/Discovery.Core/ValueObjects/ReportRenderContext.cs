@@ -4,6 +4,7 @@ public class ReportRenderContext
 {
     public required string TemplateName { get; init; }
     public string? LayoutJson { get; init; }
+    public BrandingSettings? Branding { get; init; }
 
     public string Title => ReportLayoutDefinitionParser.ParseOrDefault(LayoutJson).Title ?? TemplateName;
     public string? Subtitle => ReportLayoutDefinitionParser.ParseOrDefault(LayoutJson).Subtitle;

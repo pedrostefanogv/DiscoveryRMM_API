@@ -375,10 +375,11 @@ public class ReportService : IReportService
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(effectiveOptions.ProcessingTimeoutSeconds));
 
+        var branding = await GetBrandingForRenderAsync();
         var previewFilters = ClampPreviewFilters(ApplyQueryScope(filtersJson, null, scope));
         var data = await _datasetQueryService.QueryAsync(template, previewFilters, timeoutCts.Token);
-        var document = await RenderDocumentAsync(template, format, data, timeoutCts.Token);
-        var context = BuildRenderContext(template);
+        var document = await RenderDocumentAsync(template, format, data, timeoutCts.Token, branding);
+        var context = BuildRenderContext(template, branding);
 
         return new ReportPreviewResult
         {
@@ -395,9 +396,10 @@ public class ReportService : IReportService
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(effectiveOptions.ProcessingTimeoutSeconds));
 
+        var branding = await GetBrandingForRenderAsync();
         var previewFilters = ClampPreviewFilters(ApplyQueryScope(filtersJson, null, scope));
         var data = await _datasetQueryService.QueryAsync(template, previewFilters, timeoutCts.Token);
-        var context = BuildRenderContext(template);
+        var context = BuildRenderContext(template, branding);
 
         return new ReportHtmlPreviewResult
         {
@@ -578,7 +580,12 @@ public class ReportService : IReportService
             : $"global/reports/{executionId:N}/{safeFileName}";
     }
 
-    private Task<ReportDocument> RenderDocumentAsync(ReportTemplate template, ReportFormat format, ReportQueryResult data, CancellationToken cancellationToken)
+    private async Task<ReportDocument> RenderDocumentAsync(
+        ReportTemplate template,
+        ReportFormat format,
+        ReportQueryResult data,
+        CancellationToken cancellationToken,
+        BrandingSettings? branding = null)
     {
         if (!_renderers.TryGetValue(format, out var renderer))
         {
@@ -602,15 +609,26 @@ public class ReportService : IReportService
             ? data
             : new ReportQueryResult { Columns = data.Columns, Rows = enrichedRows };
 
-        return renderer.RenderAsync(BuildRenderContext(template), enrichedData, cancellationToken);
+        branding ??= await GetBrandingForRenderAsync();
+        return await renderer.RenderAsync(BuildRenderContext(template, branding), enrichedData, cancellationToken);
     }
 
-    private static ReportRenderContext BuildRenderContext(ReportTemplate template)
+    private async Task<BrandingSettings?> GetBrandingForRenderAsync()
+    {
+        var server = await _serverConfigurationRepository.GetOrCreateDefaultAsync();
+        if (string.IsNullOrWhiteSpace(server.BrandingSettingsJson))
+            return null;
+
+        return BrandingSettingsValidator.DeserializeNormalized(server.BrandingSettingsJson);
+    }
+
+    private static ReportRenderContext BuildRenderContext(ReportTemplate template, BrandingSettings? branding = null)
     {
         return new ReportRenderContext
         {
             TemplateName = string.IsNullOrWhiteSpace(template.Name) ? "Report Preview" : template.Name,
-            LayoutJson = template.LayoutJson
+            LayoutJson = template.LayoutJson,
+            Branding = branding
         };
     }
 

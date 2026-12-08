@@ -445,7 +445,10 @@ public class NatsCredentialsService : INatsCredentialsService
             await AddRemoteDebugSubjectsAsync(subjects, remoteDebugScopeAccess, clientId, siteId, ct);
 
         if (subjects.Count > 0)
+        {
             subjects.Add(NatsSubjectBuilder.ServerPongSubject());
+            subjects.Add(NatsSubjectBuilder.BrandingUpdatedSubject());
+        }
 
         return subjects;
     }

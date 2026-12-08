@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Core.ValueObjects;
@@ -110,6 +111,9 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
     {
         var server = await GetServerAsync();
         var normalizedType = objectType.ToLowerInvariant();
+        if (normalizedType is "branding" or "brandingsettings" && typeof(T) == typeof(BrandingSettings))
+            return (T)(object)BrandingSettingsValidator.DeserializeNormalized(server.BrandingSettingsJson);
+
         var json = normalizedType switch
         {
             "branding" or "brandingsettings" => server.BrandingSettingsJson,
@@ -136,7 +140,7 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
     public async Task<BrandingSettings> GetBrandingSettingsAsync()
     {
         var server = await GetServerAsync();
-        return DeserializeOrDefault<BrandingSettings>(server.BrandingSettingsJson);
+        return BrandingSettingsValidator.DeserializeNormalized(server.BrandingSettingsJson);
     }
 
     public async Task<AIIntegrationSettings> GetAISettingsAsync()

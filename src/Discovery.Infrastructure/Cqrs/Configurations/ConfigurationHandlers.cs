@@ -9,6 +9,7 @@ using Discovery.Core.Cqrs.Configurations.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using MediatR;
@@ -76,6 +77,10 @@ public sealed class PatchServerConfigCommandHandler(IConfigurationService config
         var windowErrors = MaintenanceWindowJsonValidator.ValidatePatch(cmd.Updates);
         if (windowErrors.Count > 0)
             return Result<ServerConfiguration>.Failure(windowErrors);
+
+        var brandingErrors = BrandingPatchHelper.ValidateAndCanonicalizePatch(cmd.Updates);
+        if (brandingErrors.Count > 0)
+            return Result<ServerConfiguration>.Failure(brandingErrors);
 
         return Result<ServerConfiguration>.Success(await config.PatchServerAsync(cmd.Updates, cmd.ChangedBy));
     }
@@ -599,6 +604,10 @@ public sealed class ImportServerConfigurationCommandHandler(IConfigurationServic
         var unknownSet = new HashSet<string>(unknown, StringComparer.OrdinalIgnoreCase);
         var applied = updates.Keys.Where(key => !unknownSet.Contains(key)).ToArray();
 
+        var brandingErrors = BrandingPatchHelper.ValidateAndCanonicalizePatch(updates);
+        if (brandingErrors.Count > 0)
+            return Result<ServerConfigurationImportResult>.Failure(brandingErrors);
+
         if (cmd.DryRun)
         {
             var current = await config.GetServerConfigAsync();
@@ -659,5 +668,53 @@ public sealed class TestStoredAiKeyCommandHandler(
             return Result<StoredAiKeyTestResult>.Success(
                 new StoredAiKeyTestResult(false, ai.Provider, ex.Message));
         }
+    }
+}
+
+internal static class BrandingPatchHelper
+{
+    public static IReadOnlyList<Error> ValidateAndCanonicalizePatch(IDictionary<string, object>? updates)
+    {
+        if (updates is null)
+            return [];
+
+        string? matchedKey = null;
+        object? rawValue = null;
+        foreach (var (key, value) in updates)
+        {
+            if (key.Equals(nameof(ServerConfiguration.BrandingSettingsJson), StringComparison.OrdinalIgnoreCase))
+            {
+                matchedKey = key;
+                rawValue = value;
+                break;
+            }
+        }
+
+        if (matchedKey is null)
+            return [];
+
+        string? json = rawValue switch
+        {
+            null => null,
+            string s => s,
+            JsonElement { ValueKind: JsonValueKind.Null } => null,
+            JsonElement { ValueKind: JsonValueKind.Undefined } => null,
+            JsonElement { ValueKind: JsonValueKind.String } el => el.GetString(),
+            JsonElement el => el.GetRawText(),
+            _ => rawValue.ToString()
+        };
+
+        if (!BrandingSettingsValidator.TryParseAndNormalize(json, out var normalized, out var errors))
+        {
+            return errors
+                .Select(e => Error.Validation(nameof(ServerConfiguration.BrandingSettingsJson), e))
+                .ToArray();
+        }
+
+        updates[matchedKey] = string.IsNullOrWhiteSpace(json)
+            ? string.Empty
+            : BrandingSettingsValidator.ToCanonicalJson(normalized);
+
+        return [];
     }
 }

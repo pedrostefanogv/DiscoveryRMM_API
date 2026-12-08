@@ -328,7 +328,11 @@ public sealed record PublicPortalDto(
     PublicZeroTouchInfoDto ZeroTouch,
     IReadOnlyList<ManagedFileSummaryDto> Files,
     IReadOnlyList<string> Categories,
-    IReadOnlyList<PublicFolderDto> Folders);
+    IReadOnlyList<PublicFolderDto> Folders,
+    string? LogoLightUrl = null,
+    string? LogoDarkUrl = null,
+    string? PrimaryColor = null,
+    string? SecondaryColor = null);
 
 public sealed record PublicShareInfoDto(
     string ShortCode,

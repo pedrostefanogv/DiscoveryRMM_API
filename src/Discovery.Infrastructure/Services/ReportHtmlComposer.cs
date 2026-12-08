@@ -17,10 +17,19 @@ public class ReportHtmlComposer : IReportHtmlComposer
         var layout = ReportLayoutDefinitionParser.ParseOrDefault(context.LayoutJson);
         var columns = ResolveColumns(layout, data);
         var rowsPerPage = ResolveRowsPerPage(layout);
+        var branding = context.Branding;
+        var brandName = branding is not null
+            ? FirstNonEmpty(branding.ApplicationName, branding.CompanyName, "Discovery RMM")!
+            : "Discovery RMM";
+        var brandLogoRaw = branding is not null ? FirstNonEmpty(branding.LogoLightUrl, branding.LogoUrl) : null;
+        var brandLogo = BrandingSettingsValidator.IsSafeAssetOrExternalUrl(brandLogoRaw) ? brandLogoRaw : null;
+        var brandPrimaryColor = branding is not null ? BrandingSettingsValidator.NormalizeHexOrNull(branding.PrimaryColor) : null;
+        var brandSecondaryColor = branding is not null ? BrandingSettingsValidator.NormalizeHexOrNull(branding.SecondaryColor) : null;
+
         var generatedAtUtc = DateTime.UtcNow;
-        var generatedFooterText = BuildGeneratedFooterText(data.Rows.Count, generatedAtUtc);
+        var generatedFooterText = BuildGeneratedFooterText(data.Rows.Count, generatedAtUtc, brandName);
         var generatedFooterHtml = BuildGeneratedFooter(generatedFooterText);
-        var logoUrl = layout.LogoUrl ?? layout.Style?.LogoUrl;
+        var logoUrl = FirstNonEmpty(layout.LogoUrl, layout.Style?.LogoUrl, brandLogo);
         var style = layout.Style ?? new ReportLayoutStyleDefinition();
         var alternateRowBackground = ResolveAlternateRowBackground(style);
 
@@ -41,7 +50,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
             : $"<img class=\"report-logo\" src=\"{HtmlAttributeEscape(logoUrl)}\" alt=\"logo\" />";
 
         // Cover page (before the shell)
-        var coverPageHtml = BuildCoverPage(layout, context, enrichedRows.Count, logoUrl, style);
+        var coverPageHtml = BuildCoverPage(layout, context, enrichedRows.Count, logoUrl, style, brandName);
 
         // Table of Contents
         var tocHtml = BuildTableOfContents(layout);
@@ -54,7 +63,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
         var pageFooterCssContent = BuildPageFooterCssContent(layout, generatedFooterText);
 
         // Watermark
-        var watermarkHtml = BuildWatermark(layout);
+        var watermarkHtml = BuildWatermark(layout, brandLogo);
 
         return $$"""
             <!DOCTYPE html>
@@ -63,12 +72,12 @@ public class ReportHtmlComposer : IReportHtmlComposer
                 <meta charset="utf-8">
                 <style>
                     :root {
-                        --report-primary: {{CssValueOrDefault(style.PrimaryColor, "#0f4c81")}};
-                        --report-header-bg: {{CssValueOrDefault(style.HeaderBackgroundColor, style.PrimaryColor, "#0f4c81")}};
+                        --report-primary: {{CssValueOrDefault(style.PrimaryColor, brandPrimaryColor, "#0f4c81")}};
+                        --report-header-bg: {{CssValueOrDefault(style.HeaderBackgroundColor, style.PrimaryColor, brandPrimaryColor, "#0f4c81")}};
                         --report-header-text: {{CssValueOrDefault(style.HeaderTextColor, "#ffffff")}};
                         --report-alt-row: {{alternateRowBackground}};
                         --report-border: {{CssValueOrDefault(style.BorderColor, "#d9e2ec")}};
-                        --report-muted: {{CssValueOrDefault(style.SecondaryColor, "#52606d")}};
+                        --report-muted: {{CssValueOrDefault(style.SecondaryColor, brandSecondaryColor, "#52606d")}};
                         --report-font: {{CssValueOrDefault(style.FontFamily, "Arial, sans-serif")}};
                     }
 
@@ -642,6 +651,8 @@ public class ReportHtmlComposer : IReportHtmlComposer
             return string.Empty;
 
         var cleaned = value
+            .Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Replace("\n", string.Empty, StringComparison.Ordinal)
             .Replace("<", string.Empty, StringComparison.Ordinal)
             .Replace(">", string.Empty, StringComparison.Ordinal)
             .Replace(";", string.Empty, StringComparison.Ordinal)
@@ -706,16 +717,17 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
     // Cover Page
 
-    private static string BuildCoverPage(ReportLayoutDefinition layout, ReportRenderContext context, int rowCount, string? logoUrl, ReportLayoutStyleDefinition style)
+    private static string BuildCoverPage(ReportLayoutDefinition layout, ReportRenderContext context, int rowCount, string? logoUrl, ReportLayoutStyleDefinition style, string brandName)
     {
         if (layout.CoverPage is not { Enabled: true })
             return string.Empty;
 
         var title = string.IsNullOrWhiteSpace(layout.CoverPage.Title) ? context.Title : layout.CoverPage.Title;
         var subtitle = layout.CoverPage.Subtitle ?? context.Subtitle ?? "";
-        var logoHtml = string.IsNullOrWhiteSpace(layout.CoverPage.LogoUrl ?? logoUrl)
+        var coverLogoUrl = FirstNonEmpty(layout.CoverPage.LogoUrl, logoUrl);
+        var logoHtml = string.IsNullOrWhiteSpace(coverLogoUrl)
             ? string.Empty
-            : $"<img class=\"report-cover-logo\" src=\"{HtmlAttributeEscape(layout.CoverPage.LogoUrl ?? logoUrl!)}\" alt=\"logo\" />";
+            : $"<img class=\"report-cover-logo\" src=\"{HtmlAttributeEscape(coverLogoUrl)}\" alt=\"logo\" />";
 
         var meta = new StringBuilder();
         if (layout.CoverPage.ShowGeneratedAt)
@@ -723,7 +735,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
         if (layout.CoverPage.ShowRowCount)
             meta.AppendLine($"<div>Registros: {rowCount}</div>");
         if (layout.CoverPage.ShowParameters && !string.IsNullOrWhiteSpace(context.LayoutJson))
-            meta.AppendLine("<div>Fonte: Discovery RMM Reporting Engine</div>");
+            meta.AppendLine($"<div>Fonte: {HtmlEscape(brandName)} Reporting Engine</div>");
 
         return $$"""
             <div class="report-cover">
@@ -1050,10 +1062,10 @@ public class ReportHtmlComposer : IReportHtmlComposer
         return $"\"{escaped}\"";
     }
 
-    private static string BuildGeneratedFooterText(int rowCount, DateTime generatedAtUtc)
+    private static string BuildGeneratedFooterText(int rowCount, DateTime generatedAtUtc, string brandName)
     {
         var timestamp = generatedAtUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-        return $"Gerado por Discovery RMM em {timestamp} UTC | {rowCount} registro(s)";
+        return $"Gerado por {brandName} em {timestamp} UTC | {rowCount} registro(s)";
     }
 
     private static string BuildGeneratedFooter(string generatedFooterText)
@@ -1089,12 +1101,12 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
     // Watermark
 
-    private static string BuildWatermark(ReportLayoutDefinition layout)
+    private static string BuildWatermark(ReportLayoutDefinition layout, string? brandLogoUrl)
     {
         if (layout.Watermark is not { } wm)
             return string.Empty;
 
-        var watermarkImageUrl = ResolveWatermarkImageUrl(layout, wm);
+        var watermarkImageUrl = ResolveWatermarkImageUrl(layout, wm, brandLogoUrl);
         if (!string.IsNullOrWhiteSpace(watermarkImageUrl))
         {
             var cssClass = string.Equals(wm.ImageFit, "cover", StringComparison.OrdinalIgnoreCase)
@@ -1121,7 +1133,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
             """;
     }
 
-    private static string? ResolveWatermarkImageUrl(ReportLayoutDefinition layout, ReportLayoutWatermarkDefinition watermark)
+    private static string? ResolveWatermarkImageUrl(ReportLayoutDefinition layout, ReportLayoutWatermarkDefinition watermark, string? brandLogoUrl)
     {
         if (!string.IsNullOrWhiteSpace(watermark.LogoUrl))
             return watermark.LogoUrl;
@@ -1130,7 +1142,18 @@ public class ReportHtmlComposer : IReportHtmlComposer
             return watermark.ImageUrl;
 
         if (watermark.UseLogo)
-            return layout.LogoUrl ?? layout.Style?.LogoUrl;
+            return FirstNonEmpty(layout.LogoUrl, layout.Style?.LogoUrl, brandLogoUrl);
+
+        return null;
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                return value.Trim();
+        }
 
         return null;
     }

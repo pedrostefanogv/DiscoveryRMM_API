@@ -22,7 +22,8 @@ public sealed class FileLinkService(
     INotificationService? notificationService = null,
     IEmailSender? emailSender = null,
     IEmailSettingsResolver? emailSettingsResolver = null,
-    IEmailTemplateRenderer? emailTemplateRenderer = null) : IFileLinkService
+    IEmailTemplateRenderer? emailTemplateRenderer = null,
+    IConfigurationResolver? configurationResolver = null) : IFileLinkService
 {
     private const int MaxFailedPasscodeAttempts = 10;
     private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(15);
@@ -1859,7 +1860,7 @@ public sealed class FileLinkService(
                 <p>Foi criado um link seguro para você <strong>{{actionLabel}}</strong>.</p>
                 <p><strong>Título:</strong> {{title}}</p>
                 <p>{{description}}</p>
-                <p><a href="{{linkUrl}}" style="display:inline-block;padding:10px 18px;background:#1f6feb;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">Acessar link</a></p>
+                <p><a href="{{linkUrl}}" style="display:inline-block;padding:10px 18px;background:{{brand.primaryColor}};color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">Acessar link</a></p>
                 <p style="font-size:12px;color:#59636e;">Ou copie e cole no navegador: {{linkUrl}}</p>
                 <p style="font-size:12px;color:#59636e;"><strong>Válido até:</strong> {{expiresAt}} (UTC)</p>
                 <p style="font-size:12px;color:#59636e;">{{securityNote}}</p>
@@ -1886,8 +1887,12 @@ public sealed class FileLinkService(
                 ["securityNote"] = securityNote,
             };
 
+            var branding = configurationResolver is not null
+                ? await configurationResolver.GetBrandingSettingsAsync()
+                : null;
+
             var (html, text) = emailTemplateRenderer is not null
-                ? emailTemplateRenderer.RenderAsync(new EmailTemplate(subject, htmlTemplate, textTemplate), data, ct)
+                ? emailTemplateRenderer.RenderAsync(new EmailTemplate(subject, htmlTemplate, textTemplate), data, branding, ct)
                 : (string.Empty, $"{title}\n{linkUrl}\n{securityNote}");
 
             var result = await emailSender.SendAsync(
@@ -1977,8 +1982,12 @@ public sealed class FileLinkService(
                 ["code"] = code,
             };
 
+            var branding = configurationResolver is not null
+                ? await configurationResolver.GetBrandingSettingsAsync()
+                : null;
+
             var (html, text) = emailTemplateRenderer is not null
-                ? emailTemplateRenderer.RenderAsync(new EmailTemplate(subject, htmlTemplate, textTemplate), data, ct)
+                ? emailTemplateRenderer.RenderAsync(new EmailTemplate(subject, htmlTemplate, textTemplate), data, branding, ct)
                 : (string.Empty, $"Código de verificação ({title}): {code} (válido por 5 minutos)");
 
             var result = await emailSender.SendAsync(
