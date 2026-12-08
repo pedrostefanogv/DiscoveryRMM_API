@@ -216,7 +216,7 @@ _trigger_agent_rebuild_via_api() {
   _json_field() {
     local json="$1" field="$2"
     if command -v jq >/dev/null 2>&1; then
-      printf '%s' "$json" | jq -r --arg f "$field" '.[$f] // empty' 2>/dev/null || true
+      printf '%s' "$json" | jq -r --arg f "$field" '.[$f] // .build[$f] // empty' 2>/dev/null || true
     else
       printf '%s' "$json" | grep -o "\"${field}\":\"[^\"]*\"" | head -1 | cut -d'"' -f4 || true
     fi

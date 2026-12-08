@@ -1268,6 +1268,29 @@ MTLS_EOF
     fi
   fi
 
+  # Nginx 1.25.1+ depreciou "listen ... http2" em favor da diretiva "http2 on;".
+  # Mantemos compatibilidade com Nginx 1.18 (Ubuntu 20.04/22.04) detectando a versao.
+  local https_listen_directives
+  local nginx_ver="" nginx_major=0 nginx_minor=0 nginx_patch=0
+  nginx_ver="$(nginx -v 2>&1 | sed -n 's|.*nginx/\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*|\1|p' || true)"
+  if [[ -n "$nginx_ver" ]]; then
+    IFS='.' read -r nginx_major nginx_minor nginx_patch <<< "$nginx_ver"
+  fi
+  if (( nginx_major > 1 || (nginx_major == 1 && nginx_minor > 25) || (nginx_major == 1 && nginx_minor == 25 && nginx_patch >= 1) )); then
+    https_listen_directives="$(cat <<'HTTP2_EOF'
+  listen 443 ssl;
+  listen [::]:443 ssl;
+  http2 on;
+HTTP2_EOF
+)"
+  else
+    https_listen_directives="$(cat <<'HTTP2_EOF'
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+HTTP2_EOF
+)"
+  fi
+
   local rendered_conf; rendered_conf="$(mktemp)"
   awk \
     -v server_name_list="$server_name_list" \
@@ -1276,10 +1299,15 @@ MTLS_EOF
     -v redirect_rules="$redirect_rules" \
     -v object_storage_location="$object_storage_location" \
     -v agent_mtls_directives="$agent_mtls_directives" \
+    -v https_listen_directives="$https_listen_directives" \
     '{
       gsub("__SERVER_NAME_LIST__", server_name_list)
       gsub("__DISCOVERY_SITE_CURRENT__", discovery_site_current)
       gsub("__NATS_WS_PORT__", nats_ws_port)
+      if ($0 ~ /__HTTPS_LISTEN_DIRECTIVES__/) {
+        printf "%s\n", https_listen_directives
+        next
+      }
       if ($0 ~ /__REDIRECT_RULES__/) {
         if (length(redirect_rules) > 0) { printf "%s", redirect_rules }
         next

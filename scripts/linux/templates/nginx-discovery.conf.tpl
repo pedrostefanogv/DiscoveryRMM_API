@@ -47,8 +47,7 @@ __OBJECT_STORAGE_LOCATION_PORT80__
 }
 
 server {
-  listen 443 ssl http2;
-  listen [::]:443 ssl http2;
+__HTTPS_LISTEN_DIRECTIVES__
   server_name __SERVER_NAME_LIST__;
 
   server_tokens off;

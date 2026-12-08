@@ -70,11 +70,32 @@ public sealed class SensorIngestionService(
                 .ToListAsync(cancellationToken);
 
         var stateByKey = existingStates.ToDictionary(s => (s.SensorId, s.TargetKey), s => s);
+        var samplesToProcess = batch.Samples.Take(SensorDefaults.MaxBatchSamples).ToList();
+
+        // Carrega os (SensorId, TargetKey, RunId) já persistidos em agent_sensor_samples
+        // para este agente: evita violação de ux_sensor_samples_run (23505) quando o
+        // spool do agente reenvia um run mais antigo fora de ordem (quando state.LastRunId
+        // já avançou para um run mais recente).
+        var incomingRunIds = samplesToProcess
+            .Where(s => s.RunId != Guid.Empty)
+            .Select(s => s.RunId)
+            .Distinct()
+            .ToList();
+
+        var existingSampleKeys = incomingRunIds.Count == 0
+            ? new HashSet<(Guid SensorId, string TargetKey, Guid RunId)>()
+            : (await db.AgentSensorSamples.AsNoTracking()
+                .Where(s => s.AgentId == agent.Id && incomingRunIds.Contains(s.RunId))
+                .Select(s => new { s.SensorId, s.TargetKey, s.RunId })
+                .ToListAsync(cancellationToken))
+                .Select(s => (s.SensorId, s.TargetKey, s.RunId))
+                .ToHashSet();
+
         var now = DateTime.UtcNow;
         var rejected = new List<AgentSensorRejectedDto>();
         var emissions = new List<AlertEmission>();
 
-        foreach (var sample in batch.Samples.Take(SensorDefaults.MaxBatchSamples))
+        foreach (var sample in samplesToProcess)
         {
             if (!definitionsById.TryGetValue(sample.SensorId, out var definition))
             {
@@ -91,12 +112,15 @@ public sealed class SensorIngestionService(
             var targetKey = Truncate(sample.TargetKey, 100) ?? string.Empty;
 
             stateByKey.TryGetValue((definition.Id, targetKey), out var state);
-            if (state is not null && state.LastRunId == runId)
+            if ((state is not null && state.LastRunId == runId)
+                || existingSampleKeys.Contains((definition.Id, targetKey, runId)))
             {
-                // Retry do mesmo run: idempotente.
+                // Retry do mesmo run (atual ou fora de ordem vindo do spool): idempotente.
                 response.Accepted++;
                 continue;
             }
+
+            existingSampleKeys.Add((definition.Id, targetKey, runId));
 
             var evaluation = SensorEvaluator.Evaluate(
                 definition,
