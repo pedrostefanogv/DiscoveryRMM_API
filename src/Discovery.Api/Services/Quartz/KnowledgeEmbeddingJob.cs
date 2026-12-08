@@ -1,3 +1,4 @@
+using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Services;
 using Microsoft.Extensions.Configuration;
@@ -153,7 +154,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
         }
     }
 
-    private static async Task<bool> ProcessQueueBatchAsync(
+    internal static async Task<bool> ProcessQueueBatchAsync(
         AsyncServiceScope scope,
         IKnowledgeEmbeddingQueueRepository queueRepository,
         IKnowledgeArticleRepository articleRepository,
@@ -196,7 +197,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
                         ? c.Content
                         : $"{c.SectionTitle}\n\n{c.Content}").ToList();
 
-                var (embBaseUrl, embApiKey) = await ResolveEmbeddingCredentialsAsync(
+                var (embBaseUrl, embApiKey, isScopedCredential) = await ResolveEmbeddingCredentialsAsync(
                     scope, article.ClientId, article.SiteId, aiSettings);
 
                 var allEmbeddings = await embeddingProvider.GenerateEmbeddingsAsync(
@@ -204,6 +205,18 @@ public sealed class KnowledgeEmbeddingJob : IJob
 
                 if (allEmbeddings.Count > 0 && allEmbeddings[0].Length != aiSettings.EmbeddingDimensions)
                 {
+                    if (isScopedCredential)
+                    {
+                        logger.LogError(
+                            "Credencial de escopo (ClientId={ClientId}, SiteId={SiteId}) retornou dimensão {Actual} diferente da global {Expected} para ArticleId={ArticleId}. Reset global bloqueado para preservar o espaço vetorial único.",
+                            article.ClientId, article.SiteId, allEmbeddings[0].Length, aiSettings.EmbeddingDimensions, article.Id);
+                        ErrorsCounter.Add(1);
+                        await queueRepository.MarkFailedAsync(item.Id,
+                            $"Credencial de escopo retornou dimensão incompatível ({allEmbeddings[0].Length} != {aiSettings.EmbeddingDimensions}). Verifique o endpoint de embeddings do cliente/site.",
+                            TimeSpan.FromHours(1));
+                        continue;
+                    }
+
                     logger.LogWarning(
                         "Dimensão do embedding ({Actual}) difere da configurada ({Expected}). Auto-corrigindo...",
                         allEmbeddings[0].Length, aiSettings.EmbeddingDimensions);
@@ -290,7 +303,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
         return articles.Count;
     }
 
-    private static async Task<int> GenerateEmbeddingsBatchAsync(
+    internal static async Task<int> GenerateEmbeddingsBatchAsync(
         AsyncServiceScope scope,
         IKnowledgeArticleRepository articleRepository,
         IKnowledgeChunkRepository chunkRepository,
@@ -325,7 +338,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
                         ? c.Content
                         : $"{c.SectionTitle}\n\n{c.Content}").ToList();
 
-                var (embBaseUrl, embApiKey) = await ResolveEmbeddingCredentialsAsync(
+                var (embBaseUrl, embApiKey, isScopedCredential) = await ResolveEmbeddingCredentialsAsync(
                     scope, scopeGroup.Key.ClientId, scopeGroup.Key.SiteId, aiSettings);
 
                 var allEmbeddings = await embeddingProvider.GenerateEmbeddingsAsync(
@@ -333,6 +346,15 @@ public sealed class KnowledgeEmbeddingJob : IJob
 
                 if (allEmbeddings.Count > 0 && allEmbeddings[0].Length != aiSettings.EmbeddingDimensions)
                 {
+                    if (isScopedCredential)
+                    {
+                        logger.LogError(
+                            "Credencial de escopo (ClientId={ClientId}, SiteId={SiteId}) retornou dimensão {Actual} diferente da global {Expected}. Reset global bloqueado; escopo ignorado neste lote.",
+                            scopeGroup.Key.ClientId, scopeGroup.Key.SiteId, allEmbeddings[0].Length, aiSettings.EmbeddingDimensions);
+                        ErrorsCounter.Add(1);
+                        continue;
+                    }
+
                     logger.LogWarning(
                         "Dimensão do embedding ({Actual}) difere da configurada ({Expected}). Auto-corrigindo via reset...",
                         allEmbeddings[0].Length, aiSettings.EmbeddingDimensions);
@@ -363,7 +385,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
                 try
                 {
                     var artFallback = await articleRepository.GetByIdAsync(chunk.ArticleId);
-                    var (embBaseUrlFallback, embApiKeyFallback) = await ResolveEmbeddingCredentialsAsync(
+                    var (embBaseUrlFallback, embApiKeyFallback, _) = await ResolveEmbeddingCredentialsAsync(
                         scope, artFallback?.ClientId, artFallback?.SiteId, aiSettings);
 
                     var input = string.IsNullOrEmpty(chunk.SectionTitle)
@@ -372,6 +394,15 @@ public sealed class KnowledgeEmbeddingJob : IJob
 
                     var floats = await embeddingProvider.GenerateEmbeddingAsync(
                         input, aiSettings.EmbeddingModel, embApiKeyFallback, embBaseUrlFallback);
+
+                    if (floats.Length != aiSettings.EmbeddingDimensions)
+                    {
+                        logger.LogError(
+                            "Fallback individual: dimensão do embedding ({Actual}) difere da global configurada ({Expected}) para Chunk={ChunkId} (ClientId={ClientId}, SiteId={SiteId}). Chunk ignorado.",
+                            floats.Length, aiSettings.EmbeddingDimensions, chunk.Id, artFallback?.ClientId, artFallback?.SiteId);
+                        ErrorsCounter.Add(1);
+                        continue;
+                    }
 
                     await chunkRepository.UpdateEmbeddingAsync(chunk.Id, new Vector(floats));
                     ChunksProcessedCounter.Add(1);
@@ -387,7 +418,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
         return chunks.Count;
     }
 
-    private static async Task<(string? baseUrl, string? apiKey)> ResolveEmbeddingCredentialsAsync(
+    private static async Task<(string? baseUrl, string? apiKey, bool isScopedCredential)> ResolveEmbeddingCredentialsAsync(
         AsyncServiceScope scope,
         Guid? clientId,
         Guid? siteId,
@@ -398,7 +429,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
         // Sempre tenta o resolver primeiro (scope-specific ou global)
         var resolved = await credentialResolver.ResolveAsync(clientId, siteId);
 
-        if (resolved is not null && !string.IsNullOrWhiteSpace(resolved.ApiKey))
+        if (resolved is not null && (!string.IsNullOrWhiteSpace(resolved.EffectiveEmbeddingApiKey) || !string.IsNullOrWhiteSpace(resolved.ApiKey)))
         {
             var baseUrl = resolved.EffectiveEmbeddingBaseUrl
                 ?? resolved.BaseUrl
@@ -406,7 +437,8 @@ public sealed class KnowledgeEmbeddingJob : IJob
             var apiKey = resolved.EffectiveEmbeddingApiKey
                 ?? resolved.ApiKey
                 ?? (string.IsNullOrWhiteSpace(aiSettings.EmbeddingApiKey) ? aiSettings.ApiKey : aiSettings.EmbeddingApiKey);
-            return (baseUrl, apiKey);
+            var isScopedCredential = resolved.SourceScope != AppApprovalScopeType.Global;
+            return (baseUrl, apiKey, isScopedCredential);
         }
 
         // Fallback: usa configuração de AI
@@ -417,7 +449,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
             ? aiSettings.ApiKey
             : aiSettings.EmbeddingApiKey;
 
-        return (embBaseUrl, embApiKey);
+        return (embBaseUrl, embApiKey, false);
     }
 
     /// <summary>
@@ -548,5 +580,13 @@ public sealed class KnowledgeEmbeddingJob : IJob
             ErrorsCounter.Add(1);
             return false;
         }
+    }
+
+    internal static void ResetStaticStateForTests()
+    {
+        _lastResetAt = DateTime.MinValue;
+        _resetPerformedThisCycle = false;
+        _autoSyncedDim = 0;
+        _autoSyncedModel = null;
     }
 }

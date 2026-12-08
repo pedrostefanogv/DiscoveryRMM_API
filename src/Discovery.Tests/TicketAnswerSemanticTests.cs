@@ -1,5 +1,6 @@
 using Discovery.Core.Configuration;
 using Discovery.Core.Entities;
+using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
@@ -79,6 +80,46 @@ public class TicketAnswerSemanticTests
         {
             Assert.That(processed, Is.Zero);
             Assert.That(repository.Updates, Is.Empty, "não gravar enquanto a dimensão não estiver realinhada");
+        });
+    }
+
+    [Test]
+    public async Task Processor_ShouldSkipScopedDimensionMismatchAndContinueOtherClients()
+    {
+        var clientA = Guid.NewGuid();
+        var clientB = Guid.NewGuid();
+
+        var repository = new FakeTicketAnswerRepository();
+        var ansA = new TicketAnswerEmbeddingJobItem(Guid.NewGuid(), Guid.NewGuid(), "obs", "Observação", "Resposta do cliente A com texto longo", clientA, null);
+        var ansB = new TicketAnswerEmbeddingJobItem(Guid.NewGuid(), Guid.NewGuid(), "obs", "Observação", "Resposta do cliente B com texto longo", clientB, null);
+        repository.Pending.Add(ansA);
+        repository.Pending.Add(ansB);
+
+        var provider = new ScopedFakeEmbeddingProvider(clientAKey: "key-a", clientADims: 768, defaultDims: 3);
+        var credentialResolver = new ScopedFakeCredentialResolver(new Dictionary<Guid, ResolvedCredential>
+        {
+            [clientA] = new ResolvedCredential
+            {
+                Provider = "openai",
+                EmbeddingApiKey = "key-a",
+                SourceScope = AppApprovalScopeType.Client,
+            },
+            [clientB] = new ResolvedCredential
+            {
+                Provider = "openai",
+                EmbeddingApiKey = "key-b",
+                SourceScope = AppApprovalScopeType.Global,
+            }
+        });
+
+        var processor = new TicketAnswerEmbeddingProcessor(repository, provider, credentialResolver, NullLogger<TicketAnswerEmbeddingProcessor>.Instance);
+        var processed = await processor.ProcessAsync(Settings(dimensions: 3));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(processed, Is.EqualTo(1));
+            Assert.That(repository.Updates, Has.Count.EqualTo(1));
+            Assert.That(repository.Updates[0].AnswerId, Is.EqualTo(ansB.AnswerId));
         });
     }
 
@@ -303,6 +344,35 @@ public class TicketAnswerSemanticTests
         public Task<BackgroundProcessingSettings> ResolveBackgroundProcessingAsync(
             Guid? clientId, CancellationToken ct = default) => Task.FromResult(new BackgroundProcessingSettings());
         public Task ValidateInheritanceAsync() => Task.CompletedTask;
+    }
+
+    private sealed class ScopedFakeEmbeddingProvider(string clientAKey, int clientADims, int defaultDims) : IEmbeddingProvider
+    {
+        public Task<float[]> GenerateEmbeddingAsync(
+            string text, string? modelOverride = null, string? apiKeyOverride = null,
+            string? baseUrlOverride = null, CancellationToken ct = default)
+            => Task.FromResult(new float[apiKeyOverride == clientAKey ? clientADims : defaultDims]);
+
+        public Task<IReadOnlyList<float[]>> GenerateEmbeddingsAsync(
+            IReadOnlyList<string> inputs, string? modelOverride = null, string? apiKeyOverride = null,
+            string? baseUrlOverride = null, CancellationToken ct = default)
+        {
+            var dims = apiKeyOverride == clientAKey ? clientADims : defaultDims;
+            IReadOnlyList<float[]> result = inputs.Select(_ => new float[dims]).ToList();
+            return Task.FromResult(result);
+        }
+    }
+
+    private sealed class ScopedFakeCredentialResolver(Dictionary<Guid, ResolvedCredential> byClient) : IAiCredentialResolver
+    {
+        public Task<ResolvedCredential?> ResolveAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
+            => Task.FromResult(clientId.HasValue && byClient.TryGetValue(clientId.Value, out var cred) ? cred : null);
+
+        public Task<string?> ResolveEmbeddingApiKeyAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
+            => Task.FromResult<string?>(null);
+
+        public Task<string?> ResolveChatApiKeyAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
+            => Task.FromResult<string?>(null);
     }
 
     private sealed class FakeScopeContext : IScopeContext

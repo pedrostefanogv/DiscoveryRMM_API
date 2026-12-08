@@ -1,3 +1,4 @@
+using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Microsoft.Extensions.Logging;
@@ -81,10 +82,20 @@ public class TicketAnswerEmbeddingProcessor(
                     distinctInputs, settings.EmbeddingModel, apiKey, baseUrl, ct);
                 if (embeddings.Count == 0) continue;
 
-                // Divergência de dimensão: NÃO grava — o AutoSync/reset do ciclo
-                // realinha a coluna e o próximo ciclo reprocessa.
+                // Divergência de dimensão: NÃO grava.
+                // Se a credencial for de escopo (Client/Site), pula apenas este grupo para não
+                // travar outros clientes nem disparar realinhamento global indevido.
                 if (embeddings[0].Length != settings.EmbeddingDimensions)
                 {
+                    var isScopedCredential = credential is not null && credential.SourceScope != AppApprovalScopeType.Global;
+                    if (isScopedCredential)
+                    {
+                        logger.LogError(
+                            "[TicketAnswerEmbedding] Credencial de escopo (ClientId={ClientId}, SiteId={SiteId}) retornou dimensão {Actual} diferente da global {Expected}. Escopo ignorado.",
+                            scopeGroup.Key.ClientId, scopeGroup.Key.SiteId, embeddings[0].Length, settings.EmbeddingDimensions);
+                        continue;
+                    }
+
                     logger.LogWarning(
                         "[TicketAnswerEmbedding] Dimensão {Actual} difere da configurada {Expected}. Aguardando realinhamento.",
                         embeddings[0].Length, settings.EmbeddingDimensions);

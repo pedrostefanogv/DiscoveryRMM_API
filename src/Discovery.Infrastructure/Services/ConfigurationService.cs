@@ -288,6 +288,7 @@ public class ConfigurationService : IConfigurationService
         // PATCH; valida aqui os campos com regra própria que ele pode gravar.
         await ValidateOrThrowAsync(config, [nameof(ClientConfiguration.AgentHomeTab)]);
 
+        ProtectSensitiveData(config);
         config.ClientId = clientId;
         config.CreatedBy = createdBy;
         config.UpdatedBy = createdBy;
@@ -483,6 +484,7 @@ public class ConfigurationService : IConfigurationService
         // PATCH; valida aqui os campos com regra própria que ele pode gravar.
         await ValidateOrThrowAsync(config, [nameof(SiteConfiguration.AgentHomeTab)]);
 
+        ProtectSensitiveData(config);
         config.SiteId = siteId;
         config.ClientId = site.ClientId;
         config.CreatedBy = createdBy;

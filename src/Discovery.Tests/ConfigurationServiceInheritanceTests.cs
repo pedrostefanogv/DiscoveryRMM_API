@@ -82,6 +82,77 @@ public class ConfigurationServiceInheritanceTests
     }
 
     [Test]
+    public async Task CreateClientConfig_SanitizesAiOverrideJson()
+    {
+        await using var db = CreateDb();
+        var clientId = Guid.NewGuid();
+        var service = BuildService(db);
+
+        var created = await service.CreateClientConfigAsync(clientId, new ClientConfiguration
+        {
+            AIIntegrationSettingsJson = """
+            {
+              "provider": "openai",
+              "apiKey": "secret-key",
+              "baseUrl": "https://api.openai.com/v1/",
+              "chatModel": "gpt-4o",
+              "embeddingModel": "google/text-embedding-004",
+              "embeddingDimensions": 768,
+              "embeddingBaseUrl": "https://custom.local/v1/",
+              "embeddingApiKey": "emb-secret",
+              "temperature": 0.3
+            }
+            """
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(created.AIIntegrationSettingsJson, Is.Not.Null);
+            Assert.That(created.AIIntegrationSettingsJson, Does.Contain("gpt-4o"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("embeddingModel"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("embeddingDimensions"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("embeddingBaseUrl"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("embeddingApiKey"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("secret-key"));
+        });
+    }
+
+    [Test]
+    public async Task CreateSiteConfig_SanitizesAiOverrideJson()
+    {
+        await using var db = CreateDb();
+        var clientId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
+        db.Clients.Add(new Client { Id = clientId, Name = "Cliente Teste" });
+        db.Sites.Add(new Site { Id = siteId, ClientId = clientId, Name = "Site Teste" });
+        await db.SaveChangesAsync();
+
+        var service = BuildService(db);
+
+        var created = await service.CreateSiteConfigAsync(siteId, new SiteConfiguration
+        {
+            AIIntegrationSettingsJson = """
+            {
+              "provider": "openai",
+              "apiKey": "secret-key",
+              "chatModel": "gpt-4o-mini",
+              "embeddingModel": "text-embedding-3-large",
+              "embeddingDimensions": 3072
+            }
+            """
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(created.AIIntegrationSettingsJson, Is.Not.Null);
+            Assert.That(created.AIIntegrationSettingsJson, Does.Contain("gpt-4o-mini"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("embeddingModel"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("embeddingDimensions"));
+            Assert.That(created.AIIntegrationSettingsJson, Does.Not.Contain("secret-key"));
+        });
+    }
+
+    [Test]
     public async Task Reset_de_booleano_grava_null_para_herdar()
     {
         await using var db = CreateDb();
@@ -146,7 +217,7 @@ public class ConfigurationServiceInheritanceTests
             new ServerConfigurationRepository(db, redis, EmptyConfiguration()),
             new ClientConfigurationRepository(db),
             new SiteConfigurationRepository(db),
-            null!, // ISiteRepository só é usado quando a config do site ainda não existe
+            new SiteRepository(db),
             new NoopAuditService(),
             new NoopResolver(),
             new NoopSecretProtector(),
