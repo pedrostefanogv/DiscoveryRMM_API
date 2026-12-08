@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using Discovery.Core.Configuration;
 using Discovery.Core.Entities;
+using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Security;
@@ -31,6 +32,7 @@ public class ConfigurationService : IConfigurationService
     private readonly ObjectStorage.ObjectStorageHealthService? _objectStorageHealth;
     private readonly IHostEnvironment? _hostEnvironment;
     private readonly IAgentMessaging? _agentMessaging;
+    private readonly ISyncInvalidationPublisher? _syncInvalidationPublisher;
 
     public ConfigurationService(
         IServerConfigurationRepository serverRepo,
@@ -45,7 +47,8 @@ public class ConfigurationService : IConfigurationService
         IObjectStorageProviderFactory? objectStorageFactory = null,
         ObjectStorage.ObjectStorageHealthService? objectStorageHealth = null,
         IHostEnvironment? hostEnvironment = null,
-        IAgentMessaging? agentMessaging = null)
+        IAgentMessaging? agentMessaging = null,
+        ISyncInvalidationPublisher? syncInvalidationPublisher = null)
     {
         _serverRepo = serverRepo;
         _clientRepo = clientRepo;
@@ -60,6 +63,7 @@ public class ConfigurationService : IConfigurationService
         _objectStorageHealth = objectStorageHealth;
         _hostEnvironment = hostEnvironment;
         _agentMessaging = agentMessaging;
+        _syncInvalidationPublisher = syncInvalidationPublisher;
     }
 
     // ============ Server ============
@@ -204,10 +208,14 @@ public class ConfigurationService : IConfigurationService
         _objectStorageFactory?.InvalidateCache();
         _objectStorageHealth?.Invalidate();
         await _redisService.DeleteAsync(ServerConfigCacheKey);
-        if (updates.Keys.Any(k => string.Equals(k, nameof(ServerConfiguration.BrandingSettingsJson), StringComparison.OrdinalIgnoreCase)))
+        var isBrandingUpdate = updates.Keys.Any(k =>
+            string.Equals(k, nameof(ServerConfiguration.BrandingSettingsJson), StringComparison.OrdinalIgnoreCase));
+        if (isBrandingUpdate)
         {
             await PublishBrandingUpdatedSafeAsync(config.BrandingSettingsJson);
         }
+        await PublishConfigurationSyncInvalidationSafeAsync(
+            isBrandingUpdate ? "branding_updated" : "server_config_updated");
         return config;
     }
 
@@ -230,7 +238,23 @@ public class ConfigurationService : IConfigurationService
         await _redisService.DeleteAsync(ServerConfigCacheKey);
         await _audit.LogChangeAsync("Server", existing.Id, "*", null, null, "Reset to defaults", resetBy);
         await PublishBrandingUpdatedSafeAsync(reset.BrandingSettingsJson);
+        await PublishConfigurationSyncInvalidationSafeAsync("server_config_reset");
         return reset;
+    }
+
+    private async Task PublishConfigurationSyncInvalidationSafeAsync(string reason)
+    {
+        if (_syncInvalidationPublisher is null)
+            return;
+
+        try
+        {
+            await _syncInvalidationPublisher.PublishGlobalAsync(SyncResourceType.Configuration, reason);
+        }
+        catch
+        {
+            // Best-effort: falha de ping de sync não pode impedir salvar configurações.
+        }
     }
 
     private async Task PublishBrandingUpdatedSafeAsync(string? brandingSettingsJson)

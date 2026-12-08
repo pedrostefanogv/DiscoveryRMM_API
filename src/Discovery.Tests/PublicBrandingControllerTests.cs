@@ -4,10 +4,14 @@ using Discovery.Api.Controllers;
 using Discovery.Api.Filters;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
+using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Security;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
+using Discovery.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -185,6 +189,43 @@ public class PublicBrandingControllerTests
     }
 
     [Test]
+    public async Task ConfigurationService_PatchServerBranding_PublishesGlobalConfigurationSyncInvalidation()
+    {
+        var serverConfig = new ServerConfiguration();
+        var serverRepo = new StubServerConfigRepo(serverConfig);
+        var syncPublisher = new RecordingSyncInvalidationPublisher();
+
+        var service = new ConfigurationService(
+            serverRepo,
+            CreateProxy<IClientConfigurationRepository>(),
+            CreateProxy<ISiteConfigurationRepository>(),
+            CreateProxy<ISiteRepository>(),
+            CreateProxy<IConfigurationAuditService>(),
+            new StubConfigResolver(new BrandingSettings()),
+            CreateProxy<ISecretProtector>(),
+            CreateProxy<IRedisService>(),
+            CreateProxy<INatsConnectionValidator>(),
+            syncInvalidationPublisher: syncPublisher);
+
+        var payload = BrandingSettingsValidator.ToCanonicalJson(new BrandingSettings
+        {
+            ApplicationName = "Acme RMM",
+            PrimaryColor = "#2563eb",
+        });
+
+        await service.PatchServerAsync(
+            new Dictionary<string, object>
+            {
+                [nameof(ServerConfiguration.BrandingSettingsJson)] = payload,
+            },
+            updatedBy: "admin@acme.test");
+
+        Assert.That(syncPublisher.Calls, Has.Count.EqualTo(1));
+        Assert.That(syncPublisher.Calls[0].Resource, Is.EqualTo(SyncResourceType.Configuration));
+        Assert.That(syncPublisher.Calls[0].Reason, Is.EqualTo("branding_updated"));
+    }
+
+    [Test]
     public void ConfigurationsController_BrandingAssetEndpoints_HaveServerConfigEditGlobalPermission()
     {
         var uploadData = typeof(ConfigurationsController)
@@ -258,6 +299,40 @@ public class PublicBrandingControllerTests
         });
     }
 
+    private sealed class RecordingSyncInvalidationPublisher : ISyncInvalidationPublisher
+    {
+        public List<(SyncResourceType Resource, string Reason)> Calls { get; } = [];
+
+        public Task PublishGlobalAsync(
+            SyncResourceType resource,
+            string reason,
+            AppInstallationType? installationType = null,
+            string? correlationId = null,
+            CancellationToken cancellationToken = default)
+        {
+            Calls.Add((resource, reason));
+            return Task.CompletedTask;
+        }
+
+        public Task PublishByScopeAsync(
+            SyncResourceType resource,
+            AppApprovalScopeType scopeType,
+            Guid? scopeId,
+            string reason,
+            AppInstallationType? installationType = null,
+            string? correlationId = null,
+            CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class StubServerConfigRepo(ServerConfiguration config) : IServerConfigurationRepository
+    {
+        public Task<ServerConfiguration?> GetAsync() => Task.FromResult<ServerConfiguration?>(config);
+        public Task<ServerConfiguration> GetOrCreateDefaultAsync() => Task.FromResult(config);
+        public Task UpdateAsync(ServerConfiguration updated) => Task.CompletedTask;
+        public Task<bool> ExistsAsync() => Task.FromResult(true);
+    }
+
     private sealed class StubBrandingAssetService(BrandingAssetContent? asset) : IBrandingAssetService
     {
         public bool IsValidSlot(string? slot) => slot is "logo-light" or "logo-dark" or "favicon";
@@ -292,6 +367,19 @@ public class PublicBrandingControllerTests
 
     private class NoopProxy : DispatchProxy
     {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => null;
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            var rt = targetMethod?.ReturnType;
+            if (rt == typeof(Task)) return Task.CompletedTask;
+            if (rt == typeof(Task<bool>)) return Task.FromResult(false);
+            if (rt == typeof(Task<string?>)) return Task.FromResult<string?>(null);
+            if (rt is not null && rt.IsGenericType && rt.GetGenericTypeDefinition() == typeof(Task<>))
+            {
+                var resultType = rt.GetGenericArguments()[0];
+                var defaultVal = resultType.IsValueType ? Activator.CreateInstance(resultType) : null;
+                return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(resultType).Invoke(null, [defaultVal]);
+            }
+            return null;
+        }
     }
 }
