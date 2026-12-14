@@ -434,6 +434,25 @@ public class EmailConfigurationIntegrationTests
         });
     }
 
+    [Test]
+    public async Task PatchServer_PasswordInsideEmailSettingsJson_ExtractsAndEncryptsToColumnAndStripsFromJson()
+    {
+        await using var db = CreateDb();
+        var service = BuildConfigurationService(db);
+
+        var saved = await service.PatchServerAsync(new Dictionary<string, object>
+        {
+            ["EmailSettingsJson"] = """{"host":"smtp.purelymail.com","port":465,"username":"u@x.com","password":"segredo-no-blob","enabled":true}""",
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(saved.EmailPasswordEncrypted, Does.StartWith("enc:v1:"));
+            Assert.That(Unprotect(saved.EmailPasswordEncrypted), Is.EqualTo("segredo-no-blob"));
+            Assert.That(saved.EmailSettingsJson, Does.Not.Contain("segredo-no-blob"));
+        });
+    }
+
     // ── Infraestrutura dos testes ──────────────────────────────────────
 
     private static async Task<(Guid SiteId, Guid ClientId)> SeedHierarchyAsync(DiscoveryDbContext db)

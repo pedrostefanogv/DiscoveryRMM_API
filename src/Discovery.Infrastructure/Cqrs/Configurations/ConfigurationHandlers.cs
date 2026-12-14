@@ -1,5 +1,9 @@
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Discovery.Core.Configuration;
@@ -12,6 +16,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Services;
 using MediatR;
 using Microsoft.Extensions.Configuration;
 
@@ -633,11 +638,15 @@ public sealed class ImportServerConfigurationCommandHandler(IConfigurationServic
 
 /// <summary>
 /// Valida a API key de IA já armazenada (write-only) contra o provider
-/// configurado, permitindo um teste de saúde sem expor o segredo.
+/// configurado, executando sondas reais de autenticação, chat completion
+/// e embeddings (quando habilitado).
 /// </summary>
 public sealed class TestStoredAiKeyCommandHandler(
     IConfigurationResolver resolver,
-    IAiModelCatalogService catalog)
+    IAiModelCatalogService catalog,
+    IAiCredentialResolver credentialResolver,
+    IHttpClientFactory httpClientFactory,
+    IEmbeddingProvider embeddingProvider)
     : IRequestHandler<TestStoredAiKeyCommand, Result<StoredAiKeyTestResult>>
 {
     public async Task<Result<StoredAiKeyTestResult>> Handle(
@@ -645,30 +654,239 @@ public sealed class TestStoredAiKeyCommandHandler(
         CancellationToken ct)
     {
         var ai = await resolver.GetAISettingsAsync();
+        var cred = await credentialResolver.ResolveAsync(null, null, ct);
+        if (cred is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(cred.ApiKey)) ai.ApiKey = cred.ApiKey;
+            if (!string.IsNullOrWhiteSpace(cred.BaseUrl)) ai.BaseUrl = cred.BaseUrl;
+            if (!string.IsNullOrWhiteSpace(cred.EmbeddingApiKey)) ai.EmbeddingApiKey = cred.EmbeddingApiKey;
+            if (!string.IsNullOrWhiteSpace(cred.EmbeddingBaseUrl)) ai.EmbeddingBaseUrl = cred.EmbeddingBaseUrl;
+            if (!string.IsNullOrWhiteSpace(cred.Provider)) ai.Provider = cred.Provider;
+        }
 
-        if (string.IsNullOrWhiteSpace(ai.ApiKey))
-            return Result<StoredAiKeyTestResult>.Success(new StoredAiKeyTestResult(false, ai.Provider, "Nenhuma API key de IA configurada."));
+        var (effectiveProvider, effectiveBaseUrl) = OpenAiProvider.AutoCorrectProviderAndBaseUrl(
+            ai.Provider, ai.BaseUrl, ai.ChatModel ?? string.Empty);
 
-        var baseUrl = !string.IsNullOrWhiteSpace(ai.BaseUrl)
-            ? ai.BaseUrl!
-            : ai.Provider.ToLowerInvariant() switch
-            {
-                AIIntegrationSettings.ProviderOpenRouter => AIIntegrationSettings.OpenRouterDefaultBaseUrl,
-                _ => AIIntegrationSettings.OpenAiDefaultBaseUrl
-            };
+        ai.ApiKey = ai.ApiKey?.Trim();
+        var isOllama = string.Equals(effectiveProvider, AIIntegrationSettings.ProviderOllama, StringComparison.OrdinalIgnoreCase);
+        if (!isOllama && string.IsNullOrWhiteSpace(ai.ApiKey))
+            return Result<StoredAiKeyTestResult>.Success(
+                new StoredAiKeyTestResult(false, effectiveProvider, "Nenhuma API key de IA configurada."));
 
+        // Estágio 1: validação de autenticação
         try
         {
-            var ok = await catalog.ValidateApiKeyAsync(ai.Provider, baseUrl, ai.ApiKey!, ct);
-            return Result<StoredAiKeyTestResult>.Success(
-                new StoredAiKeyTestResult(ok, ai.Provider, ok ? null : "API key não autorizada pelo provider."));
+            var ok = await catalog.ValidateApiKeyAsync(effectiveProvider, effectiveBaseUrl, ai.ApiKey ?? string.Empty, ct);
+            if (!ok)
+            {
+                return Result<StoredAiKeyTestResult>.Success(
+                    new StoredAiKeyTestResult(false, effectiveProvider, "API key não autorizada pelo provider."));
+            }
         }
-        catch (Exception ex)
+        catch (HttpRequestException ex)
+        {
+            var msg = ex.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized => "API key inválida ou não autorizada pelo provider (401).",
+                HttpStatusCode.PaymentRequired => "Créditos insuficientes no provider (402).",
+                HttpStatusCode.Forbidden => "Acesso negado pelo provider (403).",
+                _ => ex.StatusCode.HasValue
+                    ? $"Erro HTTP {(int)ex.StatusCode.Value}: {ex.Message}"
+                    : $"Falha de conexão com o provider: {ex.Message}"
+            };
+            return Result<StoredAiKeyTestResult>.Success(
+                new StoredAiKeyTestResult(false, effectiveProvider, msg));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return Result<StoredAiKeyTestResult>.Success(
-                new StoredAiKeyTestResult(false, ai.Provider, ex.Message));
+                new StoredAiKeyTestResult(false, effectiveProvider, "Timeout ao validar autenticação no provider."));
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Result<StoredAiKeyTestResult>.Success(
+                new StoredAiKeyTestResult(false, effectiveProvider, ex.Message));
+        }
+
+        // Estágio 2: sonda real de Chat Completion
+        bool? chatOk = null;
+        long? latencyMs = null;
+
+        if (!string.IsNullOrWhiteSpace(ai.ChatModel))
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using var chatCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                chatCts.CancelAfter(TimeSpan.FromSeconds(20));
+
+                var chatUrl = $"{effectiveBaseUrl.TrimEnd('/')}/chat/completions";
+                using var req = new HttpRequestMessage(HttpMethod.Post, chatUrl);
+                if (!string.IsNullOrWhiteSpace(ai.ApiKey))
+                {
+                    try
+                    {
+                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ai.ApiKey);
+                    }
+                    catch (FormatException)
+                    {
+                        throw new InvalidOperationException("Formato inválido de API key (contém caracteres não permitidos no header HTTP).");
+                    }
+                }
+
+                var isOpenRouter = string.Equals(effectiveProvider, AIIntegrationSettings.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)
+                    || effectiveBaseUrl.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase);
+                if (isOpenRouter)
+                {
+                    var referer = string.IsNullOrWhiteSpace(ai.OpenRouterReferer)
+                        ? "https://discovery-rmm.local"
+                        : ai.OpenRouterReferer.Trim();
+                    var title = string.IsNullOrWhiteSpace(ai.OpenRouterTitle)
+                        ? "Discovery RMM"
+                        : ai.OpenRouterTitle.Trim();
+                    req.Headers.TryAddWithoutValidation("HTTP-Referer", referer);
+                    req.Headers.TryAddWithoutValidation("X-Title", title);
+                }
+
+                var useMaxCompletionTokens = !string.Equals(effectiveProvider, AIIntegrationSettings.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)
+                    && (ai.ChatModel.StartsWith("o1", StringComparison.OrdinalIgnoreCase)
+                        || ai.ChatModel.StartsWith("o3", StringComparison.OrdinalIgnoreCase)
+                        || ai.ChatModel.StartsWith("o4", StringComparison.OrdinalIgnoreCase)
+                        || ai.ChatModel.StartsWith("gpt-5", StringComparison.OrdinalIgnoreCase));
+
+                object payload = useMaxCompletionTokens
+                    ? new
+                    {
+                        model = ai.ChatModel,
+                        messages = new[] { new { role = "user", content = "Reply with OK" } },
+                        stream = false,
+                        max_completion_tokens = 16
+                    }
+                    : new
+                    {
+                        model = ai.ChatModel,
+                        messages = new[] { new { role = "user", content = "Reply with OK" } },
+                        stream = false,
+                        max_tokens = 16
+                    };
+
+                req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+                var client = httpClientFactory.CreateClient("AiChat");
+                using var response = await client.SendAsync(req, chatCts.Token);
+                sw.Stop();
+                latencyMs = sw.ElapsedMilliseconds;
+
+                var responseBody = await response.Content.ReadAsStringAsync(chatCts.Token);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    var detail = TryExtractProviderError(responseBody);
+                    var friendly = detail is not null
+                        ? $"Erro HTTP {(int)response.StatusCode}: {detail}"
+                        : $"Erro HTTP {(int)response.StatusCode} ({response.StatusCode}): {Truncate(responseBody, 200)}";
+                    return Result<StoredAiKeyTestResult>.Success(
+                        new StoredAiKeyTestResult(false, effectiveProvider, friendly, ai.ChatModel, latencyMs, ChatOk: false));
+                }
+
+                using var doc = JsonDocument.Parse(responseBody);
+                if (doc.RootElement.TryGetProperty("error", out var errorEl)
+                    && errorEl.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined)
+                {
+                    var detail = TryExtractErrorElement(errorEl) ?? Truncate(responseBody, 200);
+                    return Result<StoredAiKeyTestResult>.Success(
+                        new StoredAiKeyTestResult(false, effectiveProvider, detail, ai.ChatModel, latencyMs, ChatOk: false));
+                }
+
+                if (!doc.RootElement.TryGetProperty("choices", out var choicesEl)
+                    || choicesEl.ValueKind != JsonValueKind.Array
+                    || choicesEl.GetArrayLength() == 0)
+                {
+                    return Result<StoredAiKeyTestResult>.Success(
+                        new StoredAiKeyTestResult(false, effectiveProvider, "Resposta inválida do provider (sem choices).", ai.ChatModel, latencyMs, ChatOk: false));
+                }
+
+                chatOk = true;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                sw.Stop();
+                return Result<StoredAiKeyTestResult>.Success(
+                    new StoredAiKeyTestResult(false, effectiveProvider, "Timeout ao testar chat completion (20s).", ai.ChatModel, sw.ElapsedMilliseconds, ChatOk: false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                sw.Stop();
+                return Result<StoredAiKeyTestResult>.Success(
+                    new StoredAiKeyTestResult(false, effectiveProvider, Truncate(ex.Message, 200), ai.ChatModel, sw.ElapsedMilliseconds, ChatOk: false));
+            }
+        }
+
+        // Estágio 3: sonda de Embeddings (quando habilitado)
+        bool? embeddingOk = null;
+        string? embeddingError = null;
+
+        if (ai.EmbeddingEnabled && !string.IsNullOrWhiteSpace(ai.EmbeddingModel))
+        {
+            var embApiKey = !string.IsNullOrWhiteSpace(ai.EmbeddingApiKey) ? ai.EmbeddingApiKey : ai.ApiKey;
+            var embBaseUrl = !string.IsNullOrWhiteSpace(ai.EmbeddingBaseUrl) ? ai.EmbeddingBaseUrl : effectiveBaseUrl;
+            try
+            {
+                using var embCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                embCts.CancelAfter(TimeSpan.FromSeconds(15));
+                await embeddingProvider.GenerateQueryEmbeddingAsync("ping", ai.EmbeddingModel, embApiKey, embBaseUrl, embCts.Token);
+                embeddingOk = true;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                embeddingOk = false;
+                embeddingError = "Timeout ao testar embeddings (15s).";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                embeddingOk = false;
+                embeddingError = Truncate(ex.Message, 200);
+            }
+
+            if (embeddingOk == false && chatOk is null)
+            {
+                return Result<StoredAiKeyTestResult>.Success(
+                    new StoredAiKeyTestResult(false, effectiveProvider, embeddingError, ai.ChatModel, latencyMs, chatOk, embeddingOk, embeddingError));
+            }
+        }
+
+        return Result<StoredAiKeyTestResult>.Success(
+            new StoredAiKeyTestResult(true, effectiveProvider, null, ai.ChatModel, latencyMs, chatOk, embeddingOk, embeddingError));
     }
+
+    private static string? TryExtractProviderError(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("error", out var errorEl))
+                return TryExtractErrorElement(errorEl);
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
+    private static string? TryExtractErrorElement(JsonElement errorEl)
+    {
+        if (errorEl.ValueKind == JsonValueKind.Object
+            && errorEl.TryGetProperty("message", out var msgEl)
+            && msgEl.ValueKind == JsonValueKind.String)
+        {
+            return Truncate(msgEl.GetString() ?? string.Empty, 200);
+        }
+        if (errorEl.ValueKind == JsonValueKind.String)
+            return Truncate(errorEl.GetString() ?? string.Empty, 200);
+        return null;
+    }
+
+    private static string Truncate(string? value, int max)
+        => string.IsNullOrEmpty(value) ? string.Empty : (value.Length <= max ? value : value[..max] + "...");
 }
 
 internal static class BrandingPatchHelper

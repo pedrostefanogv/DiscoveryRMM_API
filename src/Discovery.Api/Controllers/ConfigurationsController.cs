@@ -769,6 +769,7 @@ public class ConfigurationsController(
         [FromBody] EmailTestSendRequest request,
         [FromServices] IEmailSender emailSender,
         [FromServices] IEmailSettingsResolver emailSettingsResolver,
+        [FromServices] IEmailOutboxService outboxService,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request?.To) || !EmailSettingsCatalog.IsValidAddress(request.To))
@@ -791,6 +792,15 @@ public class ConfigurationsController(
 
         // O roteador aplica test-mode e rate limit: o retorno já diz o transporte.
         var result = await emailSender.SendAsync(message, effective, ct);
+        try
+        {
+            await outboxService.RecordImmediateResultAsync(message, result, source: "test-send", ct: ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Falha ao registrar envio de teste no histórico de e-mail.");
+        }
+
         return Ok(result);
     }
 
@@ -897,6 +907,203 @@ public class ConfigurationsController(
         }
 
         return Ok(new { total = result.Count, items = result });
+    }
+
+    [HttpDelete("server/email/outbox")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Execute, ScopeSource.Global)]
+    public async Task<IActionResult> ClearEmailOutbox(
+        [FromServices] FileDropEmailSender fileDrop,
+        CancellationToken ct)
+    {
+        var deleted = await fileDrop.ClearAllAsync(ct);
+        return Ok(new { deleted });
+    }
+
+    [HttpPost("server/email/outbox/{id}/resend")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Execute, ScopeSource.Global)]
+    public async Task<IActionResult> ResendOutboxEmail(
+        string id,
+        [FromServices] FileDropEmailSender fileDrop,
+        [FromServices] IEmailSender emailSender,
+        [FromServices] IEmailSettingsResolver emailSettingsResolver,
+        [FromServices] IEmailOutboxService outboxService,
+        CancellationToken ct)
+    {
+        if (CheckEmailTestRateLimit("outbox-resend") is { } limited)
+            return limited;
+
+        var full = await fileDrop.ReadAsync(id);
+        if (full is null)
+            return NotFound(new { error = "Mensagem não encontrada na caixa de saída." });
+
+        var effective = await emailSettingsResolver.ResolveServerAsync(ct);
+
+        var toAddress = full.Metadata.To.Trim();
+        string? toDisplayName = null;
+        if (MimeKit.InternetAddressList.TryParse(full.Metadata.To, out var parsedList))
+        {
+            var mailbox = parsedList.Mailboxes.FirstOrDefault();
+            if (mailbox is not null && !string.IsNullOrWhiteSpace(mailbox.Address))
+            {
+                toAddress = mailbox.Address.Trim();
+                toDisplayName = string.IsNullOrWhiteSpace(mailbox.Name) ? null : mailbox.Name.Trim();
+            }
+        }
+
+        var msg = new EmailMessage(
+            To: toAddress,
+            Subject: full.Metadata.Subject,
+            HtmlBody: full.HtmlBody,
+            TextBody: full.TextBody,
+            FromAddress: effective.FromAddress,
+            FromName: effective.FromName,
+            ReplyTo: effective.ReplyTo,
+            ToDisplayName: toDisplayName);
+
+        var result = await emailSender.SendAsync(msg, effective, ct);
+        try
+        {
+            await outboxService.RecordImmediateResultAsync(msg, result, source: "filedrop-resend", ct: ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Falha ao registrar reenvio da caixa de saída no histórico.");
+        }
+
+        if (result.Sent && string.Equals(result.Transport, SmtpEmailSender.TransportName, StringComparison.OrdinalIgnoreCase))
+            await fileDrop.DeleteAsync(id, ct);
+
+        return Ok(result);
+    }
+
+    [HttpGet("server/email/history")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.View, ScopeSource.Global)]
+    public async Task<IActionResult> GetEmailHistory(
+        [FromQuery] int take,
+        [FromQuery] string? status,
+        [FromServices] IEmailOutboxService outboxService,
+        CancellationToken ct)
+    {
+        var bounded = Math.Clamp(take <= 0 ? 50 : take, 1, 200);
+        var history = await outboxService.ListHistoryAsync(bounded, status, ct);
+        return Ok(history);
+    }
+
+    [HttpPost("server/email/history/{id:guid}/retry")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.Execute, ScopeSource.Global)]
+    public async Task<IActionResult> RetryEmailHistory(
+        Guid id,
+        [FromServices] IEmailOutboxService outboxService,
+        CancellationToken ct)
+    {
+        if (CheckEmailTestRateLimit("history-retry") is { } limited)
+            return limited;
+
+        var updated = await outboxService.RetryAsync(id, ct);
+        if (updated is null)
+            return NotFound(new { error = "Registro de envio não encontrado." });
+
+        return Ok(updated);
+    }
+
+    [HttpPost("server/email/preview-template")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.View, ScopeSource.Global)]
+    public async Task<IActionResult> PreviewEmailTemplate(
+        [FromBody] EmailTemplatePreviewRequest? request,
+        [FromServices] IConfigurationResolver configResolver,
+        [FromServices] IEmailTemplateRenderer renderer,
+        CancellationToken ct)
+    {
+        var server = await configResolver.GetServerAsync();
+        BrandingSettings? branding = null;
+        if (BrandingSettingsValidator.TryParseAndNormalize(server.BrandingSettingsJson, out var parsedBranding, out _))
+            branding = parsedBranding;
+
+        var key = string.IsNullOrWhiteSpace(request?.TemplateKey) ? "ticket-created" : request.TemplateKey.Trim().ToLowerInvariant();
+        var (template, sampleData) = BuildSampleEmailTemplate(key, branding);
+        var (html, text) = renderer.RenderAsync(template, sampleData, branding, ct);
+
+        // Substitui assunto com os mesmos placeholders básicos
+        var renderedSubject = template.Subject;
+        foreach (var (k, v) in sampleData)
+            renderedSubject = renderedSubject.Replace($"{{{{{k}}}}}", v?.ToString() ?? string.Empty, StringComparison.Ordinal);
+
+        return Ok(new { templateKey = key, subject = renderedSubject, html, text });
+    }
+
+    private static (EmailTemplate Template, Dictionary<string, object?> Data) BuildSampleEmailTemplate(string key, BrandingSettings? branding)
+    {
+        var brandName = !string.IsNullOrWhiteSpace(branding?.ApplicationName)
+            ? branding!.ApplicationName!
+            : !string.IsNullOrWhiteSpace(branding?.CompanyName)
+                ? branding!.CompanyName!
+                : "Discovery RMM";
+
+        return key switch
+        {
+            "test" => (
+                new EmailTemplate(
+                    "Teste de envio de e-mail — {{brand.applicationName}}",
+                    "<p>Olá <strong>{{recipient.name}}</strong>,</p><p>Este é um e-mail de teste enviado pela configuração SMTP do servidor.</p><p>Se você o recebeu, a integração de e-mail está operacional.</p>",
+                    "Olá {{recipient.name}}, este é um e-mail de teste enviado pela configuração SMTP do servidor."),
+                new Dictionary<string, object?> { ["recipient.name"] = "Administrador", ["brand.applicationName"] = brandName }
+            ),
+        "ticket-updated" => (
+            new EmailTemplate(
+                "[Chamado #{{ticket.number}}] Atualização: {{ticket.title}}",
+                "<p>Olá <strong>{{recipient.name}}</strong>,</p><p>O chamado <strong>#{{ticket.number}} — {{ticket.title}}</strong> foi atualizado para o status <strong>{{ticket.status}}</strong>.</p><p><em>Comentário:</em> {{ticket.comment}}</p>",
+                "Chamado #{{ticket.number}} ({{ticket.title}}) atualizado para {{ticket.status}}: {{ticket.comment}}"),
+            new Dictionary<string, object?>
+            {
+                ["recipient.name"] = "Maria Silva",
+                ["ticket.number"] = "1042",
+                ["ticket.title"] = "Impressora fiscal sem comunicação",
+                ["ticket.status"] = "Em atendimento",
+                ["ticket.comment"] = "Driver reinstalado e fila reiniciada no PDV-03."
+            }
+        ),
+        "sensor-alert" => (
+            new EmailTemplate(
+                "[Alerta {{alert.severity}}] {{agent.hostname}}: {{sensor.name}}",
+                "<p>Um sensor entrou em estado crítico no dispositivo <strong>{{agent.hostname}}</strong>:</p><ul><li><strong>Sensor:</strong> {{sensor.name}}</li><li><strong>Valor atual:</strong> {{alert.value}}</li><li><strong>Cliente / Site:</strong> {{client.name}} / {{site.name}}</li></ul>",
+                "Alerta {{alert.severity}} em {{agent.hostname}}: {{sensor.name}} = {{alert.value}} ({{client.name}} / {{site.name}})"),
+            new Dictionary<string, object?>
+            {
+                ["alert.severity"] = "Crítico",
+                ["agent.hostname"] = "SRV-SQL-01",
+                ["sensor.name"] = "Uso de Disco (C:)",
+                ["alert.value"] = "96.4%",
+                ["client.name"] = "Empresa Exemplo",
+                ["site.name"] = "Matriz"
+            }
+        ),
+        "file-share" => (
+            new EmailTemplate(
+                "Arquivo compartilhado com você: {{file.name}}",
+                "<p>Olá,</p><p>Um arquivo seguro foi compartilhado com você:</p><p><strong>{{file.name}}</strong> ({{file.size}})</p><p>Validade do link: <strong>{{link.expiresAt}}</strong>.</p>",
+                "Arquivo compartilhado: {{file.name}} ({{file.size}}). Validade: {{link.expiresAt}}."),
+            new Dictionary<string, object?>
+            {
+                ["file.name"] = "Relatorio-Inventario-Mensal.pdf",
+                ["file.size"] = "2,4 MB",
+                ["link.expiresAt"] = "21/12/2026 18:00"
+            }
+        ),
+        _ => (
+            new EmailTemplate(
+                "[Chamado #{{ticket.number}}] Novo chamado aberto: {{ticket.title}}",
+                "<p>Olá <strong>{{recipient.name}}</strong>,</p><p>Seu chamado <strong>#{{ticket.number}}</strong> foi registrado com prioridade <strong>{{ticket.priority}}</strong>.</p><p>{{ticket.description}}</p>",
+                "Chamado #{{ticket.number}} registrado ({{ticket.priority}}): {{ticket.description}}"),
+            new Dictionary<string, object?>
+            {
+                ["recipient.name"] = "João Santos",
+                ["ticket.number"] = "1043",
+                ["ticket.title"] = "Lentidão ao acessar ERP",
+                ["ticket.priority"] = "Alta",
+                ["ticket.description"] = "Usuários do financeiro relatam timeout desde as 09:30."
+            }
+        ),
+        };
     }
 
     /// <summary>
@@ -1320,7 +1527,7 @@ public class ConfigurationsController(
     // ── AI Key Validation ─────────────────────────────────────────────────
 
     /// <summary>
-    /// Valida uma API key contra o provider (faz GET /models com Authorization Bearer).
+    /// Valida uma API key contra o provider (GET /auth/key no OpenRouter; GET /models nos demais provedores).
     /// </summary>
     [HttpPost("ai/validate-key")]
     [RequirePermission(ResourceType.ServerConfig, ActionType.Execute, ScopeSource.Global)]
@@ -1353,6 +1560,10 @@ public class ConfigurationsController(
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
         {
             return Ok(new { valid = false, provider, error = "Acesso negado (403). Verifique as permissões da API key." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Ok(new { valid = false, provider, error = ex.Message });
         }
         catch (Exception ex)
         {
@@ -1417,3 +1628,6 @@ public record EmailTestSendRequest(string? To, EmailSettingsDraft? Draft);
 
 /// <summary>Corpo da verificação de domínio (SPF/DKIM/DMARC).</summary>
 public record EmailVerifyDomainRequest(string? FromAddress, string? Selector);
+
+/// <summary>Corpo do preview de template de e-mail com branding.</summary>
+public record EmailTemplatePreviewRequest(string? TemplateKey);

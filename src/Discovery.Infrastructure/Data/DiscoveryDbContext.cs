@@ -186,6 +186,9 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<TicketChatMessage> TicketChatMessages => Set<TicketChatMessage>();
     public DbSet<TicketChatMessageAttachment> TicketChatMessageAttachments => Set<TicketChatMessageAttachment>();
 
+    // Fila persistente / histórico de envio de e-mails
+    public DbSet<EmailOutboxMessage> EmailOutboxMessages => Set<EmailOutboxMessage>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureDateTimeConversion(modelBuilder);
@@ -235,6 +238,22 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
 
         // Central de Arquivos S3 (managed_files, share/upload links, access logs)
         ConfigureFiles(modelBuilder);
+
+        modelBuilder.Entity<EmailOutboxMessage>(b =>
+        {
+            b.ToTable("email_outbox_messages");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.ToAddress).HasMaxLength(320).IsRequired();
+            b.Property(x => x.ToDisplayName).HasMaxLength(200);
+            b.Property(x => x.FromAddress).HasMaxLength(320);
+            b.Property(x => x.FromName).HasMaxLength(200);
+            b.Property(x => x.ReplyTo).HasMaxLength(320);
+            b.Property(x => x.Subject).HasMaxLength(500).IsRequired();
+            b.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            b.Property(x => x.Transport).HasMaxLength(32);
+            b.Property(x => x.MessageId).HasMaxLength(500);
+            b.Property(x => x.Source).HasMaxLength(64);
+        });
 
         // Fallback convention: ensure any entity/column not explicitly mapped also uses snake_case.
         ApplySnakeCaseFallback(modelBuilder);

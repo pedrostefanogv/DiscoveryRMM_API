@@ -717,12 +717,73 @@ public class AiModelCatalogService : IAiModelCatalogService
     public async Task<bool> ValidateApiKeyAsync(
         string provider, string baseUrl, string apiKey, CancellationToken ct = default)
     {
+        var trimmedKey = apiKey?.Trim();
+        var isOpenRouter = string.Equals(provider, AIIntegrationSettings.ProviderOpenRouter, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(baseUrl) && baseUrl.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase));
+        var isOllama = string.Equals(provider, AIIntegrationSettings.ProviderOllama, StringComparison.OrdinalIgnoreCase);
+
+        if (isOpenRouter)
+        {
+            var authUrl = $"{baseUrl.TrimEnd('/')}/auth/key";
+            using var request = new HttpRequestMessage(HttpMethod.Get, authUrl);
+            ApplyBearerAuth(request, trimmedKey);
+
+            using var response = await CreateHttpClient().SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (string.IsNullOrWhiteSpace(body))
+                throw new InvalidOperationException("Resposta inesperada do OpenRouter ao validar a API key.");
+
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (!doc.RootElement.TryGetProperty("data", out var data)
+                    || data.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidOperationException("Resposta inesperada do OpenRouter ao validar a API key.");
+                }
+
+                if (data.TryGetProperty("limit", out var limitEl)
+                    && limitEl.ValueKind == JsonValueKind.Number
+                    && data.TryGetProperty("limit_remaining", out var remEl)
+                    && remEl.ValueKind == JsonValueKind.Number
+                    && remEl.GetDecimal() <= 0)
+                {
+                    throw new InvalidOperationException("Créditos esgotados na API key do OpenRouter.");
+                }
+            }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException("Resposta inesperada do OpenRouter ao validar a API key.");
+            }
+
+            return true;
+        }
+
         var url = $"{baseUrl.TrimEnd('/')}/models";
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        var response = await CreateHttpClient().SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
+        using var modelsRequest = new HttpRequestMessage(HttpMethod.Get, url);
+        if (!isOllama || !string.IsNullOrWhiteSpace(trimmedKey))
+            ApplyBearerAuth(modelsRequest, trimmedKey);
+
+        using var modelsResponse = await CreateHttpClient().SendAsync(modelsRequest, ct);
+        modelsResponse.EnsureSuccessStatusCode();
         return true;
+    }
+
+    private static void ApplyBearerAuth(HttpRequestMessage request, string? apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return;
+
+        try
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("Formato inválido de API key (contém caracteres não permitidos no header HTTP).");
+        }
     }
 
     // ─── Fase 4: Rerank ──────────────────────────────────────────────────────

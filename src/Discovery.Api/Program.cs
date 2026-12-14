@@ -299,6 +299,8 @@ builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailDeliveryPolicy>(sp =>
 
 builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.EmailSenderRouter>();
 builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.EmailSecretCodec>();
+builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailOutboxService, Discovery.Infrastructure.Services.Email.EmailOutboxService>();
+builder.Services.AddHostedService<Discovery.Infrastructure.Services.Email.EmailOutboxBackgroundService>();
 
 // Opções de processo do subsistema de e-mail. O ContentRoot precisa vir do host:
 // sem ele o diretório da caixa de saída (caminho relativo no appsettings) cairia

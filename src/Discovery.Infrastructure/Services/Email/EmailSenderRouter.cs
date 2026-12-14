@@ -72,7 +72,8 @@ public sealed class EmailSenderRouter : IEmailSender
                     "Envio de e-mail via caixa de saída em arquivo ({Reason}). Destinatário original: {To}.",
                     reason, message.To);
 
-                return await _fileDrop.SendAsync(message, settings ?? EmailSettings.Default, ct).ConfigureAwait(false);
+                var dropResult = await _fileDrop.SendAsync(message, settings ?? EmailSettings.Default, ct).ConfigureAwait(false);
+                return dropResult with { FallbackReason = reason };
             }
 
             // Política de entrega (test-mode/rate-limit) garantidamente carregada

@@ -49,4 +49,4 @@ public sealed record EmailAttachment(string FileName, string ContentType, byte[]
 /// (timeout, 4xx do servidor) de falha definitiva (5xx, credencial recusada),
 /// para a fila de retry não insistir no que nunca vai passar.
 /// </summary>
-public sealed record EmailSendResult(bool Sent, string? Transport, string? MessageId, string? Error, bool Retryable);
+public sealed record EmailSendResult(bool Sent, string? Transport, string? MessageId, string? Error, bool Retryable, string? FallbackReason = null);

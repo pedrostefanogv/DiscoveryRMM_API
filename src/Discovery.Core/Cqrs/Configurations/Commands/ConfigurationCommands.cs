@@ -23,7 +23,15 @@ public sealed record ImportServerConfigurationCommand(Dictionary<string, object>
 /// <summary>Testa a API key de IA já armazenada (write-only) contra o provider configurado.</summary>
 public sealed record TestStoredAiKeyCommand : ICommand<Result<StoredAiKeyTestResult>>;
 
-public sealed record StoredAiKeyTestResult(bool Ok, string? Provider, string? Error);
+public sealed record StoredAiKeyTestResult(
+    bool Ok,
+    string? Provider,
+    string? Error,
+    string? Model = null,
+    long? LatencyMs = null,
+    bool? ChatOk = null,
+    bool? EmbeddingOk = null,
+    string? EmbeddingError = null);
 
 public sealed record ServerConfigurationImportResult(
     bool DryRun,

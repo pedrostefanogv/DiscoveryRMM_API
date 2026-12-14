@@ -141,11 +141,14 @@ public class ConfigurationService : IConfigurationService
 
             converted = ProtectPatchValue(key, converted);
 
-            // Blob de e-mail: normaliza, tira os segredos (que vão para coluna) e
-            // limpa o cache resolvido mais abaixo.
+            // Blob de e-mail: extrai eventuais segredos (password/apiToken) se não
+            // vierem como colunas explícitas, normaliza, tira os segredos do JSON
+            // e limpa o cache resolvido mais abaixo.
             if (prop.Name.Equals(nameof(ServerConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
                 && converted is string emailJson)
             {
+                await ApplyExtractedEmailSecretsFromJsonAsync(
+                    "Server", config.Id, config, emailJson, updates, blockedFields: null, updatedBy);
                 converted = PrepareEmailJsonForPersist(emailJson, isOverride: false);
             }
 
@@ -326,6 +329,7 @@ public class ConfigurationService : IConfigurationService
         // segredos de e-mail (o GET nunca os devolve), preserva os que já estavam
         // gravados — senão salvar a tela inteira apagaria a senha SMTP.
         PreserveEmailSecretsFrom(config, existing);
+        ApplyExtractedEmailSecretsForFullUpdate(config);
         config.EmailSettingsJson = PrepareEmailJsonForPersist(config.EmailSettingsJson, isOverride: true);
 
         ProtectSensitiveData(config);
@@ -395,6 +399,8 @@ public class ConfigurationService : IConfigurationService
             if (prop.Name.Equals(nameof(ClientConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
                 && converted is string emailJson)
             {
+                await ApplyExtractedEmailSecretsFromJsonAsync(
+                    "Client", config.Id, config, emailJson, updates, blockedFields, updatedBy);
                 converted = PrepareEmailJsonForPersist(emailJson, isOverride: true);
             }
 
@@ -521,6 +527,7 @@ public class ConfigurationService : IConfigurationService
         // Mesmo motivo do UpdateClientAsync: o GET não devolve segredos, então o
         // PUT não pode apagá-los por omissão.
         PreserveEmailSecretsFrom(config, existing);
+        ApplyExtractedEmailSecretsForFullUpdate(config);
         config.EmailSettingsJson = PrepareEmailJsonForPersist(config.EmailSettingsJson, isOverride: true);
 
         ProtectSensitiveData(config);
@@ -598,6 +605,8 @@ public class ConfigurationService : IConfigurationService
             if (prop.Name.Equals(nameof(SiteConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
                 && converted is string emailJson)
             {
+                await ApplyExtractedEmailSecretsFromJsonAsync(
+                    "Site", config.Id, config, emailJson, updates, blockedFields, updatedBy);
                 converted = PrepareEmailJsonForPersist(emailJson, isOverride: true);
             }
 
@@ -1377,6 +1386,115 @@ public class ConfigurationService : IConfigurationService
             : _secretProtector.IsProtected(incoming!.ToString()!)
                 ? incoming.ToString()
                 : _secretProtector.Protect(incoming.ToString()!);
+
+    /// <summary>
+    /// Extrai <c>password</c> e <c>apiToken</c> de um blob JSON de e-mail
+    /// (case-insensitive), ignorando nulos, vazios e sentinelas de máscara.
+    /// </summary>
+    private static (string? Password, string? ApiToken) ExtractEmailSecretsFromJson(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+            return (null, null);
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return (null, null);
+
+            string? password = null;
+            string? apiToken = null;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String)
+                    continue;
+                var val = prop.Value.GetString();
+                if (string.IsNullOrWhiteSpace(val) || SecretPlaceholders.Contains(val, StringComparer.Ordinal))
+                    continue;
+
+                if (string.Equals(prop.Name, "password", StringComparison.OrdinalIgnoreCase))
+                    password = val;
+                else if (string.Equals(prop.Name, "apiToken", StringComparison.OrdinalIgnoreCase))
+                    apiToken = val;
+            }
+            return (password, apiToken);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    private async Task ApplyExtractedEmailSecretsFromJsonAsync(
+        string scope,
+        Guid scopeEntityId,
+        object config,
+        string emailJson,
+        Dictionary<string, object> updates,
+        HashSet<string>? blockedFields,
+        string? updatedBy)
+    {
+        var (password, apiToken) = ExtractEmailSecretsFromJson(emailJson);
+
+        if (!string.IsNullOrWhiteSpace(password)
+            && !updates.Keys.Any(k => k.Equals(nameof(ServerConfiguration.EmailPasswordEncrypted), StringComparison.OrdinalIgnoreCase)))
+        {
+            var current = ReadEmailSecret(config, EmailSecretTarget.Password);
+            if (!IsEmailSecretUnchanged(password, current))
+            {
+                var newSecret = MergeEmailSecret(password, current);
+                if (blockedFields is not null)
+                    EnsureAllowedPatchValue(scope, nameof(ServerConfiguration.EmailPasswordEncrypted), newSecret, blockedFields);
+                WriteEmailSecret(config, EmailSecretTarget.Password, newSecret);
+                await _audit.LogChangeAsync(
+                    scope, scopeEntityId, nameof(ServerConfiguration.EmailPasswordEncrypted),
+                    MaskForAudit(nameof(ServerConfiguration.EmailPasswordEncrypted), current),
+                    MaskForAudit(nameof(ServerConfiguration.EmailPasswordEncrypted), newSecret),
+                    null, updatedBy);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(apiToken)
+            && !updates.Keys.Any(k => k.Equals(nameof(ServerConfiguration.EmailApiTokenEncrypted), StringComparison.OrdinalIgnoreCase)))
+        {
+            var current = ReadEmailSecret(config, EmailSecretTarget.ApiToken);
+            if (!IsEmailSecretUnchanged(apiToken, current))
+            {
+                var newSecret = MergeEmailSecret(apiToken, current);
+                if (blockedFields is not null)
+                    EnsureAllowedPatchValue(scope, nameof(ServerConfiguration.EmailApiTokenEncrypted), newSecret, blockedFields);
+                WriteEmailSecret(config, EmailSecretTarget.ApiToken, newSecret);
+                await _audit.LogChangeAsync(
+                    scope, scopeEntityId, nameof(ServerConfiguration.EmailApiTokenEncrypted),
+                    MaskForAudit(nameof(ServerConfiguration.EmailApiTokenEncrypted), current),
+                    MaskForAudit(nameof(ServerConfiguration.EmailApiTokenEncrypted), newSecret),
+                    null, updatedBy);
+            }
+        }
+    }
+
+    private static void ApplyExtractedEmailSecretsForFullUpdate(object config)
+    {
+        var json = config switch
+        {
+            ClientConfiguration c => c.EmailSettingsJson,
+            SiteConfiguration s => s.EmailSettingsJson,
+            _ => null,
+        };
+        var (password, apiToken) = ExtractEmailSecretsFromJson(json);
+
+        if (!string.IsNullOrWhiteSpace(password)
+            && IsEmailSecretUnchanged(ReadEmailSecret(config, EmailSecretTarget.Password), currentEncrypted: null))
+        {
+            WriteEmailSecret(config, EmailSecretTarget.Password, password);
+        }
+
+        if (!string.IsNullOrWhiteSpace(apiToken)
+            && IsEmailSecretUnchanged(ReadEmailSecret(config, EmailSecretTarget.ApiToken), currentEncrypted: null))
+        {
+            WriteEmailSecret(config, EmailSecretTarget.ApiToken, apiToken);
+        }
+    }
 
     /// <summary>
     /// Preserva ApiKey/EmbeddingApiKey já armazenados (cifrados) quando o patch não os

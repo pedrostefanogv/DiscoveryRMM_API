@@ -255,6 +255,50 @@ public sealed class FileDropEmailSender : IEmailSender
         return new EmailDropMessage(metadata, html, text, attachmentNames);
     }
 
+    /// <summary>Remove todos os arquivos .eml válidos da caixa de saída.</summary>
+    public Task<int> ClearAllAsync(CancellationToken ct = default)
+    {
+        var directory = _options.ResolveDropDirectory();
+        if (!Directory.Exists(directory))
+            return Task.FromResult(0);
+
+        var deleted = 0;
+        foreach (var filePath in Directory.EnumerateFiles(directory, "*.eml", SearchOption.TopDirectoryOnly))
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(filePath);
+            if (name is null || !DropFileIdPattern.IsMatch(name))
+                continue;
+
+            try
+            {
+                File.Delete(filePath);
+                deleted++;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Não foi possível remover o .eml {File} da caixa de saída.", name);
+            }
+        }
+
+        return Task.FromResult(deleted);
+    }
+
+    /// <summary>Remove um arquivo .eml específico da caixa de saída (validando o padrão do ID).</summary>
+    public Task<bool> DeleteAsync(string id, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(id) || !DropFileIdPattern.IsMatch(id))
+            return Task.FromResult(false);
+
+        var fullPath = Path.Combine(_options.ResolveDropDirectory(), id);
+        if (!File.Exists(fullPath))
+            return Task.FromResult(false);
+
+        File.Delete(fullPath);
+        return Task.FromResult(true);
+    }
+
     /// <summary>
     /// Retenção: mantém no máximo <see cref="EmailOptions.MaxDropFiles"/> arquivos.
     /// Roda a cada gravação para o diretório não crescer sem limite (é um diretório
