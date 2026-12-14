@@ -174,6 +174,13 @@ public sealed record UpdateUploadLinkRequest(
     string? RecipientEmail = null,
     FileLinkPasscodeMode? PasscodeMode = null);
 
+public sealed record SendUploadLinkEmailRequest(string? RecipientEmail = null);
+
+public sealed record SendUploadLinkEmailResponse(
+    bool Sent,
+    string Message,
+    string? RecipientEmail = null);
+
 public sealed record FileShareLinkDto(
     Guid Id,
     string ShortCode,

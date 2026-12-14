@@ -747,6 +747,56 @@ public sealed class FileLinkService(
         return await MapUploadLinkDtoAsync(link, ct);
     }
 
+    public async Task<SendUploadLinkEmailResponse> SendUploadLinkEmailAsync(
+        Guid id,
+        string? recipientEmailOverride,
+        string? actor,
+        string? publicBaseUrl = null,
+        CancellationToken ct = default)
+    {
+        var link = await db.FileUploadLinks.FirstOrDefaultAsync(l => l.Id == id, ct)
+            ?? throw new FileNotFoundException("Link de upload não encontrado.");
+
+        if (link.IsRevoked)
+            throw new InvalidOperationException("Este link foi revogado e não pode ser enviado por e-mail.");
+        if (link.IsDisabled)
+            throw new InvalidOperationException("Este link está desativado. Reative-o antes de enviar por e-mail.");
+        if (link.ExpiresAtUtc <= DateTime.UtcNow)
+            throw new InvalidOperationException("Este link está expirado. Atualize a validade antes de enviar por e-mail.");
+
+        var overrideEmail = NormalizeAndValidateRecipientEmail(recipientEmailOverride);
+        var targetEmail = !string.IsNullOrWhiteSpace(overrideEmail) ? overrideEmail : link.RecipientEmail;
+        if (string.IsNullOrWhiteSpace(targetEmail))
+            throw new InvalidOperationException("Informe o e-mail do destinatário para enviar a notificação.");
+
+        if (!string.IsNullOrWhiteSpace(overrideEmail) &&
+            !string.Equals(overrideEmail, link.RecipientEmail, StringComparison.OrdinalIgnoreCase))
+        {
+            link.RecipientEmail = overrideEmail;
+            link.OtpCodeHash = null;
+            link.OtpExpiresAtUtc = null;
+            await db.SaveChangesAsync(ct);
+        }
+
+        var (sent, message) = await SendLinkCreatedEmailAsync(
+            isUpload: true,
+            shortCode: link.ShortCode,
+            title: link.Title,
+            description: link.Description,
+            recipientEmail: targetEmail,
+            requirePasscode: link.RequirePasscode,
+            passcodeMode: link.PasscodeMode,
+            expiresAtUtc: link.ExpiresAtUtc,
+            clientId: link.ClientId,
+            siteId: link.SiteId,
+            shareLinkId: null,
+            uploadLinkId: link.Id,
+            publicBaseUrl: publicBaseUrl,
+            ct: ct);
+
+        return new SendUploadLinkEmailResponse(sent, message, targetEmail);
+    }
+
     private async Task<FileUploadLinkDto> MapUploadLinkDtoAsync(FileUploadLink link, CancellationToken ct)
     {
         return await Task.FromResult(new FileUploadLinkDto(
@@ -853,7 +903,7 @@ public sealed class FileLinkService(
         }
 
         var code = GenerateOtpCode();
-        var (sent, error) = await SendOtpEmailAsync(
+        var (sent, error, transport) = await SendOtpEmailAsync(
             isUpload: false,
             title: link.Title,
             recipientEmail: link.RecipientEmail,
@@ -876,7 +926,7 @@ public sealed class FileLinkService(
             ShareLinkId = link.Id,
             ClientIp = ip,
             UserAgent = userAgent,
-            DetailsJson = error is null ? null : JsonSerializer.Serialize(new { error }),
+            DetailsJson = JsonSerializer.Serialize(new { transport, error }),
             CreatedAt = now
         });
         await db.SaveChangesAsync(ct);
@@ -1143,7 +1193,7 @@ public sealed class FileLinkService(
         }
 
         var code = GenerateOtpCode();
-        var (sent, error) = await SendOtpEmailAsync(
+        var (sent, error, transport) = await SendOtpEmailAsync(
             isUpload: true,
             title: link.Title,
             recipientEmail: link.RecipientEmail,
@@ -1166,7 +1216,7 @@ public sealed class FileLinkService(
             UploadLinkId = link.Id,
             ClientIp = ip,
             UserAgent = userAgent,
-            DetailsJson = error is null ? null : JsonSerializer.Serialize(new { error }),
+            DetailsJson = JsonSerializer.Serialize(new { transport, error }),
             CreatedAt = now
         });
         await db.SaveChangesAsync(ct);
@@ -1942,7 +1992,7 @@ public sealed class FileLinkService(
         }
     }
 
-    private async Task<(bool Sent, string? Error)> SendOtpEmailAsync(
+    private async Task<(bool Sent, string? Error, string? Transport)> SendOtpEmailAsync(
         bool isUpload,
         string title,
         string recipientEmail,
@@ -1952,7 +2002,7 @@ public sealed class FileLinkService(
         CancellationToken ct)
     {
         if (emailSender is null || emailSettingsResolver is null)
-            return (false, "Serviço de envio de e-mail indisponível nesta instância.");
+            return (false, "Serviço de envio de e-mail indisponível nesta instância.", null);
 
         try
         {
@@ -2002,12 +2052,20 @@ public sealed class FileLinkService(
                 settings,
                 ct);
 
-            return (result.Sent, result.Error);
+            if (result.Sent && string.Equals(result.Transport, "file-drop", StringComparison.OrdinalIgnoreCase))
+            {
+                logger.LogWarning(
+                    "Código OTP gravado em file-drop (SMTP real não ocorreu) para {RecipientEmail}. Motivo: {Reason}",
+                    recipientEmail,
+                    result.FallbackReason ?? "envio desabilitado");
+            }
+
+            return (result.Sent, result.Error, result.Transport);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Falha ao enviar código OTP para {RecipientEmail}.", recipientEmail);
-            return (false, "Não foi possível enviar o código por e-mail.");
+            return (false, "Não foi possível enviar o código por e-mail.", null);
         }
     }
 }

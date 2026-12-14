@@ -1716,6 +1716,95 @@ public class ManagedFilesAndLinksTests
                 "admin"));
     }
 
+    [Test]
+    public async Task SendUploadLinkEmail_SendsAndPersistsOverride_AndRejectsInvalidStates()
+    {
+        await using var db = CreateDb();
+        var storage = new InMemoryStubStorage();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Jwt:Secret"] = "test-secret-key-for-send-email-tests-12345"
+        }).Build();
+        var emailSender = new StubEmailSender();
+        var emailResolver = new StubEmailSettingsResolver();
+        var templateRenderer = new Discovery.Infrastructure.Services.Email.EmailTemplateRenderer();
+
+        var linkService = new FileLinkService(
+            db,
+            new StubStorageFactory(storage),
+            config,
+            NullLogger<FileLinkService>.Instance,
+            notificationService: null,
+            emailSender: emailSender,
+            emailSettingsResolver: emailResolver,
+            emailTemplateRenderer: templateRenderer);
+
+        var upload = await linkService.CreateUploadLinkAsync(new CreateUploadLinkRequest(
+            Title: "Logs do Chamado",
+            Description: "Enviar logs",
+            ClientId: null,
+            SiteId: null,
+            TargetFolderPath: "/recebidos",
+            ExpiresAtUtc: DateTime.UtcNow.AddDays(2),
+            RequirePasscode: false,
+            Passcode: null,
+            AllowMultiple: true,
+            MaxFiles: 5,
+            MaxFileSizeBytes: 10_000_000,
+            MaxTotalSizeBytes: 50_000_000,
+            AllowedExtensions: null,
+            AllowedMimeTypes: null,
+            FileRetentionDays: 30,
+            NotifyOnUpload: true,
+            RecipientEmail: "inicial@empresa.com.br",
+            NotifyByEmail: false), "admin");
+
+        // 1. Envia para o e-mail ja cadastrado
+        var firstSend = await linkService.SendUploadLinkEmailAsync(upload.Id, null, "admin", "https://rmm.local");
+        Assert.Multiple(() =>
+        {
+            Assert.That(firstSend.Sent, Is.True);
+            Assert.That(firstSend.RecipientEmail, Is.EqualTo("inicial@empresa.com.br"));
+            Assert.That(emailSender.SentMessages, Has.Count.EqualTo(1));
+            Assert.That(emailSender.SentMessages[0].To, Is.EqualTo("inicial@empresa.com.br"));
+            Assert.That(emailSender.SentMessages[0].TextBody, Does.Contain($"https://rmm.local/download/upload/{upload.ShortCode}"));
+        });
+
+        var sentLog = await db.FileAccessLogs.FirstOrDefaultAsync(l => l.UploadLinkId == upload.Id && l.EventType == "upload_link_email_sent");
+        Assert.That(sentLog, Is.Not.Null);
+
+        // 2. Override atualiza RecipientEmail e envia para o novo endereco
+        var overrideSend = await linkService.SendUploadLinkEmailAsync(upload.Id, "novo@empresa.com.br", "admin", "https://rmm.local");
+        var entity = await db.FileUploadLinks.FirstAsync(l => l.Id == upload.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrideSend.Sent, Is.True);
+            Assert.That(overrideSend.RecipientEmail, Is.EqualTo("novo@empresa.com.br"));
+            Assert.That(entity.RecipientEmail, Is.EqualTo("novo@empresa.com.br"));
+            Assert.That(emailSender.SentMessages, Has.Count.EqualTo(2));
+            Assert.That(emailSender.SentMessages[1].To, Is.EqualTo("novo@empresa.com.br"));
+        });
+
+        // 3. Link desativado rejeita envio
+        await linkService.SetUploadLinkDisabledAsync(upload.Id, true, "admin");
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.SendUploadLinkEmailAsync(upload.Id, null, "admin"));
+
+        // 4. Link expirado rejeita envio
+        await linkService.SetUploadLinkDisabledAsync(upload.Id, false, "admin");
+        entity.ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-5);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.SendUploadLinkEmailAsync(upload.Id, null, "admin"));
+
+        // 5. Link revogado rejeita envio
+        entity.ExpiresAtUtc = DateTime.UtcNow.AddDays(1);
+        await db.SaveChangesAsync();
+        await linkService.RevokeUploadLinkAsync(upload.Id, "admin");
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await linkService.SendUploadLinkEmailAsync(upload.Id, null, "admin"));
+    }
+
     private sealed class StubEmailSender : IEmailSender
     {
         public bool ShouldFail { get; set; }

@@ -63,6 +63,13 @@ public interface IFileLinkService
         string? actor,
         CancellationToken ct = default);
 
+    Task<SendUploadLinkEmailResponse> SendUploadLinkEmailAsync(
+        Guid id,
+        string? recipientEmailOverride,
+        string? actor,
+        string? publicBaseUrl = null,
+        CancellationToken ct = default);
+
     Task<(Guid? ClientId, Guid? SiteId)?> GetUploadLinkScopeAsync(Guid id, CancellationToken ct = default);
 
     // ── Public: Share Links ──

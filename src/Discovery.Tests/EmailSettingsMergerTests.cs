@@ -672,6 +672,45 @@ public class EmailSettingsMergerTests
         });
     }
 
+    [Test]
+    public void FromPersistedJson_aceita_enum_security_como_string_e_como_numero()
+    {
+        const string jsonStringEnum = """
+            {"host": "smtp.purelymail.com", "port": 465, "enabled": true, "security": "SslOnConnect", "username": "tupa@pstefano.com.br", "fromAddress": "tupa@pstefano.com.br"}
+            """;
+        const string jsonNumericEnum = """
+            {"host": "smtp.purelymail.com", "port": 465, "enabled": true, "security": 3, "username": "tupa@pstefano.com.br", "fromAddress": "tupa@pstefano.com.br"}
+            """;
+
+        var fromString = EmailSettingsCatalog.FromPersistedJson(jsonStringEnum);
+        var fromNumber = EmailSettingsCatalog.FromPersistedJson(jsonNumericEnum);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fromString.Host, Is.EqualTo("smtp.purelymail.com"));
+            Assert.That(fromString.Port, Is.EqualTo(465));
+            Assert.That(fromString.Security, Is.EqualTo(EmailTransportSecurity.SslOnConnect));
+            Assert.That(fromString.Enabled, Is.True);
+            Assert.That(fromString.FromAddress, Is.EqualTo("tupa@pstefano.com.br"));
+
+            Assert.That(fromNumber.Host, Is.EqualTo("smtp.purelymail.com"));
+            Assert.That(fromNumber.Security, Is.EqualTo(EmailTransportSecurity.SslOnConnect));
+        });
+    }
+
+    [Test]
+    public void OverrideFromPersistedJson_aceita_enum_security_como_string()
+    {
+        var ov = EmailSettingsCatalog.OverrideFromPersistedJson("""{"security": "StartTls", "port": 587}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ov, Is.Not.Null);
+            Assert.That(ov!.Security, Is.EqualTo(EmailTransportSecurity.StartTls));
+            Assert.That(ov.Port, Is.EqualTo(587));
+        });
+    }
+
     // ── EmailOptions (defaults do appsettings) ────────────────────────────
 
     [Test]

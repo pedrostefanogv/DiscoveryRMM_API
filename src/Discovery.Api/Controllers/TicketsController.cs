@@ -837,10 +837,101 @@ public class TicketsController(
 
         var links = await fileLinkService.ListUploadLinksAsync(ticketId: id, ct: ct);
         if (!links.Any(l => l.Id == linkId))
-            return NotFound(new { error = "Link nÃ£o pertence a este chamado." });
+            return NotFound(new { error = "Link não pertence a este chamado." });
 
         await fileLinkService.RevokeUploadLinkAsync(linkId, Username, ct);
         return NoContent();
+    }
+
+    [HttpPatch("{id:guid}/upload-links/{linkId:guid}")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> UpdateUploadLink(
+        Guid id,
+        Guid linkId,
+        [FromBody] UpdateUploadLinkRequest request,
+        CancellationToken ct)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var links = await fileLinkService.ListUploadLinksAsync(ticketId: id, ct: ct);
+        if (!links.Any(l => l.Id == linkId))
+            return NotFound(new { error = "Link não pertence a este chamado." });
+
+        try
+        {
+            return Ok(await fileLinkService.UpdateUploadLinkAsync(linkId, request, Username, ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    [HttpPatch("{id:guid}/upload-links/{linkId:guid}/disable")]
+    [HttpPatch("{id:guid}/upload-links/{linkId:guid}/enable")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetUploadLinkDisabled(Guid id, Guid linkId, CancellationToken ct)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var links = await fileLinkService.ListUploadLinksAsync(ticketId: id, ct: ct);
+        if (!links.Any(l => l.Id == linkId))
+            return NotFound(new { error = "Link não pertence a este chamado." });
+
+        var disabled = Request.Path.Value?.EndsWith("/disable", StringComparison.OrdinalIgnoreCase) == true;
+        try
+        {
+            return Ok(await fileLinkService.SetUploadLinkDisabledAsync(linkId, disabled, Username, ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    [HttpPost("{id:guid}/upload-links/{linkId:guid}/send-email")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SendUploadLinkEmail(
+        Guid id,
+        Guid linkId,
+        [FromBody] SendUploadLinkEmailRequest? request,
+        CancellationToken ct)
+    {
+        if (!await CanAccessTicketAsync(id, ActionType.Edit, ct))
+            return NotFound();
+
+        var links = await fileLinkService.ListUploadLinksAsync(ticketId: id, ct: ct);
+        if (!links.Any(l => l.Id == linkId))
+            return NotFound(new { error = "Link não pertence a este chamado." });
+
+        try
+        {
+            var publicBaseUrl = $"{Request.Scheme}://{Request.Host}";
+            return Ok(await fileLinkService.SendUploadLinkEmailAsync(
+                linkId,
+                request?.RecipientEmail,
+                Username,
+                publicBaseUrl,
+                ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
     // â”€â”€ Anexos de COMENTÃRIO (nÃ­vel conversa) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

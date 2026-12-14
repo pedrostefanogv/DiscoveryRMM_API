@@ -508,6 +508,35 @@ public class ManagedFilesController(
         }
     }
 
+    [HttpPost("upload-links/{id:guid}/send-email")]
+    [RequirePermission(ResourceType.Files, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> SendUploadLinkEmail(
+        Guid id,
+        [FromBody] SendUploadLinkEmailRequest? request,
+        CancellationToken ct)
+    {
+        if (!await CanManageUploadLinkAsync(id, ct)) return Forbid();
+
+        try
+        {
+            var publicBaseUrl = $"{Request.Scheme}://{Request.Host}";
+            return Ok(await linkService.SendUploadLinkEmailAsync(
+                id,
+                request?.RecipientEmail,
+                CurrentUser,
+                publicBaseUrl,
+                ct));
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(new { error = "Link não encontrado." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
     private async Task<bool> CanManageUploadLinkAsync(Guid id, CancellationToken ct)
     {
         var scope = await linkService.GetUploadLinkScopeAsync(id, ct);
