@@ -34,11 +34,22 @@ public sealed record GetAutomationScriptConsumeQuery(
     string? CorrelationId = null
 ) : IQuery<Result<AutomationScriptConsumeDto>>;
 
-public sealed record GetAvailableScriptCustomFieldsQuery(Guid? ScriptId = null)
-    : IQuery<Result<IReadOnlyList<AvailableScriptCustomFieldDto>>>;
+public sealed record GetAvailableScriptCustomFieldsQuery(
+    Guid? ScriptId = null,
+    string? Cursor = null,
+    int Limit = 15,
+    string? Search = null,
+    string? Capability = null,
+    bool BoundOnly = false)
+    : IQuery<Result<CursorPageDto<AvailableScriptCustomFieldDto>>>;
 
-public sealed record GetScriptExecutionHistoryQuery(Guid ScriptId, int Limit = 50)
-    : IQuery<Result<IReadOnlyList<ScriptExecutionHistoryItemDto>>>;
+public sealed record GetScriptExecutionHistoryQuery(
+    Guid ScriptId,
+    string? Cursor = null,
+    int Limit = 15,
+    AutomationExecutionStatus? Status = null,
+    string? Search = null)
+    : IQuery<Result<CursorPageDto<ScriptExecutionHistoryItemDto>>>;
 
 public sealed record GetScriptTestResultQuery(Guid CommandId, Guid? ScriptId = null)
     : IQuery<Result<TestAutomationScriptResultDto>>;

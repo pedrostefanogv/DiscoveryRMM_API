@@ -282,13 +282,16 @@ public static class CursorPaginationHelper
         var targetCreatedAt = Expression.Constant(cursorCreatedAtUtc.Value, typeof(DateTime));
         var targetId = Expression.Constant(cursorId.Value, typeof(Guid));
         var param = createdAtSelector.Parameters[0];
+        var idBody = idSelector.Parameters[0] == param
+            ? idSelector.Body
+            : new ParameterRebinder(idSelector.Parameters[0], param).Visit(idSelector.Body);
 
         // createdAt < targetCreatedAt
         var createdAtLess = Expression.LessThan(createdAtSelector.Body, targetCreatedAt);
 
         // createdAt == targetCreatedAt AND id < targetId
         var createdAtEqual = Expression.Equal(createdAtSelector.Body, targetCreatedAt);
-        var idLess = Expression.LessThan(idSelector.Body, targetId);
+        var idLess = Expression.LessThan(idBody, targetId);
         var createdAtEqualAndIdLess = Expression.AndAlso(createdAtEqual, idLess);
 
         var predicate = Expression.Lambda<Func<T, bool>>(

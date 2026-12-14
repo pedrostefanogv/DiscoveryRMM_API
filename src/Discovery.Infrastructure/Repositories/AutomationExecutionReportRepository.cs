@@ -189,6 +189,34 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             .ToListAsync();
     }
 
+    public async Task<IReadOnlyList<AutomationExecutionReport>> GetPageByTaskIdAsync(
+        Guid taskId,
+        string? cursor,
+        int limit,
+        AutomationExecutionStatus? status = null,
+        CancellationToken cancellationToken = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        var query = _db.AutomationExecutionReports
+            .AsNoTracking()
+            .Where(x => x.TaskId == taskId);
+
+        if (status.HasValue)
+            query = query.Where(x => x.Status == status.Value);
+
+        if (CursorPaginationHelper.TryDecodeCreatedAtCursor(cursor, out var cursorCreatedAt, out var cursorId))
+        {
+            query = CursorPaginationHelper.ApplyCreatedAtCursor(
+                query, cursorCreatedAt, cursorId, x => x.CreatedAt, x => x.Id);
+        }
+
+        return await query
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.Id)
+            .Take(safeLimit + 1)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<AutomationExecutionReport>> GetByScriptIdAsync(Guid scriptId, int limit = 100)
     {
         var safeLimit = Math.Clamp(limit, 1, 500);
@@ -198,6 +226,48 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
             .OrderByDescending(x => x.CreatedAt)
             .Take(safeLimit)
             .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<AutomationExecutionReport>> GetPageByScriptIdAsync(
+        Guid scriptId,
+        string? cursor,
+        int limit,
+        AutomationExecutionStatus? status = null,
+        string? agentSearch = null,
+        CancellationToken cancellationToken = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        var query = _db.AutomationExecutionReports
+            .AsNoTracking()
+            .Where(x => x.ScriptId == scriptId);
+
+        if (status.HasValue)
+            query = query.Where(x => x.Status == status.Value);
+
+        if (!string.IsNullOrWhiteSpace(agentSearch))
+        {
+            var term = agentSearch.Trim().ToLowerInvariant();
+            var matchingAgentIds = _db.Agents
+                .AsNoTracking()
+                .Where(a =>
+                    a.Hostname.ToLower().Contains(term) ||
+                    (a.DisplayName != null && a.DisplayName.ToLower().Contains(term)))
+                .Select(a => a.Id);
+
+            query = query.Where(x => matchingAgentIds.Contains(x.AgentId));
+        }
+
+        if (CursorPaginationHelper.TryDecodeCreatedAtCursor(cursor, out var cursorCreatedAt, out var cursorId))
+        {
+            query = CursorPaginationHelper.ApplyCreatedAtCursor(
+                query, cursorCreatedAt, cursorId, x => x.CreatedAt, x => x.Id);
+        }
+
+        return await query
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.Id)
+            .Take(safeLimit + 1)
+            .ToListAsync(cancellationToken);
     }
 
     public async Task UpsertPolicyExecutionAsync(

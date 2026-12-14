@@ -109,6 +109,7 @@ public class AutomationTaskExecutionDto
     public Guid Id { get; set; }
     public Guid? CommandId { get; set; }
     public Guid AgentId { get; set; }
+    public string? AgentHostname { get; set; }
     public string SourceType { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public string? CorrelationId { get; set; }

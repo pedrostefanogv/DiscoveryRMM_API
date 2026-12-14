@@ -60,9 +60,17 @@ public class AutomationTasksController(IMediator mediator) : ControllerBase
 
     [HttpGet("{id:guid}/executions")]
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
-    public async Task<IActionResult> GetExecutions(Guid id, [FromQuery] int limit = 50)
+    public async Task<IActionResult> GetExecutions(
+        Guid id,
+        [FromQuery] string? cursor = null,
+        [FromQuery] int limit = 15,
+        [FromQuery] AutomationExecutionStatus? status = null)
     {
-        var result = await mediator.Send(new GetAutomationTaskExecutionsQuery(id, Math.Clamp(limit, 1, 500)));
+        var result = await mediator.Send(new GetAutomationTaskExecutionsQuery(
+            id,
+            cursor,
+            Math.Clamp(limit, 1, 200),
+            status));
         return result.Match<IActionResult>(success: Ok, failure: MapFailure);
     }
 

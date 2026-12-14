@@ -127,9 +127,21 @@ public class AutomationScriptsController(IMediator mediator) : ControllerBase
     /// </summary>
     [HttpGet("available-custom-fields")]
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
-    public async Task<IActionResult> GetAvailableCustomFields([FromQuery] Guid? scriptId = null)
+    public async Task<IActionResult> GetAvailableCustomFields(
+        [FromQuery] Guid? scriptId = null,
+        [FromQuery] string? cursor = null,
+        [FromQuery] int limit = 15,
+        [FromQuery] string? search = null,
+        [FromQuery] string? capability = null,
+        [FromQuery] bool boundOnly = false)
     {
-        var result = await mediator.Send(new GetAvailableScriptCustomFieldsQuery(scriptId));
+        var result = await mediator.Send(new GetAvailableScriptCustomFieldsQuery(
+            scriptId,
+            cursor,
+            Math.Clamp(limit, 1, 200),
+            search,
+            capability,
+            boundOnly));
         return result.Match<IActionResult>(success: Ok, failure: MapFailure);
     }
 
@@ -138,9 +150,19 @@ public class AutomationScriptsController(IMediator mediator) : ControllerBase
     /// </summary>
     [HttpGet("{id:guid}/executions")]
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
-    public async Task<IActionResult> GetExecutions(Guid id, [FromQuery] int limit = 50)
+    public async Task<IActionResult> GetExecutions(
+        Guid id,
+        [FromQuery] string? cursor = null,
+        [FromQuery] int limit = 15,
+        [FromQuery] AutomationExecutionStatus? status = null,
+        [FromQuery] string? search = null)
     {
-        var result = await mediator.Send(new GetScriptExecutionHistoryQuery(id, Math.Clamp(limit, 1, 200)));
+        var result = await mediator.Send(new GetScriptExecutionHistoryQuery(
+            id,
+            cursor,
+            Math.Clamp(limit, 1, 200),
+            status,
+            search));
         return result.Match<IActionResult>(success: Ok, failure: MapFailure);
     }
 

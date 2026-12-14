@@ -8,6 +8,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
+using Discovery.Infrastructure.Data;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -122,23 +123,41 @@ public sealed class GetAutomationTaskAuditQueryHandler(IAutomationTaskService sv
 
 public sealed class GetAutomationTaskExecutionsQueryHandler(
     IAutomationTaskService taskService,
-    IAutomationExecutionReportRepository reportRepo) : IRequestHandler<GetAutomationTaskExecutionsQuery, Result<IReadOnlyList<AutomationTaskExecutionDto>>>
+    IAutomationExecutionReportRepository reportRepo,
+    DiscoveryDbContext? db = null) : IRequestHandler<GetAutomationTaskExecutionsQuery, Result<CursorPageDto<AutomationTaskExecutionDto>>>
 {
-    public async Task<Result<IReadOnlyList<AutomationTaskExecutionDto>>> Handle(GetAutomationTaskExecutionsQuery q, CancellationToken ct)
+    public async Task<Result<CursorPageDto<AutomationTaskExecutionDto>>> Handle(GetAutomationTaskExecutionsQuery q, CancellationToken ct)
     {
         var task = await taskService.GetByIdAsync(q.Id, includeInactive: true, ct);
         if (task is null)
-            return Result<IReadOnlyList<AutomationTaskExecutionDto>>.Failure(Error.NotFound($"Task {q.Id} not found"));
+            return Result<CursorPageDto<AutomationTaskExecutionDto>>.Failure(Error.NotFound($"Task {q.Id} not found"));
 
-        var items = await reportRepo.GetByTaskIdAsync(q.Id, q.Limit);
-        var dtos = items.Select(e =>
+        var safeLimit = Math.Clamp(q.Limit, 1, 200);
+        var items = await reportRepo.GetPageByTaskIdAsync(q.Id, q.Cursor, safeLimit, q.Status, ct);
+        var slice = CursorPaginationHelper.SlicePage(items, safeLimit);
+
+        var hostnamesById = new Dictionary<Guid, string>();
+        if (db is not null && slice.Page.Count > 0)
+        {
+            var agentIds = slice.Page.Select(e => e.AgentId).Distinct().ToList();
+            var rows = await db.Agents.AsNoTracking()
+                .Where(a => agentIds.Contains(a.Id))
+                .Select(a => new { a.Id, a.Hostname })
+                .ToListAsync(ct);
+            foreach (var row in rows)
+                hostnamesById[row.Id] = row.Hostname;
+        }
+
+        var dtos = slice.Page.Select(e =>
         {
             var (skipReason, decidedBy) = ExtractWingetDecision(e.ResultMetadataJson);
+            hostnamesById.TryGetValue(e.AgentId, out var hostname);
             return new AutomationTaskExecutionDto
             {
                 Id = e.Id,
                 CommandId = e.CommandId,
                 AgentId = e.AgentId,
+                AgentHostname = hostname,
                 SourceType = e.SourceType.ToString(),
                 Status = e.Status.ToString(),
                 CorrelationId = e.CorrelationId,
@@ -152,7 +171,18 @@ public sealed class GetAutomationTaskExecutionsQueryHandler(
             };
         }).ToList();
 
-        return Result<IReadOnlyList<AutomationTaskExecutionDto>>.Success(dtos);
+        var nextCursor = slice.HasMore && slice.LastItem is not null
+            ? CursorPaginationHelper.EncodeCreatedAtCursor(slice.LastItem.CreatedAt, slice.LastItem.Id)
+            : null;
+
+        return Result<CursorPageDto<AutomationTaskExecutionDto>>.Success(
+            new CursorPageDto<AutomationTaskExecutionDto>(
+                dtos.AsReadOnly(),
+                dtos.Count,
+                q.Cursor,
+                nextCursor,
+                slice.HasMore,
+                safeLimit));
     }
 
     /// <summary>

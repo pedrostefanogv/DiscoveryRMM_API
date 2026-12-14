@@ -17,17 +17,19 @@ namespace Discovery.Infrastructure.Cqrs.AutomationScripts;
 
 public sealed class GetAvailableScriptCustomFieldsQueryHandler(
     ICustomFieldService customFieldService,
-    DiscoveryDbContext db) : IRequestHandler<GetAvailableScriptCustomFieldsQuery, Result<IReadOnlyList<AvailableScriptCustomFieldDto>>>
+    DiscoveryDbContext db) : IRequestHandler<GetAvailableScriptCustomFieldsQuery, Result<CursorPageDto<AvailableScriptCustomFieldDto>>>
 {
-    public async Task<Result<IReadOnlyList<AvailableScriptCustomFieldDto>>> Handle(
+    public async Task<Result<CursorPageDto<AvailableScriptCustomFieldDto>>> Handle(
         GetAvailableScriptCustomFieldsQuery q,
         CancellationToken ct)
     {
+        var safeLimit = Math.Clamp(q.Limit, 1, 200);
         var defs = await customFieldService.GetDefinitionsAsync(null, includeInactive: false, ct);
         var scriptEligible = defs
             .Where(d => d.ScopeType is CustomFieldScopeType.Agent or CustomFieldScopeType.Client or CustomFieldScopeType.Site)
             .OrderBy(d => d.ScopeType)
             .ThenBy(d => d.Label)
+            .ThenBy(d => d.Id)
             .ToList();
 
         var bindingsByDef = new Dictionary<Guid, CustomFieldExecutionAccess>();
@@ -42,7 +44,10 @@ public sealed class GetAvailableScriptCustomFieldsQueryHandler(
                 bindingsByDef[b.DefinitionId] = b;
         }
 
-        var items = scriptEligible.Select(d =>
+        var search = q.Search?.Trim();
+        var capability = q.Capability?.Trim().ToLowerInvariant();
+
+        var filtered = scriptEligible.Select(d =>
         {
             bindingsByDef.TryGetValue(d.Id, out var binding);
             return new AvailableScriptCustomFieldDto
@@ -61,9 +66,40 @@ public sealed class GetAvailableScriptCustomFieldsQueryHandler(
                 BoundCanRead = binding?.CanRead ?? false,
                 BoundCanWrite = binding?.CanWrite ?? false
             };
-        }).ToList().AsReadOnly();
+        }).Where(item =>
+        {
+            if (capability == "read" && (!item.AllowRuntimeRead || item.IsSecret))
+                return false;
+            if (capability == "write" && !item.AllowAgentWrite)
+                return false;
+            if (q.BoundOnly && !item.IsBoundToScript)
+                return false;
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var matches = item.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
+                    || item.Label.Contains(search, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(item.Description) && item.Description.Contains(search, StringComparison.OrdinalIgnoreCase));
+                if (!matches) return false;
+            }
+            return true;
+        }).ToList();
 
-        return Result<IReadOnlyList<AvailableScriptCustomFieldDto>>.Success(items);
+        CursorPaginationHelper.TryDecodeIndexCursor(q.Cursor, out var startIndex);
+        if (startIndex < 0) startIndex = 0;
+        var pageItems = filtered.Skip(startIndex).Take(safeLimit).ToList();
+        var hasMore = startIndex + pageItems.Count < filtered.Count;
+        var nextCursor = hasMore
+            ? CursorPaginationHelper.EncodeIndexCursor(startIndex + pageItems.Count)
+            : null;
+
+        return Result<CursorPageDto<AvailableScriptCustomFieldDto>>.Success(
+            new CursorPageDto<AvailableScriptCustomFieldDto>(
+                pageItems.AsReadOnly(),
+                pageItems.Count,
+                q.Cursor,
+                nextCursor,
+                hasMore,
+                safeLimit));
     }
 }
 
@@ -72,44 +108,72 @@ public sealed class GetScriptExecutionHistoryQueryHandler(
     IAutomationExecutionReportRepository reportRepo,
     IAgentRepository agentRepo,
     ISiteRepository siteRepo,
-    IScopeContext? scopeContext = null) : IRequestHandler<GetScriptExecutionHistoryQuery, Result<IReadOnlyList<ScriptExecutionHistoryItemDto>>>
+    IScopeContext? scopeContext = null,
+    DiscoveryDbContext? db = null) : IRequestHandler<GetScriptExecutionHistoryQuery, Result<CursorPageDto<ScriptExecutionHistoryItemDto>>>
 {
-    public async Task<Result<IReadOnlyList<ScriptExecutionHistoryItemDto>>> Handle(
+    public async Task<Result<CursorPageDto<ScriptExecutionHistoryItemDto>>> Handle(
         GetScriptExecutionHistoryQuery q,
         CancellationToken ct)
     {
         var script = await scriptService.GetByIdAsync(q.ScriptId, includeInactive: true, ct);
         if (script is null)
-            return Result<IReadOnlyList<ScriptExecutionHistoryItemDto>>.Failure(Error.NotFound($"Script {q.ScriptId} not found"));
+            return Result<CursorPageDto<ScriptExecutionHistoryItemDto>>.Failure(Error.NotFound($"Script {q.ScriptId} not found"));
 
-        var reports = await reportRepo.GetByScriptIdAsync(q.ScriptId, Math.Clamp(q.Limit, 1, 200));
-        if (reports.Count == 0)
-            return Result<IReadOnlyList<ScriptExecutionHistoryItemDto>>.Success([]);
+        var safeLimit = Math.Clamp(q.Limit, 1, 200);
+        var reports = await reportRepo.GetPageByScriptIdAsync(q.ScriptId, q.Cursor, safeLimit, q.Status, q.Search, ct);
+        var slice = CursorPaginationHelper.SlicePage(reports, safeLimit);
+
+        if (slice.Page.Count == 0)
+        {
+            return Result<CursorPageDto<ScriptExecutionHistoryItemDto>>.Success(
+                new CursorPageDto<ScriptExecutionHistoryItemDto>([], 0, q.Cursor, null, false, safeLimit));
+        }
 
         UserScopeAccess? access = null;
         if (scopeContext is not null && scopeContext.UserId.HasValue)
             access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
 
-        var agentIds = reports.Select(r => r.AgentId).Distinct().ToList();
+        var agentIds = slice.Page.Select(r => r.AgentId).Distinct().ToList();
         var agentsById = new Dictionary<Guid, Agent>();
         var sitesById = new Dictionary<Guid, Site>();
 
-        foreach (var aid in agentIds)
+        if (db is not null)
         {
-            var ag = await agentRepo.GetByIdAsync(aid);
-            if (ag is not null)
+            var agentRows = await db.Agents.AsNoTracking()
+                .Where(a => agentIds.Contains(a.Id))
+                .ToListAsync(ct);
+            foreach (var ag in agentRows)
+                agentsById[ag.Id] = ag;
+
+            var siteIds = agentRows.Select(a => a.SiteId).Distinct().ToList();
+            if (siteIds.Count > 0)
             {
-                agentsById[aid] = ag;
-                if (!sitesById.ContainsKey(ag.SiteId))
+                var siteRows = await db.Sites.AsNoTracking()
+                    .Where(s => siteIds.Contains(s.Id))
+                    .ToListAsync(ct);
+                foreach (var site in siteRows)
+                    sitesById[site.Id] = site;
+            }
+        }
+        else
+        {
+            foreach (var aid in agentIds)
+            {
+                var ag = await agentRepo.GetByIdAsync(aid);
+                if (ag is not null)
                 {
-                    var site = await siteRepo.GetByIdAsync(ag.SiteId);
-                    if (site is not null) sitesById[ag.SiteId] = site;
+                    agentsById[aid] = ag;
+                    if (!sitesById.ContainsKey(ag.SiteId))
+                    {
+                        var site = await siteRepo.GetByIdAsync(ag.SiteId);
+                        if (site is not null) sitesById[ag.SiteId] = site;
+                    }
                 }
             }
         }
 
-        var items = new List<ScriptExecutionHistoryItemDto>(reports.Count);
-        foreach (var r in reports)
+        var items = new List<ScriptExecutionHistoryItemDto>(slice.Page.Count);
+        foreach (var r in slice.Page)
         {
             agentsById.TryGetValue(r.AgentId, out var ag);
             if (access is not null && ag is not null)
@@ -139,7 +203,18 @@ public sealed class GetScriptExecutionHistoryQueryHandler(
             });
         }
 
-        return Result<IReadOnlyList<ScriptExecutionHistoryItemDto>>.Success(items.AsReadOnly());
+        var nextCursor = slice.HasMore && slice.LastItem is not null
+            ? CursorPaginationHelper.EncodeCreatedAtCursor(slice.LastItem.CreatedAt, slice.LastItem.Id)
+            : null;
+
+        return Result<CursorPageDto<ScriptExecutionHistoryItemDto>>.Success(
+            new CursorPageDto<ScriptExecutionHistoryItemDto>(
+                items.AsReadOnly(),
+                items.Count,
+                q.Cursor,
+                nextCursor,
+                slice.HasMore,
+                safeLimit));
     }
 }
 
