@@ -41,7 +41,8 @@ public sealed class AgentMaintenanceExpirationJob : IJob
                     Enabled: false,
                     Reason: "Expiração automática da manutenção programada",
                     UntilUtc: null,
-                    ChangedByUserId: Guid.Empty),
+                    ChangedByUserId: Guid.Empty,
+                    SkipAuthorization: true),
                 ct);
 
             if (result.IsSuccess)

@@ -310,6 +310,41 @@ public class AgentMaintenanceTests
         Assert.That(ids, Is.EqualTo(new[] { expired.Id }));
     }
 
+    [Test]
+    public async Task SetScopeMaintenance_RespectsSkipAuthorizationForSystemJobs()
+    {
+        await using var db = CreateDb();
+        var client = new Client { Id = Guid.NewGuid(), Name = "SysClient", IsActive = true };
+        var site = new Site { Id = Guid.NewGuid(), ClientId = client.Id, Name = "SysSite", IsActive = true };
+        var agent = new Agent { Id = Guid.NewGuid(), SiteId = site.Id, Hostname = "SYS-1", MaintenanceEnabled = true };
+        db.Clients.Add(client);
+        db.Sites.Add(site);
+        db.Agents.Add(agent);
+        await db.SaveChangesAsync();
+
+        var handler = new SetScopeMaintenanceCommandHandler(
+            new TestAgentRepo(db),
+            new SiteRepository(db),
+            new ClientRepository(db),
+            new RecordingMessaging(),
+            new RecordingSyncQueue(),
+            new AuthAuditLogRepository(db),
+            new DenyAllScopeContext(),
+            NullLogger<SetScopeMaintenanceCommandHandler>.Instance);
+
+        var denied = await handler.Handle(
+            new SetScopeMaintenanceCommand("Bulk", null, [agent.Id], false, "Expiração", SkipAuthorization: false),
+            CancellationToken.None);
+        Assert.That(denied.IsFailure, Is.True);
+        Assert.That(denied.Errors[0].Code, Is.EqualTo("Forbidden"));
+
+        var allowed = await handler.Handle(
+            new SetScopeMaintenanceCommand("Bulk", null, [agent.Id], false, "Expiração", SkipAuthorization: true),
+            CancellationToken.None);
+        Assert.That(allowed.IsSuccess, Is.True);
+        Assert.That(allowed.Value!.AffectedCount, Is.EqualTo(1));
+    }
+
     private sealed class TestAgentRepo(DiscoveryDbContext db) : AgentRepository(db), IAgentRepository
     {
         Task IAgentRepository.SetMaintenanceAsync(Guid id, bool enabled, string? reason, DateTime? untilUtc, Guid changedByUserId)
@@ -417,6 +452,18 @@ public class AgentMaintenanceTests
             => Task.FromResult(new UserScopeAccess { HasGlobalAccess = true });
         public Task<bool> HasGlobalAccessAsync(ResourceType resource, ActionType action)
             => Task.FromResult(true);
+    }
+
+    private sealed class DenyAllScopeContext : IScopeContext
+    {
+        public Guid? UserId => null;
+        public Guid? ResolvedClientId { get; set; }
+        public Guid? ResolvedSiteId { get; set; }
+        public void SetUserId(Guid uid) { }
+        public Task<UserScopeAccess> GetAccessAsync(ResourceType resource, ActionType action)
+            => Task.FromResult(new UserScopeAccess { HasGlobalAccess = false });
+        public Task<bool> HasGlobalAccessAsync(ResourceType resource, ActionType action)
+            => Task.FromResult(false);
     }
 
     private sealed class NoopTlsProbe : IAgentTlsCertificateProbe

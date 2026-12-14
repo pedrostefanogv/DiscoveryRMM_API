@@ -159,10 +159,11 @@ public sealed class RunAutomationTaskCommandHandler(
     }
 
     /// <summary>
-    /// Monta o comando winget. Se o catálogo tiver switches silenciosos, anexa via --custom
-    /// (adiciona aos switches padrão do winget, preservando --accept-*-agreements).
+    /// Monta o comando winget. Resolve o executável mesmo sob NT AUTHORITY\SYSTEM
+    /// (Sessão 0), onde o alias de %LOCALAPPDATA%\Microsoft\WindowsApps não está no PATH,
+    /// e anexa switches silenciosos do catálogo via --custom.
     /// </summary>
-    private static async Task<string> BuildWingetPayloadAsync(IAppPackageRepository appPackageRepo, string packageId, string operation, CancellationToken ct)
+    internal static async Task<string> BuildWingetPayloadAsync(IAppPackageRepository appPackageRepo, string packageId, string operation, CancellationToken ct)
     {
         var silentSwitches = await ResolveSilentSwitchesAsync(appPackageRepo, AppInstallationType.Winget, packageId, ct);
 
@@ -175,12 +176,27 @@ public sealed class RunAutomationTaskCommandHandler(
             ? string.Empty
             : $" --custom \"{switches.Replace("\"", "`\"")}\"";
 
+        const string resolveWinget =
+            "$winget = (Get-Command winget -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source); " +
+            "if (-not $winget) { $winget = Get-ChildItem -Path \"$env:ProgramFiles\\WindowsApps\\Microsoft.DesktopAppInstaller_*_*__8wekyb3d8bbwe\\winget.exe\" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName }; " +
+            "if (-not $winget) { Write-Error 'winget.exe nao encontrado no PATH nem em WindowsApps.'; exit 1 }; ";
+
+        const string commonFlags = "--exact --silent --disable-interactivity --accept-package-agreements --accept-source-agreements";
+
         return operation switch
         {
-            "install" => $"winget install --id {packageId} --silent --accept-package-agreements --accept-source-agreements{customArg}",
-            "update" => $"winget upgrade --id {packageId} --silent --accept-package-agreements --accept-source-agreements{customArg}",
-            "remove" => $"winget uninstall --id {packageId} --silent --accept-source-agreements",
-            _ => $"winget upgrade --id {packageId} --silent --accept-package-agreements --accept-source-agreements{customArg} ; if ($LASTEXITCODE -ne 0) {{ winget install --id {packageId} --silent --accept-package-agreements --accept-source-agreements{customArg} }}"
+            "install" =>
+                $"{resolveWinget}& $winget install --id {packageId} {commonFlags}{customArg}; if ($LASTEXITCODE -eq -1978335189 -or $LASTEXITCODE -eq -1978335135) {{ exit 0 }}; exit $LASTEXITCODE",
+            "update" =>
+                $"{resolveWinget}& $winget upgrade --id {packageId} {commonFlags}{customArg}; if ($LASTEXITCODE -eq -1978335189) {{ exit 0 }}; exit $LASTEXITCODE",
+            "remove" =>
+                $"{resolveWinget}& $winget uninstall --id {packageId} --exact --silent --disable-interactivity --accept-source-agreements; exit $LASTEXITCODE",
+            _ =>
+                $"{resolveWinget}& $winget upgrade --id {packageId} {commonFlags}{customArg}; " +
+                "$rc = $LASTEXITCODE; " +
+                "if ($rc -eq 0 -or $rc -eq -1978335189) { exit 0 }; " +
+                $"& $winget install --id {packageId} {commonFlags}{customArg}; " +
+                "if ($LASTEXITCODE -eq -1978335189 -or $LASTEXITCODE -eq -1978335135) { exit 0 }; exit $LASTEXITCODE"
         };
     }
 

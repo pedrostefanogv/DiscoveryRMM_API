@@ -18,7 +18,8 @@ public sealed record SetScopeMaintenanceCommand(
     bool Enabled,
     string? Reason,
     DateTime? UntilUtc = null,
-    Guid ChangedByUserId = default
+    Guid ChangedByUserId = default,
+    bool SkipAuthorization = false
 ) : ICommand<Result<BulkMaintenanceResultDto>>;
 
 public sealed record BulkMaintenanceResultDto(

@@ -122,7 +122,7 @@ public sealed class SetScopeMaintenanceCommandHandler(
                 if (site is null)
                     return Result<BulkMaintenanceResultDto>.Failure(Error.NotFound("Site not found."));
 
-                if (scopeContext is not null)
+                if (!cmd.SkipAuthorization && scopeContext is not null)
                 {
                     var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Edit);
                     if (!TenantScopePolicy.Allows(access, site.ClientId, site.Id))
@@ -144,7 +144,7 @@ public sealed class SetScopeMaintenanceCommandHandler(
                 if (client is null)
                     return Result<BulkMaintenanceResultDto>.Failure(Error.NotFound("Client not found."));
 
-                if (scopeContext is not null)
+                if (!cmd.SkipAuthorization && scopeContext is not null)
                 {
                     var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Edit);
                     if (!access.HasGlobalAccess && !access.AllowedClientIds.Contains(client.Id))
@@ -179,7 +179,7 @@ public sealed class SetScopeMaintenanceCommandHandler(
                     if (s is not null) siteMap[sid] = s;
                 }
 
-                if (scopeContext is not null)
+                if (!cmd.SkipAuthorization && scopeContext is not null)
                 {
                     var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Edit);
                     foreach (var a in activeAgents)
