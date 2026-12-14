@@ -34,11 +34,12 @@ public class AutomationTasksController(IMediator mediator) : ControllerBase
         [FromQuery] bool deletedOnly = false,
         [FromQuery] bool includeDeleted = false,
         [FromQuery] IReadOnlyList<string>? triggers = null,
-        [FromQuery] bool? isActive = null)
+        [FromQuery] bool? isActive = null,
+        [FromQuery] bool includeInherited = false)
     {
         var result = await mediator.Send(new ListAutomationTasksQuery(
             clientId, cursor, Math.Clamp(limit, 1, 200), siteId, agentId, scopeType, scopeId, search,
-            scopeTypes, actionTypes, labels, activeOnly, deletedOnly, includeDeleted, triggers, isActive));
+            scopeTypes, actionTypes, labels, activeOnly, deletedOnly, includeDeleted, triggers, isActive, includeInherited));
         return result.ToActionResult();
     }
 

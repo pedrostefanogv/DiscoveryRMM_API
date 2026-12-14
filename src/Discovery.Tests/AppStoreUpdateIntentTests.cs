@@ -71,7 +71,7 @@ public class AppStoreUpdateIntentTests
             bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId,
             IReadOnlyList<AppApprovalScopeType>? scopeTypes,
             IReadOnlyList<AutomationTaskActionType>? actionTypes,
-            IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit)
+            IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit, bool includeInherited = false)
         {
             // Respeita apenas os filtros que o serviço usa de verdade.
             var query = Tasks.AsEnumerable();
@@ -101,7 +101,7 @@ public class AppStoreUpdateIntentTests
         public Task<AutomationTaskDefinition?> GetByIdAsync(Guid id, bool includeInactive = false) => throw new NotSupportedException();
         public Task<AutomationTaskDefinition?> GetByIdIncludingDeletedAsync(Guid id, bool includeInactive = false) => throw new NotSupportedException();
         public Task<IReadOnlyDictionary<Guid, string>> GetNamesByIdsAsync(IReadOnlyCollection<Guid> ids) => throw new NotSupportedException();
-        public Task<int> CountAsync(AppApprovalScopeType? scopeType, Guid? scopeId, bool activeOnly, bool deletedOnly, bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId, IReadOnlyList<AppApprovalScopeType>? scopeTypes, IReadOnlyList<AutomationTaskActionType>? actionTypes, IReadOnlyList<string>? triggers, bool? isActive) => throw new NotSupportedException();
+        public Task<int> CountAsync(AppApprovalScopeType? scopeType, Guid? scopeId, bool activeOnly, bool deletedOnly, bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId, IReadOnlyList<AppApprovalScopeType>? scopeTypes, IReadOnlyList<AutomationTaskActionType>? actionTypes, IReadOnlyList<string>? triggers, bool? isActive, bool includeInherited = false) => throw new NotSupportedException();
         public Task<bool> ExistsKeyAsync(string key, Guid? clientId, Guid? siteId, Guid? agentId, Guid? excludeId = null) => throw new NotSupportedException();
         public Task UpdateAsync(AutomationTaskDefinition task) => throw new NotSupportedException();
         public Task DeleteAsync(Guid id) => throw new NotSupportedException();

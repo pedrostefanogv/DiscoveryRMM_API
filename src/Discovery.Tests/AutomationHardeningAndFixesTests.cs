@@ -363,7 +363,7 @@ public class AutomationHardeningAndFixesTests
         public CreateAutomationTaskRequest? LastCreateRequest { get; private set; }
         public UpdateAutomationTaskRequest? LastUpdateRequest { get; private set; }
 
-        public Task<CursorPageDto<AutomationTaskSummaryDto>> GetListPageAsync(AppApprovalScopeType? scopeType, Guid? scopeId, bool activeOnly, bool deletedOnly, bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId, IReadOnlyList<AppApprovalScopeType>? scopeTypes, IReadOnlyList<AutomationTaskActionType>? actionTypes, IReadOnlyList<string>? labels, IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit, CancellationToken cancellationToken = default)
+        public Task<CursorPageDto<AutomationTaskSummaryDto>> GetListPageAsync(AppApprovalScopeType? scopeType, Guid? scopeId, bool activeOnly, bool deletedOnly, bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId, IReadOnlyList<AppApprovalScopeType>? scopeTypes, IReadOnlyList<AutomationTaskActionType>? actionTypes, IReadOnlyList<string>? labels, IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit, CancellationToken cancellationToken = default, bool includeInherited = false)
             => throw new NotSupportedException();
 
         public Task<AutomationTaskDetailDto?> GetByIdAsync(Guid id, bool includeInactive = false, CancellationToken cancellationToken = default)

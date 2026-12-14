@@ -30,7 +30,8 @@ public interface IAutomationTaskRepository
         IReadOnlyList<string>? triggers,
         bool? isActive,
         string? cursor,
-        int limit);
+        int limit,
+        bool includeInherited = false);
     Task<int> CountAsync(
         AppApprovalScopeType? scopeType,
         Guid? scopeId,
@@ -44,7 +45,8 @@ public interface IAutomationTaskRepository
         IReadOnlyList<AppApprovalScopeType>? scopeTypes,
         IReadOnlyList<AutomationTaskActionType>? actionTypes,
         IReadOnlyList<string>? triggers,
-        bool? isActive);
+        bool? isActive,
+        bool includeInherited = false);
     /// <summary>
     /// Existe outra tarefa ATIVA (não soft-deleted) com esta chave **no mesmo escopo**?
     /// A unicidade é por escopo (cliente/site/agent; global usa o escopo nulo), não

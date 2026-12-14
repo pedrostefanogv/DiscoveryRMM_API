@@ -76,10 +76,13 @@ public class AutomationTaskRepository : IAutomationTaskRepository
         IReadOnlyList<string>? triggers,
         bool? isActive,
         string? cursor,
-        int limit)
+        int limit,
+        bool includeInherited = false)
     {
         var safeLimit = Math.Clamp(limit, 1, 500);
-        var query = BuildTaskQuery(scopeType, scopeId, activeOnly, deletedOnly, includeDeleted, search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive);
+        var query = await BuildTaskQueryAsync(
+            scopeType, scopeId, activeOnly, deletedOnly, includeDeleted,
+            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, includeInherited);
 
         if (CursorPaginationHelper.TryDecodeCreatedAtCursor(cursor, out var cursorUpdatedAtUtc, out var cursorId))
         {
@@ -95,7 +98,7 @@ public class AutomationTaskRepository : IAutomationTaskRepository
             .ToListAsync();
     }
 
-    private IQueryable<AutomationTaskDefinition> BuildTaskQuery(
+    private async Task<IQueryable<AutomationTaskDefinition>> BuildTaskQueryAsync(
         AppApprovalScopeType? scopeType,
         Guid? scopeId,
         bool activeOnly,
@@ -108,7 +111,8 @@ public class AutomationTaskRepository : IAutomationTaskRepository
         IReadOnlyList<AppApprovalScopeType>? scopeTypes,
         IReadOnlyList<AutomationTaskActionType>? actionTypes,
         IReadOnlyList<string>? triggers,
-        bool? isActive)
+        bool? isActive,
+        bool includeInherited)
     {
         var query = _db.AutomationTaskDefinitions.AsNoTracking().AsQueryable();
 
@@ -117,25 +121,142 @@ public class AutomationTaskRepository : IAutomationTaskRepository
         else if (!includeDeleted)
             query = query.Where(t => t.DeletedAt == null);
 
-        if (scopeType.HasValue)
+        var effectiveAgentId = agentId ?? (scopeType == AppApprovalScopeType.Agent ? scopeId : null);
+        var effectiveSiteId = siteId ?? (scopeType == AppApprovalScopeType.Site ? scopeId : null);
+        var effectiveClientId = clientId ?? (scopeType == AppApprovalScopeType.Client ? scopeId : null);
+
+        var hasTarget = effectiveAgentId.HasValue || effectiveSiteId.HasValue || effectiveClientId.HasValue;
+
+        if (includeInherited && scopeType != AppApprovalScopeType.Global && hasTarget)
+        {
+            if (effectiveAgentId.HasValue)
+            {
+                var targetAgentId = effectiveAgentId.Value;
+                var resolvedSiteId = effectiveSiteId;
+                if (!resolvedSiteId.HasValue)
+                {
+                    resolvedSiteId = await _db.Agents.AsNoTracking()
+                        .Where(a => a.Id == targetAgentId)
+                        .Select(a => (Guid?)a.SiteId)
+                        .FirstOrDefaultAsync();
+                }
+
+                var resolvedClientId = effectiveClientId;
+                if (!resolvedClientId.HasValue && resolvedSiteId.HasValue)
+                {
+                    var sId = resolvedSiteId.Value;
+                    resolvedClientId = await _db.Sites.AsNoTracking()
+                        .Where(s => s.Id == sId)
+                        .Select(s => (Guid?)s.ClientId)
+                        .FirstOrDefaultAsync();
+                }
+
+                query = query.Where(t =>
+                    t.ScopeType == AppApprovalScopeType.Global
+                    || (resolvedClientId.HasValue && t.ScopeType == AppApprovalScopeType.Client && t.ClientId == resolvedClientId.Value)
+                    || (resolvedSiteId.HasValue && t.ScopeType == AppApprovalScopeType.Site && t.SiteId == resolvedSiteId.Value)
+                    || (t.ScopeType == AppApprovalScopeType.Agent && t.AgentId == targetAgentId));
+            }
+            else if (effectiveSiteId.HasValue)
+            {
+                var targetSiteId = effectiveSiteId.Value;
+                var resolvedClientId = effectiveClientId;
+                if (!resolvedClientId.HasValue)
+                {
+                    resolvedClientId = await _db.Sites.AsNoTracking()
+                        .Where(s => s.Id == targetSiteId)
+                        .Select(s => (Guid?)s.ClientId)
+                        .FirstOrDefaultAsync();
+                }
+
+                query = query.Where(t =>
+                    t.ScopeType == AppApprovalScopeType.Global
+                    || (resolvedClientId.HasValue && t.ScopeType == AppApprovalScopeType.Client && t.ClientId == resolvedClientId.Value)
+                    || (t.ScopeType == AppApprovalScopeType.Site && t.SiteId == targetSiteId));
+            }
+            else if (effectiveClientId.HasValue)
+            {
+                var targetClientId = effectiveClientId.Value;
+                query = query.Where(t =>
+                    t.ScopeType == AppApprovalScopeType.Global
+                    || (t.ScopeType == AppApprovalScopeType.Client && t.ClientId == targetClientId));
+            }
+        }
+        else if (scopeType.HasValue)
         {
             query = query.Where(t => t.ScopeType == scopeType.Value);
-            if (scopeId.HasValue)
+            switch (scopeType.Value)
             {
-                query = scopeType.Value switch
-                {
-                    AppApprovalScopeType.Client => query.Where(t => t.ClientId == scopeId.Value),
-                    AppApprovalScopeType.Site => query.Where(t => t.SiteId == scopeId.Value),
-                    AppApprovalScopeType.Agent => query.Where(t => t.AgentId == scopeId.Value),
-                    _ => query
-                };
+                case AppApprovalScopeType.Client:
+                    if (effectiveClientId.HasValue)
+                        query = query.Where(t => t.ClientId == effectiveClientId.Value);
+                    break;
+                case AppApprovalScopeType.Site:
+                    if (effectiveSiteId.HasValue)
+                    {
+                        var targetSiteId = effectiveSiteId.Value;
+                        query = query.Where(t => t.SiteId == targetSiteId);
+                    }
+                    else if (effectiveClientId.HasValue)
+                    {
+                        var targetClientId = effectiveClientId.Value;
+                        var clientSiteIds = _db.Sites.AsNoTracking()
+                            .Where(s => s.ClientId == targetClientId)
+                            .Select(s => s.Id);
+                        query = query.Where(t => t.SiteId.HasValue && clientSiteIds.Contains(t.SiteId.Value));
+                    }
+                    break;
+                case AppApprovalScopeType.Agent:
+                    if (effectiveAgentId.HasValue)
+                    {
+                        var targetAgentId = effectiveAgentId.Value;
+                        query = query.Where(t => t.AgentId == targetAgentId);
+                    }
+                    else if (effectiveSiteId.HasValue)
+                    {
+                        var targetSiteId = effectiveSiteId.Value;
+                        var siteAgentIds = _db.Agents.AsNoTracking()
+                            .Where(a => a.SiteId == targetSiteId)
+                            .Select(a => a.Id);
+                        query = query.Where(t => t.AgentId.HasValue && siteAgentIds.Contains(t.AgentId.Value));
+                    }
+                    else if (effectiveClientId.HasValue)
+                    {
+                        var targetClientId = effectiveClientId.Value;
+                        var clientAgentIds = _db.Agents.AsNoTracking()
+                            .Join(
+                                _db.Sites.AsNoTracking().Where(s => s.ClientId == targetClientId),
+                                a => a.SiteId,
+                                s => s.Id,
+                                (a, _) => a.Id);
+                        query = query.Where(t => t.AgentId.HasValue && clientAgentIds.Contains(t.AgentId.Value));
+                    }
+                    break;
+            }
+        }
+        else
+        {
+            if (effectiveAgentId.HasValue)
+            {
+                var targetAgentId = effectiveAgentId.Value;
+                query = query.Where(t => t.AgentId == targetAgentId);
+            }
+            else if (effectiveSiteId.HasValue)
+            {
+                var targetSiteId = effectiveSiteId.Value;
+                query = query.Where(t => t.SiteId == targetSiteId);
+            }
+            else if (effectiveClientId.HasValue)
+            {
+                var targetClientId = effectiveClientId.Value;
+                query = query.Where(t => t.ClientId == targetClientId);
             }
         }
 
         if (activeOnly)
             query = query.Where(t => t.IsActive);
 
-        return ApplyAdvancedFilters(query, search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive);
+        return ApplyAdvancedFilters(query, search, scopeTypes, actionTypes, triggers, isActive);
     }
 
     public async Task<int> CountAsync(
@@ -151,38 +272,12 @@ public class AutomationTaskRepository : IAutomationTaskRepository
         IReadOnlyList<AppApprovalScopeType>? scopeTypes,
         IReadOnlyList<AutomationTaskActionType>? actionTypes,
         IReadOnlyList<string>? triggers,
-        bool? isActive)
+        bool? isActive,
+        bool includeInherited = false)
     {
-        var query = _db.AutomationTaskDefinitions.AsNoTracking().AsQueryable();
-
-        if (deletedOnly)
-        {
-            query = query.Where(t => t.DeletedAt != null);
-        }
-        else if (!includeDeleted)
-        {
-            query = query.Where(t => t.DeletedAt == null);
-        }
-
-        if (scopeType.HasValue)
-        {
-            query = query.Where(t => t.ScopeType == scopeType.Value);
-            if (scopeId.HasValue)
-            {
-                query = scopeType.Value switch
-                {
-                    AppApprovalScopeType.Client => query.Where(t => t.ClientId == scopeId.Value),
-                    AppApprovalScopeType.Site => query.Where(t => t.SiteId == scopeId.Value),
-                    AppApprovalScopeType.Agent => query.Where(t => t.AgentId == scopeId.Value),
-                    _ => query
-                };
-            }
-        }
-
-        if (activeOnly)
-            query = query.Where(t => t.IsActive);
-
-        query = ApplyAdvancedFilters(query, search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive);
+        var query = await BuildTaskQueryAsync(
+            scopeType, scopeId, activeOnly, deletedOnly, includeDeleted,
+            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, includeInherited);
 
         return await query.CountAsync();
     }
@@ -190,9 +285,6 @@ public class AutomationTaskRepository : IAutomationTaskRepository
     private static IQueryable<AutomationTaskDefinition> ApplyAdvancedFilters(
         IQueryable<AutomationTaskDefinition> query,
         string? search,
-        Guid? clientId,
-        Guid? siteId,
-        Guid? agentId,
         IReadOnlyList<AppApprovalScopeType>? scopeTypes,
         IReadOnlyList<AutomationTaskActionType>? actionTypes,
         IReadOnlyList<string>? triggers,
@@ -207,15 +299,6 @@ public class AutomationTaskRepository : IAutomationTaskRepository
                 || (t.PackageId != null && EF.Functions.ILike(t.PackageId, pattern))
                 || (t.CommandPayload != null && EF.Functions.ILike(t.CommandPayload, pattern)));
         }
-
-        if (clientId.HasValue)
-            query = query.Where(t => t.ClientId == clientId.Value);
-
-        if (siteId.HasValue)
-            query = query.Where(t => t.SiteId == siteId.Value);
-
-        if (agentId.HasValue)
-            query = query.Where(t => t.AgentId == agentId.Value);
 
         if (scopeTypes is { Count: > 0 })
             query = query.Where(t => scopeTypes.Contains(t.ScopeType));

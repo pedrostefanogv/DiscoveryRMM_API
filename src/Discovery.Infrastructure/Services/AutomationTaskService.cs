@@ -80,7 +80,8 @@ public class AutomationTaskService : IAutomationTaskService
         bool? isActive,
         string? cursor,
         int limit,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeInherited = false)
     {
         _ = cancellationToken;
         var safeLimit = Math.Clamp(limit, 1, 200);
@@ -94,7 +95,7 @@ public class AutomationTaskService : IAutomationTaskService
 
         var items = await _taskRepository.GetListPageAsync(
             scopeType, scopeId, activeOnly, deletedOnly, includeDeleted,
-            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, cursor, fetchLimit);
+            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, cursor, fetchLimit, includeInherited);
 
         var filteredItems = labels is { Count: > 0 }
             ? items.Where(task => MatchesTaskLabels(task, labels)).ToList()
