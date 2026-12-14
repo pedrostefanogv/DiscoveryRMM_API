@@ -66,7 +66,7 @@ public class DashboardService : IDashboardService
         var scopedLogsWindow = BuildScopedLogsWindowQuery(level, clientId, siteId, windowStartUtc);
 
         var agentSummaries = await scopedAgents
-            .Select(a => new AgentStatusProjection(a.Id, a.SiteId, a.Status, a.LastSeenAt))
+            .Select(a => new AgentStatusProjection(a.Id, a.SiteId, a.Status, a.LastSeenAt, a.MaintenanceEnabled))
             .ToListAsync(cancellationToken);
 
         var heartbeatByAgent = await GetHeartbeatSnapshotAsync(
@@ -93,6 +93,9 @@ public class DashboardService : IDashboardService
                 effectiveLastSeenAt = heartbeat.LastHeartbeatAt;
             }
 
+            if (agent.MaintenanceEnabled)
+                agentsMaintenance++;
+
             switch (effectiveStatus)
             {
                 case AgentStatus.Online:
@@ -109,7 +112,7 @@ public class DashboardService : IDashboardService
                     agentsOfflinePersisted++;
                     break;
                 case AgentStatus.Maintenance:
-                    agentsMaintenance++;
+                    if (!agent.MaintenanceEnabled) agentsMaintenance++;
                     break;
                 case AgentStatus.Error:
                     agentsError++;
@@ -483,7 +486,7 @@ public class DashboardService : IDashboardService
     private static int ToWindowHours(TimeSpan window)
         => DashboardCacheKeys.NormalizeWindowHours(window);
 
-    private readonly record struct AgentStatusProjection(Guid Id, Guid SiteId, AgentStatus Status, DateTime? LastSeenAt);
+    private readonly record struct AgentStatusProjection(Guid Id, Guid SiteId, AgentStatus Status, DateTime? LastSeenAt, bool MaintenanceEnabled = false);
 
     private enum DashboardScopeLevel
     {

@@ -27,7 +27,8 @@ public sealed record SiteWithClientDto(
     string? ClientName,
     bool ClientActive,
     int AgentCount = 0,
-    int AgentOnlineCount = 0
+    int AgentOnlineCount = 0,
+    int AgentMaintenanceCount = 0
 );
 public sealed record GetSiteByIdQuery(Guid ClientId, Guid SiteId) : IQuery<Result<Site>>;
 public sealed record GetSiteCustomFieldsQuery(Guid ClientId, Guid SiteId, bool IncludeSecrets = true, bool IncludeHidden = false) : IQuery<Result<IReadOnlyList<object>>>;

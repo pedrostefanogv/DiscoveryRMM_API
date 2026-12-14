@@ -80,7 +80,8 @@ public sealed class GetAllSitesQueryHandler(
                     client?.Name,
                     client?.IsActive ?? true,
                     count.Total,
-                    count.Online);
+                    count.Online,
+                    count.Maintenance);
             })
             .ToList();
 

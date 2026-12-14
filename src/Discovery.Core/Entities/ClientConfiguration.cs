@@ -52,6 +52,12 @@ public class ClientConfiguration
     /// </summary>
     public bool? FilesTabEnabled { get; set; }
 
+    /// <summary>Override do banner de manutenção na UI local do agente (null = herda).</summary>
+    public bool? MaintenanceBannerEnabled { get; set; }
+
+    /// <summary>Override da mensagem do banner de manutenção (null/vazio = herda).</summary>
+    public string? MaintenanceBannerMessage { get; set; }
+
     /// <summary>
     /// Página inicial do agent para este cliente (null/vazio = herda servidor).
     /// Ids aceitos em <see cref="AgentHomeTabCatalog"/>.

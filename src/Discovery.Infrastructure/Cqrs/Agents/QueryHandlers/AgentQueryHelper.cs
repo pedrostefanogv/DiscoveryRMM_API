@@ -125,7 +125,12 @@ internal static class AgentQueryHelper
                 hb.HasBattery, hb.BatteryPercent, hb.BatteryOnAc, hb.BatteryCharging),
             PendingReboot: a.PendingReboot,
             PendingRebootReasons: a.PendingRebootReasons,
-            PendingRebootCheckedAt: a.PendingRebootCheckedAt);
+            PendingRebootCheckedAt: a.PendingRebootCheckedAt,
+            MaintenanceEnabled: a.MaintenanceEnabled,
+            MaintenanceReason: a.MaintenanceReason,
+            MaintenanceChangedAt: a.MaintenanceChangedAt,
+            MaintenanceChangedByUserId: a.MaintenanceChangedByUserId,
+            MaintenanceUntilUtc: a.MaintenanceUntilUtc);
 
         return WithLiveLoggedUser(dto, a, hb);
     }
@@ -158,14 +163,13 @@ internal static class AgentQueryHelper
 
     internal static void ApplyRealtimeHeartbeat(Agent agent, HeartbeatCacheEntry? heartbeat)
     {
-        if (heartbeat is null || agent.MaintenanceEnabled) return;
+        if (heartbeat is null) return;
         agent.Status = AgentStatus.Online;
         agent.LastSeenAt = heartbeat.LastHeartbeatAt;
     }
 
     internal static void ApplyEffectiveStatus(Agent agent, int onlineGraceSeconds)
     {
-        if (agent.MaintenanceEnabled) { agent.Status = AgentStatus.Maintenance; return; }
         if (agent.Status != AgentStatus.Online) return;
         var cutoffUtc = DateTime.UtcNow.AddSeconds(-Math.Max(MinimumLiveMetricsGraceSeconds, onlineGraceSeconds));
         if (!agent.LastSeenAt.HasValue || agent.LastSeenAt.Value < cutoffUtc)

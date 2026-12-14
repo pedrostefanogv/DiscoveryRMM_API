@@ -43,6 +43,9 @@ public class ResolvedConfiguration
     /// </summary>
     public bool FilesTabEnabled { get; set; } = true;
 
+    public bool MaintenanceBannerEnabled { get; set; } = true;
+    public string? MaintenanceBannerMessage { get; set; }
+
     public bool ZeroTouchEnabled { get; set; }
 
     /// <summary>

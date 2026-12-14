@@ -17,6 +17,8 @@ public static class ConfigurationFieldCatalog
         "KnowledgeBaseEnabled",
         "UpdatesTabEnabled",
         "FilesTabEnabled",
+        "MaintenanceBannerEnabled",
+        "MaintenanceBannerMessage",
         "PublicDownloadPageEnabled",
         "PublicDownloadZeroTouchEnabled",
         "PublicDownloadTitle",

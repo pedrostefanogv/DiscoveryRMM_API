@@ -250,6 +250,24 @@ public class ClientsController(IMediator mediator, INoteService noteService) : C
         return result.ToActionResult();
     }
 
+    [HttpPatch("{id:guid}/maintenance")]
+    [RequirePermission(ResourceType.Agents, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetClientMaintenance(Guid id, [FromBody] SetAgentMaintenanceRequest request, CancellationToken ct = default)
+    {
+        var userId = HttpContext.Items["UserId"] is Guid uid ? uid : Guid.Empty;
+        var result = await mediator.Send(
+            new Discovery.Core.Cqrs.Agents.Maintenance.Commands.SetScopeMaintenanceCommand(
+                "Client", id, null, request.Enabled, request.Reason, request.UntilUtc, userId), ct);
+        return result.Match<IActionResult>(
+            success: Ok,
+            failure: errors => errors[0].Code switch
+            {
+                "NotFound" => NotFound(new { error = errors[0].Message }),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { error = errors[0].Message })
+            });
+    }
+
     private IActionResult Problem(IReadOnlyList<Discovery.Core.Cqrs.Error> errors)
     {
         return Problem(errors[0].Message, statusCode: 400);

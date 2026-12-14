@@ -241,6 +241,24 @@ public class SitesController(IMediator mediator, INoteService noteService) : Con
             failure: errors => FirstErrorResult(errors));
     }
 
+    [HttpPatch("/api/v{version:apiVersion}/sites/{id:guid}/maintenance")]
+    [RequirePermission(ResourceType.Agents, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetSiteMaintenance(Guid id, [FromBody] SetAgentMaintenanceRequest request, CancellationToken ct = default)
+    {
+        var userId = HttpContext.Items["UserId"] is Guid uid ? uid : Guid.Empty;
+        var result = await mediator.Send(
+            new Discovery.Core.Cqrs.Agents.Maintenance.Commands.SetScopeMaintenanceCommand(
+                "Site", id, null, request.Enabled, request.Reason, request.UntilUtc, userId), ct);
+        return result.Match<IActionResult>(
+            success: Ok,
+            failure: errors => errors[0].Code switch
+            {
+                "NotFound" => NotFound(new { error = errors[0].Message }),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { error = errors[0].Message })
+            });
+    }
+
     private IActionResult FirstErrorResult(IReadOnlyList<Discovery.Core.Cqrs.Error> errors)
     {
         var first = errors[0];

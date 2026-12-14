@@ -424,7 +424,7 @@ public class AgentUpdateService(
 
         var minimumRequiredVersion = NormalizeOptionalVersion(policy.MinimumRequiredVersion, nameof(policy.MinimumRequiredVersion));
         var mandatory = IsMandatory(currentVersionValid, currentVersion, minimumRequiredVersion, releaseMandatory: false);
-        var rolloutEligible = policy.Enabled && IsAgentEligibleForRollout(agent.Id, policy.RolloutPercentage);
+        var rolloutEligible = !agent.MaintenanceEnabled && policy.Enabled && IsAgentEligibleForRollout(agent.Id, policy.RolloutPercentage);
         var updateAvailable = IsBuildUpdateAvailable(build?.Version, currentVersionRaw, currentVersionValid, currentVersion);
 
         var revision = ComputeRevision(policy, build);
@@ -433,7 +433,7 @@ public class AgentUpdateService(
         {
             ReleaseId = null,
             Revision = revision,
-            Enabled = policy.Enabled,
+            Enabled = policy.Enabled && !agent.MaintenanceEnabled,
             Channel = "current",
             CurrentVersion = currentVersionRaw,
             CurrentVersionValid = currentVersionValid,
@@ -441,9 +441,9 @@ public class AgentUpdateService(
             MinimumRequiredVersion = minimumRequiredVersion,
             MinimumSupportedVersion = null,
             UpdateAvailable = updateAvailable,
-            Mandatory = mandatory,
+            Mandatory = !agent.MaintenanceEnabled && mandatory,
             RolloutEligible = rolloutEligible,
-            DirectUpdateSupported = policy.Enabled && updateAvailable && rolloutEligible && build is not null,
+            DirectUpdateSupported = !agent.MaintenanceEnabled && policy.Enabled && updateAvailable && rolloutEligible && build is not null,
             Platform = build?.Platform ?? normalizedPlatform,
             Architecture = build?.Architecture ?? normalizedArchitecture,
             ArtifactType = build?.ArtifactType ?? artifactType,
@@ -454,7 +454,9 @@ public class AgentUpdateService(
             SignatureThumbprint = build?.SignatureThumbprint,
             PublishedAtUtc = build?.UpdatedAt,
             ReleaseNotes = null,
-            Message = BuildManifestMessage(policy, build, updateAvailable, rolloutEligible, currentVersionValid)
+            Message = agent.MaintenanceEnabled
+                ? "Agente em modo de manutenção: atualização automática pausada."
+                : BuildManifestMessage(policy, build, updateAvailable, rolloutEligible, currentVersionValid)
         };
     }
 

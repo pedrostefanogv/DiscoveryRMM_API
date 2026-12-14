@@ -41,6 +41,12 @@ public interface IAgentRepository
     Task<Agent?> GetByIdForDecommissionAsync(Guid id);
     Task ApproveZeroTouchAsync(Guid agentId);
     Task SetMaintenanceAsync(Guid id, bool enabled, string? reason, Guid changedByUserId);
+    Task SetMaintenanceAsync(Guid id, bool enabled, string? reason, DateTime? untilUtc, Guid changedByUserId)
+        => SetMaintenanceAsync(id, enabled, reason, changedByUserId);
+    Task<int> SetMaintenanceBulkAsync(IReadOnlyCollection<Guid> agentIds, bool enabled, string? reason, DateTime? untilUtc, Guid changedByUserId, CancellationToken ct = default)
+        => Task.FromResult(0);
+    Task<IReadOnlyList<Guid>> GetExpiredMaintenanceAgentIdsAsync(DateTime nowUtc, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<Guid>>([]);
     Task TransferSiteAsync(Guid agentId, Guid newSiteId);
     Task DeleteAsync(Guid id);
 

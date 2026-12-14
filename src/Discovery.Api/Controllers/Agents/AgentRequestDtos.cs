@@ -38,5 +38,6 @@ public record ShutdownRequest(int DelaySeconds = 30, bool Force = false, string?
 public record WakeOnLanRequest(string? BroadcastAddress = null);
 public record TransferAgentRequest(Guid TargetSiteId, string? Reason);
 public record BulkTransferAgentsRequest(IReadOnlyList<Guid> AgentIds, Guid TargetSiteId, string? Reason);
-public record SetAgentMaintenanceRequest(bool Enabled, string? Reason);
+public record SetAgentMaintenanceRequest(bool Enabled, string? Reason, DateTime? UntilUtc = null);
+public record SetBulkAgentsMaintenanceRequest(IReadOnlyList<Guid> AgentIds, bool Enabled, string? Reason, DateTime? UntilUtc = null);
 public record SetAgentMaintenanceResponse(Guid AgentId, bool MaintenanceEnabled, string EffectiveStatus, DateTime ChangedAtUtc, string? Reason);

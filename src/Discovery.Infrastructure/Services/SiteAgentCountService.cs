@@ -31,12 +31,13 @@ public class SiteAgentCountService : ISiteAgentCountService
             {
                 SiteId = group.Key,
                 Total = group.Count(),
-                Online = group.Count(agent => agent.Status == AgentStatus.Online)
+                Online = group.Count(agent => agent.Status == AgentStatus.Online),
+                Maintenance = group.Count(agent => agent.MaintenanceEnabled)
             })
             .ToListAsync(ct);
 
         return rows.ToDictionary(
             row => row.SiteId,
-            row => new SiteAgentCount(row.Total, row.Online));
+            row => new SiteAgentCount(row.Total, row.Online, row.Maintenance));
     }
 }

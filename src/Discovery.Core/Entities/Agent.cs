@@ -68,11 +68,17 @@ public class Agent
     public string? MaintenanceReason { get; set; }
     public DateTime? MaintenanceChangedAt { get; set; }
     public Guid? MaintenanceChangedByUserId { get; set; }
+    public DateTime? MaintenanceUntilUtc { get; set; }
 
     // ── Certificado mTLS (P2P entre agentes) ──────────────────────────────
     public string? MtlsCertSerial { get; set; }
     public DateTime? MtlsCertExpiresAtUtc { get; set; }
 
+    /// <summary>
+    /// Status de conectividade real (Online/Offline). O modo de manutenção é
+    /// ortogonal (ver <see cref="MaintenanceEnabled"/>), permitindo que o operador
+    /// continue vendo se a máquina está online e realizando ações manuais.
+    /// </summary>
     [JsonIgnore]
-    public AgentStatus EffectiveStatus => MaintenanceEnabled ? AgentStatus.Maintenance : Status;
+    public AgentStatus EffectiveStatus => Status;
 }

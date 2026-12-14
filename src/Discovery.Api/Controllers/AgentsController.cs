@@ -940,13 +940,41 @@ public class AgentsController : ControllerBase
     // ── Maintenance ───────────────────────────────────────────────────────
 
     [HttpPatch("{id:guid}/maintenance")]
-    public async Task<IActionResult> SetMaintenance(Guid id, [FromBody] SetAgentMaintenanceCommand cmd)
+    [RequirePermission(ResourceType.Agents, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetMaintenance(Guid id, [FromBody] SetAgentMaintenanceRequest request, CancellationToken ct = default)
     {
-        var result = await _mediator.Send(cmd with { AgentId = id });
+        var userId = HttpContext.Items["UserId"] is Guid uid ? uid : Guid.Empty;
+        var result = await _mediator.Send(new SetAgentMaintenanceCommand(id, request.Enabled, request.Reason, request.UntilUtc, userId), ct);
         return result.Match<IActionResult>(
             success: Ok,
-            failure: errors => errors[0].Code == "NotFound" ? NotFound(new { error = errors[0].Message })
-                : StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }));
+            failure: errors => errors[0].Code switch
+            {
+                "NotFound" => NotFound(new { error = errors[0].Message }),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { error = errors[0].Message })
+            });
+    }
+
+    [HttpPatch("maintenance/bulk")]
+    [RequirePermission(ResourceType.Agents, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetMaintenanceBulk([FromBody] SetBulkAgentsMaintenanceRequest request, CancellationToken ct = default)
+    {
+        if (request.AgentIds is null || request.AgentIds.Count == 0)
+            return BadRequest(new { error = "Selecione ao menos um agente." });
+        if (request.AgentIds.Count > 500)
+            return BadRequest(new { error = "Máximo de 500 agentes por operação." });
+
+        var userId = HttpContext.Items["UserId"] is Guid uid ? uid : Guid.Empty;
+        var result = await _mediator.Send(
+            new SetScopeMaintenanceCommand("Bulk", null, request.AgentIds, request.Enabled, request.Reason, request.UntilUtc, userId), ct);
+        return result.Match<IActionResult>(
+            success: Ok,
+            failure: errors => errors[0].Code switch
+            {
+                "NotFound" => NotFound(new { error = errors[0].Message }),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { error = errors[0].Message })
+            });
     }
 
     // ── Power Management ──────────────────────────────────────────────────

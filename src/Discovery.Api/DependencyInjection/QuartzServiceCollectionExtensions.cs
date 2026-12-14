@@ -275,6 +275,13 @@ public static class QuartzServiceCollectionExtensions
                     .WithSimpleSchedule(s => s.WithInterval(TimeSpan.FromSeconds(scheduleSyncIntervalSeconds)).RepeatForever())
                     .WithDescription("Sincroniza o tick dos processamentos em segundo plano com a configuração global"));
             }
+
+            // ── Expiração automática do Modo de Manutenção (1 min) ──────
+            q.ScheduleJob<AgentMaintenanceExpirationJob>(trigger => trigger
+                .WithIdentity(AgentMaintenanceExpirationJob.Key.Name, AgentMaintenanceExpirationJob.Key.Group)
+                .StartAt(DateTimeOffset.UtcNow.AddSeconds(30))
+                .WithSimpleSchedule(s => s.WithInterval(TimeSpan.FromMinutes(1)).RepeatForever())
+                .WithDescription("Desativa automaticamente o modo de manutenção de agentes com prazo vencido"));
         });
 
         services.AddQuartzHostedService(options =>

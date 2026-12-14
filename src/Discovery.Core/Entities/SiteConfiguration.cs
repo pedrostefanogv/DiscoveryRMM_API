@@ -50,6 +50,12 @@ public class SiteConfiguration
     /// </summary>
     public bool? FilesTabEnabled { get; set; }
 
+    /// <summary>Override do banner de manutenção na UI local do agente (null = herda).</summary>
+    public bool? MaintenanceBannerEnabled { get; set; }
+
+    /// <summary>Override da mensagem do banner de manutenção (null/vazio = herda).</summary>
+    public string? MaintenanceBannerMessage { get; set; }
+
     /// <summary>
     /// Página inicial do agent para este site (null/vazio = herda cliente/servidor).
     /// Ids aceitos em <see cref="AgentHomeTabCatalog"/>.

@@ -211,6 +211,8 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         var knowledge = ResolveValue("KnowledgeBaseEnabled", blocked, site?.KnowledgeBaseEnabled, client?.KnowledgeBaseEnabled, server.KnowledgeBaseEnabled);
         var updatesTab = ResolveValue("UpdatesTabEnabled", blocked, site?.UpdatesTabEnabled, client?.UpdatesTabEnabled, server.UpdatesTabEnabled);
         var filesTab = ResolveValue("FilesTabEnabled", blocked, site?.FilesTabEnabled, client?.FilesTabEnabled, server.FilesTabEnabled);
+        var maintenanceBannerEnabled = ResolveValue("MaintenanceBannerEnabled", blocked, site?.MaintenanceBannerEnabled, client?.MaintenanceBannerEnabled, server.MaintenanceBannerEnabled);
+        var maintenanceBannerMessage = ResolveStringValue("MaintenanceBannerMessage", blocked, site?.MaintenanceBannerMessage, client?.MaintenanceBannerMessage, server.MaintenanceBannerMessage ?? string.Empty);
         var zeroTouch = ResolveValue("ZeroTouchEnabled", blocked, site?.ZeroTouchEnabled, client?.ZeroTouchEnabled, server.ZeroTouchEnabled);
         var knowledgeEmbedding = ResolveValue("KnowledgeEmbeddingEnabled", blocked, site?.KnowledgeEmbeddingEnabled, client?.KnowledgeEmbeddingEnabled, server.KnowledgeEmbeddingEnabled);
 
@@ -374,6 +376,8 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
             KnowledgeBaseEnabled = knowledge.Value,
             UpdatesTabEnabled = updatesTab.Value,
             FilesTabEnabled = filesTab.Value,
+            MaintenanceBannerEnabled = maintenanceBannerEnabled.Value,
+            MaintenanceBannerMessage = maintenanceBannerMessage.Value,
             ZeroTouchEnabled = zeroTouch.Value,
             KnowledgeEmbeddingEnabled = knowledgeEmbedding.Value,
             DepartmentAuthShadowMode = departmentAuthShadow.Value,
@@ -420,6 +424,8 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         resolved.Inheritance["KnowledgeBaseEnabled"] = (int)knowledge.Source;
         resolved.Inheritance["UpdatesTabEnabled"] = (int)updatesTab.Source;
         resolved.Inheritance["FilesTabEnabled"] = (int)filesTab.Source;
+        resolved.Inheritance["MaintenanceBannerEnabled"] = (int)maintenanceBannerEnabled.Source;
+        resolved.Inheritance["MaintenanceBannerMessage"] = (int)maintenanceBannerMessage.Source;
         resolved.Inheritance["ZeroTouchEnabled"] = (int)zeroTouch.Source;
         resolved.Inheritance["KnowledgeEmbeddingEnabled"] = (int)knowledgeEmbedding.Source;
         resolved.Inheritance["DepartmentAuthShadowMode"] = (int)departmentAuthShadow.Source;

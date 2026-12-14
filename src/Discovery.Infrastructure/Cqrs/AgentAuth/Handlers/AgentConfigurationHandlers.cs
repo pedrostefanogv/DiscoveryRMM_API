@@ -134,6 +134,13 @@ public sealed class GetAgentConfigurationHandler(
             // (achado Z5). O agente Go lê via ParseZeroTouchPending (agentconfig/service.go).
             ["zeroTouchPending"] = agent.ZeroTouchPending,
 
+            // Modo de manutenção do agente + banner local na UI Windows
+            ["maintenanceEnabled"] = agent.MaintenanceEnabled,
+            ["maintenanceReason"] = agent.MaintenanceReason,
+            ["maintenanceUntilUtc"] = agent.MaintenanceUntilUtc,
+            ["maintenanceBannerEnabled"] = siteConfig?.MaintenanceBannerEnabled ?? clientConfig?.MaintenanceBannerEnabled ?? serverConfig.MaintenanceBannerEnabled,
+            ["maintenanceBannerMessage"] = FirstNonEmpty(siteConfig?.MaintenanceBannerMessage, clientConfig?.MaintenanceBannerMessage, serverConfig.MaintenanceBannerMessage) ?? "Este computador está em manutenção pela equipe de TI.",
+
             // App store
             ["appStoreEnabled"] = serverConfig.AppStorePolicy != Core.Enums.AppStorePolicyType.Disabled,
             ["appStorePolicy"] = (siteConfig?.AppStorePolicy ?? clientConfig?.AppStorePolicy ?? serverConfig.AppStorePolicy).ToString(),

@@ -60,6 +60,18 @@ public class ServerConfiguration
     /// </summary>
     public bool FilesTabEnabled { get; set; } = true;
 
+    /// <summary>
+    /// Exibe banner discreto na UI local do agente Windows quando em modo de
+    /// manutenção. Global — herdável/sobrescritível por cliente e site.
+    /// </summary>
+    public bool MaintenanceBannerEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Mensagem exibida no banner de manutenção na UI local do agente Windows.
+    /// Quando nula/vazia, utiliza a mensagem padrão do sistema.
+    /// </summary>
+    public string? MaintenanceBannerMessage { get; set; }
+
     /// <summary>Habilita o portal público aberto em /download (opt-in, default false).</summary>
     public bool PublicDownloadPageEnabled { get; set; } = false;
 

@@ -131,7 +131,7 @@ internal static class AutomationScopeDispatcher
             ct.ThrowIfCancellationRequested();
 
             // Manutenção é exclusão deliberada do alvo da operação.
-            if (agent.EffectiveStatus == AgentStatus.Maintenance)
+            if (agent.MaintenanceEnabled || agent.EffectiveStatus == AgentStatus.Maintenance)
             {
                 skippedMaintenance++;
                 items.Add(new AutomationScopeDispatchItemDto(

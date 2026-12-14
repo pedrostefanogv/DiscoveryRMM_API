@@ -111,6 +111,7 @@ public class AgentRepository : IAgentRepository, IAgentSensorSyncRepository
         existingAgent.MaintenanceReason = agent.MaintenanceReason;
         existingAgent.MaintenanceChangedAt = agent.MaintenanceChangedAt;
         existingAgent.MaintenanceChangedByUserId = agent.MaintenanceChangedByUserId;
+        existingAgent.MaintenanceUntilUtc = agent.MaintenanceUntilUtc;
         // Reinício pendente (gerenciador de patches): a sonda grava no Agent e o
         // badge de /agents lê daqui.
         existingAgent.PendingReboot = agent.PendingReboot;
@@ -158,9 +159,13 @@ public class AgentRepository : IAgentRepository, IAgentSensorSyncRepository
                 .SetProperty(agent => agent.UpdatedAt, _ => now));
     }
 
-    public async Task SetMaintenanceAsync(Guid id, bool enabled, string? reason, Guid changedByUserId)
+    public Task SetMaintenanceAsync(Guid id, bool enabled, string? reason, Guid changedByUserId)
+        => SetMaintenanceAsync(id, enabled, reason, untilUtc: null, changedByUserId);
+
+    public async Task SetMaintenanceAsync(Guid id, bool enabled, string? reason, DateTime? untilUtc, Guid changedByUserId)
     {
         var now = DateTime.UtcNow;
+        var normalizedUntil = enabled ? untilUtc : null;
         await _db.Agents
             .Where(agent => agent.Id == id)
             .ExecuteUpdateAsync(setters => setters
@@ -168,7 +173,45 @@ public class AgentRepository : IAgentRepository, IAgentSensorSyncRepository
                 .SetProperty(agent => agent.MaintenanceReason, _ => reason)
                 .SetProperty(agent => agent.MaintenanceChangedAt, _ => now)
                 .SetProperty(agent => agent.MaintenanceChangedByUserId, _ => changedByUserId)
+                .SetProperty(agent => agent.MaintenanceUntilUtc, _ => normalizedUntil)
                 .SetProperty(agent => agent.UpdatedAt, _ => now));
+    }
+
+    public async Task<int> SetMaintenanceBulkAsync(
+        IReadOnlyCollection<Guid> agentIds,
+        bool enabled,
+        string? reason,
+        DateTime? untilUtc,
+        Guid changedByUserId,
+        CancellationToken ct = default)
+    {
+        if (agentIds.Count == 0)
+            return 0;
+
+        var now = DateTime.UtcNow;
+        var normalizedUntil = enabled ? untilUtc : null;
+        var ids = agentIds.Distinct().ToArray();
+
+        return await _db.Agents
+            .Where(agent => ids.Contains(agent.Id))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(agent => agent.MaintenanceEnabled, _ => enabled)
+                .SetProperty(agent => agent.MaintenanceReason, _ => reason)
+                .SetProperty(agent => agent.MaintenanceChangedAt, _ => now)
+                .SetProperty(agent => agent.MaintenanceChangedByUserId, _ => changedByUserId)
+                .SetProperty(agent => agent.MaintenanceUntilUtc, _ => normalizedUntil)
+                .SetProperty(agent => agent.UpdatedAt, _ => now), ct);
+    }
+
+    public async Task<IReadOnlyList<Guid>> GetExpiredMaintenanceAgentIdsAsync(DateTime nowUtc, CancellationToken ct = default)
+    {
+        return await _db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.MaintenanceEnabled
+                && agent.MaintenanceUntilUtc.HasValue
+                && agent.MaintenanceUntilUtc.Value <= nowUtc)
+            .Select(agent => agent.Id)
+            .ToListAsync(ct);
     }
 
     public async Task TransferSiteAsync(Guid agentId, Guid newSiteId)

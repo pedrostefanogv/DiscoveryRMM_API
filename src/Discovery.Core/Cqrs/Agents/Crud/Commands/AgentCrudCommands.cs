@@ -82,7 +82,12 @@ public sealed record AgentDto(
     /// Vocabulário fechado: "notebook" | "desktop" | "tablet" | "server" | "unknown".
     /// <c>null</c> = não reportado.
     /// </summary>
-    string? MachineType = null
+    string? MachineType = null,
+    bool MaintenanceEnabled = false,
+    string? MaintenanceReason = null,
+    DateTime? MaintenanceChangedAt = null,
+    Guid? MaintenanceChangedByUserId = null,
+    DateTime? MaintenanceUntilUtc = null
 );
 
 /// <summary>Página de agentes na lixeira (soft-deleted), com o clientId já resolvido.</summary>

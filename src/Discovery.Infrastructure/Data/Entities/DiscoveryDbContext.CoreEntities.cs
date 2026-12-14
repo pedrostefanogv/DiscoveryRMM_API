@@ -167,6 +167,9 @@ public partial class DiscoveryDbContext
                 .HasColumnType("timestamptz");
             entity.Property(agent => agent.MaintenanceChangedByUserId)
                 .HasColumnName("maintenance_changed_by_user_id");
+            entity.Property(agent => agent.MaintenanceUntilUtc)
+                .HasColumnName("maintenance_until_utc")
+                .HasColumnType("timestamptz");
 
             entity.Property(agent => agent.MtlsCertSerial)
                 .HasColumnName("mtls_cert_serial")

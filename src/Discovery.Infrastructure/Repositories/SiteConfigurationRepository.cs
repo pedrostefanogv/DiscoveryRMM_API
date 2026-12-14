@@ -54,6 +54,8 @@ public class SiteConfigurationRepository : ISiteConfigurationRepository
         existingConfig.KnowledgeBaseEnabled = config.KnowledgeBaseEnabled;
         existingConfig.UpdatesTabEnabled = config.UpdatesTabEnabled;
         existingConfig.FilesTabEnabled = config.FilesTabEnabled;
+        existingConfig.MaintenanceBannerEnabled = config.MaintenanceBannerEnabled;
+        existingConfig.MaintenanceBannerMessage = config.MaintenanceBannerMessage;
         existingConfig.AgentHomeTab = config.AgentHomeTab;
         existingConfig.ZeroTouchEnabled = config.ZeroTouchEnabled;
         existingConfig.KnowledgeEmbeddingEnabled = config.KnowledgeEmbeddingEnabled;
