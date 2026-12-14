@@ -11,8 +11,15 @@ namespace Discovery.Infrastructure.Repositories;
 public class ServerConfigurationRepository : IServerConfigurationRepository
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private const string CacheKey = "config:server:singleton";
+    private const string CacheKey = "config:server:singleton:v2";
     private const int CacheTtlSeconds = 300;
+
+    private sealed record CachedServerConfiguration(
+        ServerConfiguration Config,
+        string? EmailUsernameEncrypted,
+        string? EmailPasswordEncrypted,
+        string? EmailApiTokenEncrypted,
+        bool NatsUseScopedSubjects);
 
     private readonly DiscoveryDbContext _db;
     private readonly IRedisService _redisService;
@@ -32,9 +39,15 @@ public class ServerConfigurationRepository : IServerConfigurationRepository
         {
             try
             {
-                var deserialized = JsonSerializer.Deserialize<ServerConfiguration>(cached, JsonOptions);
-                if (deserialized is not null)
-                    return deserialized;
+                var envelope = JsonSerializer.Deserialize<CachedServerConfiguration>(cached, JsonOptions);
+                if (envelope?.Config is not null)
+                {
+                    envelope.Config.EmailUsernameEncrypted = envelope.EmailUsernameEncrypted;
+                    envelope.Config.EmailPasswordEncrypted = envelope.EmailPasswordEncrypted;
+                    envelope.Config.EmailApiTokenEncrypted = envelope.EmailApiTokenEncrypted;
+                    envelope.Config.NatsUseScopedSubjects = envelope.NatsUseScopedSubjects;
+                    return envelope.Config;
+                }
             }
             catch (JsonException)
             {
@@ -122,7 +135,13 @@ public class ServerConfigurationRepository : IServerConfigurationRepository
 
     private async Task CacheAsync(ServerConfiguration config)
     {
-        var payload = JsonSerializer.Serialize(config, JsonOptions);
+        var envelope = new CachedServerConfiguration(
+            config,
+            config.EmailUsernameEncrypted,
+            config.EmailPasswordEncrypted,
+            config.EmailApiTokenEncrypted,
+            config.NatsUseScopedSubjects);
+        var payload = JsonSerializer.Serialize(envelope, JsonOptions);
         await _redisService.SetAsync(CacheKey, payload, CacheTtlSeconds);
     }
 }

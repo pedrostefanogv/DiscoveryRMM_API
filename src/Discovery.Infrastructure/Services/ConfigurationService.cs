@@ -70,17 +70,7 @@ public class ConfigurationService : IConfigurationService
 
     public async Task<ServerConfiguration> GetServerConfigAsync()
     {
-        var cached = await _redisService.GetAsync(ServerConfigCacheKey);
-        if (cached is not null)
-        {
-            var deserialized = JsonSerializer.Deserialize<ServerConfiguration>(cached, JsonOptions);
-            if (deserialized is not null)
-                return deserialized;
-        }
-
-        var config = await _serverRepo.GetOrCreateDefaultAsync();
-        await _redisService.SetAsync(ServerConfigCacheKey, JsonSerializer.Serialize(config, JsonOptions), ServerConfigCacheTtlSeconds);
-        return config;
+        return await _serverRepo.GetOrCreateDefaultAsync();
     }
 
     public async Task<ServerConfiguration> PatchServerAsync(Dictionary<string, object> updates, string? updatedBy = null)

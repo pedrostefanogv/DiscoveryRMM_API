@@ -75,6 +75,16 @@ public class ClientConfigurationRepository : IClientConfigurationRepository
         existingConfig.AgentUpdatePolicyJson = config.AgentUpdatePolicyJson;
         existingConfig.AgentHeartbeatIntervalSeconds = config.AgentHeartbeatIntervalSeconds;
         existingConfig.AgentOnlineGraceSeconds = config.AgentOnlineGraceSeconds;
+        existingConfig.EmailEnabled = config.EmailEnabled;
+        existingConfig.EmailSettingsJson = config.EmailSettingsJson;
+        existingConfig.EmailTestModeEnabled = config.EmailTestModeEnabled;
+        existingConfig.EmailTestRecipients = config.EmailTestRecipients;
+        existingConfig.EmailDefaultFromAddress = config.EmailDefaultFromAddress;
+        existingConfig.EmailRateLimitPerMinute = config.EmailRateLimitPerMinute;
+        existingConfig.EmailAllowInsecureTransport = config.EmailAllowInsecureTransport;
+        existingConfig.EmailUsernameEncrypted = config.EmailUsernameEncrypted;
+        existingConfig.EmailPasswordEncrypted = config.EmailPasswordEncrypted;
+        existingConfig.EmailApiTokenEncrypted = config.EmailApiTokenEncrypted;
         existingConfig.LockedFieldsJson = config.LockedFieldsJson;
         existingConfig.UpdatedAt = config.UpdatedAt;
         existingConfig.UpdatedBy = config.UpdatedBy;

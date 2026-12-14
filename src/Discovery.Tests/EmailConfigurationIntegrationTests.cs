@@ -453,6 +453,71 @@ public class EmailConfigurationIntegrationTests
         });
     }
 
+    [Test]
+    public async Task ServerConfigurationRepository_WithRedisCache_PreservesJsonIgnoreEmailSecretsAcrossReadsAndPatches()
+    {
+        await using var db = CreateDb();
+        var redis = new InMemoryRedisService();
+        var protector = new EncV1TestSecretProtector();
+        var serverRepo = new ServerConfigurationRepository(db, redis, EmptyConfiguration());
+        var clientRepo = new ClientConfigurationRepository(db);
+        var siteRepo = new SiteConfigurationRepository(db);
+        var siteEntityRepo = new SiteRepository(db);
+
+        var service = new ConfigurationService(
+            serverRepo,
+            clientRepo,
+            siteRepo,
+            siteEntityRepo,
+            new NoopAuditService(),
+            new CapturingResolver(),
+            protector,
+            redis,
+            new NoopNatsValidator());
+
+        var resolver = new ConfigurationResolver(
+            serverRepo,
+            clientRepo,
+            siteRepo,
+            siteEntityRepo,
+            redis,
+            protector);
+
+        // 1. Grava SMTP com senha cifrada (popula o cache do Redis)
+        await service.PatchServerAsync(new Dictionary<string, object>
+        {
+            ["EmailEnabled"] = true,
+            ["EmailSettingsJson"] = """{"host":"smtp.purelymail.com","port":465,"security":"SslOnConnect","username":"tupa@pstefano.com.br","fromAddress":"tupa@pstefano.com.br","enabled":true}""",
+            ["EmailPasswordEncrypted"] = "senha-secreta-smtp",
+        });
+
+        // 2. Segunda leitura bate no Redis e precisa preservar os segredos [JsonIgnore]
+        var cachedConfig = await service.GetServerConfigAsync();
+        var resolved = await resolver.ResolveServerAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(cachedConfig.EmailPasswordEncrypted, Does.StartWith("enc:v1:"));
+            Assert.That(resolved.Password, Is.EqualTo("senha-secreta-smtp"));
+        });
+
+        // 3. Patch subsequente em outro campo (em um novo escopo de DbContext/request) NÃO pode apagar EmailPasswordEncrypted no banco
+        db.ChangeTracker.Clear();
+        await service.PatchServerAsync(new Dictionary<string, object>
+        {
+            ["EmailRateLimitPerMinute"] = 45,
+        });
+
+        var persisted = await db.ServerConfigurations.AsNoTracking().FirstAsync();
+        var resolvedAfterPatch = await resolver.ResolveServerAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(persisted.EmailPasswordEncrypted, Does.StartWith("enc:v1:"));
+            Assert.That(Unprotect(persisted.EmailPasswordEncrypted), Is.EqualTo("senha-secreta-smtp"));
+            Assert.That(resolvedAfterPatch.Password, Is.EqualTo("senha-secreta-smtp"));
+            Assert.That(persisted.EmailRateLimitPerMinute, Is.EqualTo(45));
+        });
+    }
+
     // ── Infraestrutura dos testes ──────────────────────────────────────
 
     private static async Task<(Guid SiteId, Guid ClientId)> SeedHierarchyAsync(DiscoveryDbContext db)
@@ -589,6 +654,31 @@ public class EmailConfigurationIntegrationTests
             modelBuilder.Entity<Client>(entity => entity.HasKey(item => item.Id));
             modelBuilder.Entity<Site>(entity => entity.HasKey(item => item.Id));
         }
+    }
+
+    private sealed class InMemoryRedisService : IRedisService
+    {
+        private readonly Dictionary<string, string> _store = new(StringComparer.Ordinal);
+
+        public bool IsConnected => true;
+        public Task<string?> GetAsync(string key) => Task.FromResult(_store.GetValueOrDefault(key));
+        public Task<long> IncrementAsync(string key) => Task.FromResult(0L);
+        public Task<long> IncrementByAsync(string key, long amount) => Task.FromResult(0L);
+        public Task SetAsync(string key, string value, int expirySeconds = 3600) { _store[key] = value; return Task.CompletedTask; }
+        public Task<bool> SetExpiryAsync(string key, int expirySeconds) => Task.FromResult(true);
+        public Task<int> GetTtlSecondsAsync(string key) => Task.FromResult(3600);
+        public Task DeleteAsync(string key) { _store.Remove(key); return Task.CompletedTask; }
+        public Task DeleteByPrefixAsync(string prefix)
+        {
+            foreach (var key in _store.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+                _store.Remove(key);
+            return Task.CompletedTask;
+        }
+        public Task PublishAsync(string channel, string message) => Task.CompletedTask;
+        public Task SubscribeAsync(string channel, Action<string, string> handler) => Task.CompletedTask;
+        public Task<IReadOnlyList<string>> GetKeysByPrefixAsync(string prefix, int maxResults = 10000)
+            => Task.FromResult<IReadOnlyList<string>>(_store.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).Take(maxResults).ToList());
+        public Task<bool> SetIfNotExistsAsync(string key, string value, int expirySeconds) => Task.FromResult(_store.TryAdd(key, value));
     }
 
     private sealed class NoopRedisService : IRedisService
