@@ -112,7 +112,10 @@ public sealed class CreateAutomationScriptCommandHandler(
         }
         catch (InvalidOperationException ex)
         {
-            return Result<AutomationScriptDetailDto>.Failure(Error.Validation("parameters", ex.Message));
+            var field = ex.Message.StartsWith("Reason", StringComparison.OrdinalIgnoreCase)
+                ? "reason"
+                : "parameters";
+            return Result<AutomationScriptDetailDto>.Failure(Error.Validation(field, ex.Message));
         }
     }
 }
@@ -152,7 +155,10 @@ public sealed class UpdateAutomationScriptCommandHandler(
         }
         catch (InvalidOperationException ex)
         {
-            return Result<AutomationScriptDetailDto>.Failure(Error.Validation("parameters", ex.Message));
+            var field = ex.Message.StartsWith("Reason", StringComparison.OrdinalIgnoreCase)
+                ? "reason"
+                : "parameters";
+            return Result<AutomationScriptDetailDto>.Failure(Error.Validation(field, ex.Message));
         }
     }
 }

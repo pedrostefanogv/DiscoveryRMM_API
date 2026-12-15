@@ -6,6 +6,9 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Identity;
+using Discovery.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -36,6 +39,7 @@ public class AutomationTaskService : IAutomationTaskService
     private readonly ICustomFieldService _customFieldService;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<AutomationTaskService> _logger;
+    private readonly IUserRepository? _userRepository;
 
     public AutomationTaskService(
         IAutomationTaskRepository taskRepository,
@@ -48,7 +52,8 @@ public class AutomationTaskService : IAutomationTaskService
         ILoggingService loggingService,
         ICustomFieldService customFieldService,
         IServiceScopeFactory scopeFactory,
-        ILogger<AutomationTaskService> logger)
+        ILogger<AutomationTaskService> logger,
+        IUserRepository? userRepository = null)
     {
         _taskRepository = taskRepository;
         _auditRepository = auditRepository;
@@ -61,6 +66,7 @@ public class AutomationTaskService : IAutomationTaskService
         _customFieldService = customFieldService;
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _userRepository = userRepository;
     }
 
     public async Task<CursorPageDto<AutomationTaskSummaryDto>> GetListPageAsync(
@@ -439,21 +445,35 @@ public class AutomationTaskService : IAutomationTaskService
 
     public async Task<IReadOnlyList<AutomationTaskAuditDto>> GetAuditAsync(Guid id, int limit = 100, CancellationToken cancellationToken = default)
     {
-        _ = cancellationToken;
-
         var entries = await _auditRepository.GetByTaskIdAsync(id, limit);
-        return entries.Select(entry => new AutomationTaskAuditDto
+        var actors = await AuditActorResolver.ResolveUsersAsync(
+            _userRepository,
+            entries.Select(e => e.ChangedBy),
+            cancellationToken);
+
+        return entries.Select(entry =>
         {
-            Id = entry.Id,
-            TaskId = entry.TaskId,
-            ChangeType = entry.ChangeType.ToString(),
-            Reason = entry.Reason,
-            OldValueJson = entry.OldValueJson,
-            NewValueJson = entry.NewValueJson,
-            ChangedBy = entry.ChangedBy,
-            IpAddress = entry.IpAddress,
-            CorrelationId = entry.CorrelationId,
-            ChangedAt = entry.ChangedAt
+            var actorId = AuditActorResolver.ParseUserId(entry.ChangedBy);
+            ResolvedAuditActor? actor = null;
+            if (actorId.HasValue)
+                actors.TryGetValue(actorId.Value, out actor);
+
+            return new AutomationTaskAuditDto
+            {
+                Id = entry.Id,
+                TaskId = entry.TaskId,
+                ChangeType = entry.ChangeType.ToString(),
+                Reason = entry.Reason,
+                OldValueJson = entry.OldValueJson,
+                NewValueJson = entry.NewValueJson,
+                ChangedBy = entry.ChangedBy,
+                ChangedByName = actor?.FullName,
+                ChangedByLogin = actor?.Login,
+                ChangedByEmail = actor?.Email,
+                IpAddress = entry.IpAddress,
+                CorrelationId = entry.CorrelationId,
+                ChangedAt = entry.ChangedAt
+            };
         }).ToList();
     }
 
@@ -776,6 +796,9 @@ public class AutomationTaskService : IAutomationTaskService
         var taskDtos = await BuildTaskPolicyDtosAsync(applicable, includeScriptContent: false, scriptsById);
         var fingerprint = ComputeHash(BuildPolicyKey(applicable, scriptsById));
 
+        var preloadPackages = BuildPreloadPackages(applicable);
+        var cachedArtifacts = await EnrichPreloadStatusAsync(agent, preloadPackages, cancellationToken);
+
         return new AgentAutomationPolicyPreviewDto
         {
             AgentId = agent.Id,
@@ -787,7 +810,8 @@ public class AutomationTaskService : IAutomationTaskService
             GeneratedAt = DateTime.UtcNow,
             TaskCount = taskDtos.Count,
             Tasks = taskDtos,
-            PreloadPackages = BuildPreloadPackages(applicable)
+            PreloadPackages = preloadPackages,
+            CachedArtifacts = cachedArtifacts
         };
     }
 
@@ -798,9 +822,9 @@ public class AutomationTaskService : IAutomationTaskService
     /// > Update > Install) e ordenado — o fingerprint da policy NÃO muda por
     /// causa desta lista (precarregar não é um evento de política).
     /// </summary>
-    private static IReadOnlyList<AgentPreloadPackageDto> BuildPreloadPackages(IEnumerable<AutomationTaskDefinition> tasks)
+    private static List<AgentPreloadPackageDto> BuildPreloadPackages(IEnumerable<AutomationTaskDefinition> tasks)
     {
-        var byPackage = new Dictionary<string, AutomationTaskActionType>(StringComparer.OrdinalIgnoreCase);
+        var byPackage = new Dictionary<string, (AutomationTaskActionType ActionType, AppInstallationType? InstallationType)>(StringComparer.OrdinalIgnoreCase);
         foreach (var task in tasks)
         {
             if (!task.IsActive || string.IsNullOrWhiteSpace(task.PackageId)) continue;
@@ -812,18 +836,129 @@ public class AutomationTaskService : IAutomationTaskService
             if (byPackage.TryGetValue(packageId, out var existing))
             {
                 // Mantém a ação mais abrangente para o mesmo pacote.
-                byPackage[packageId] = (AutomationTaskActionType)Math.Max((int)existing, (int)task.ActionType);
+                var bestAction = (AutomationTaskActionType)Math.Max((int)existing.ActionType, (int)task.ActionType);
+                byPackage[packageId] = (bestAction, existing.InstallationType ?? task.InstallationType);
             }
             else
             {
-                byPackage[packageId] = task.ActionType;
+                byPackage[packageId] = (task.ActionType, task.InstallationType);
             }
         }
 
         return byPackage
-            .Select(kv => new AgentPreloadPackageDto { PackageId = kv.Key, ActionType = kv.Value })
+            .Select(kv => new AgentPreloadPackageDto
+            {
+                PackageId = kv.Key,
+                ActionType = kv.Value.ActionType,
+                InstallationType = kv.Value.InstallationType
+            })
             .OrderBy(p => p.PackageId, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// Cruza os pacotes de pré-carga com o catálogo custom e com
+    /// <see cref="P2pArtifactPresence"/> para informar se o agente já tem o
+    /// instalador em cache local e quantos peers do mesmo site já o possuem.
+    /// </summary>
+    private async Task<IReadOnlyList<AgentCachedArtifactDto>> EnrichPreloadStatusAsync(
+        Agent agent,
+        IReadOnlyList<AgentPreloadPackageDto> preloadPackages,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetService<DiscoveryDbContext>();
+            var appPackageRepo = scope.ServiceProvider.GetService<IAppPackageRepository>();
+
+            if (appPackageRepo is not null && preloadPackages.Count > 0)
+            {
+                var lookupIds = preloadPackages
+                    .Where(p => p.InstallationType is null or AppInstallationType.Custom)
+                    .Select(p => p.PackageId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (lookupIds.Count > 0)
+                {
+                    var customPackages = await appPackageRepo.GetByInstallationTypeAndPackageIdsAsync(
+                        AppInstallationType.Custom, lookupIds, ct);
+                    var customById = customPackages.ToDictionary(p => p.PackageId, StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var item in preloadPackages)
+                    {
+                        if (customById.TryGetValue(item.PackageId, out var customPkg))
+                        {
+                            item.InstallationType = AppInstallationType.Custom;
+                            item.Version = customPkg.Version;
+                        }
+                        else if (item.InstallationType is null)
+                        {
+                            item.InstallationType = AppInstallationType.Winget;
+                        }
+                    }
+                }
+            }
+
+            if (db is null) return [];
+
+            // TTL padrão de presença P2P (2h) — alinhado ao P2pMaintenanceJob.
+            var cutoff = DateTime.UtcNow.AddHours(-2);
+
+            var sitePresences = await db.P2pArtifactPresences
+                .AsNoTracking()
+                .Where(p => p.SiteId == agent.SiteId && p.LastSeenAt >= cutoff)
+                .ToListAsync(ct);
+
+            var agentArtifacts = sitePresences
+                .Where(p => p.AgentId == agent.Id)
+                .OrderByDescending(p => p.LastSeenAt)
+                .Select(p => new AgentCachedArtifactDto
+                {
+                    ArtifactId = p.ArtifactId,
+                    ArtifactName = p.ArtifactName,
+                    LastSeenAt = p.LastSeenAt
+                })
+                .ToList();
+
+            var localByArtifact = sitePresences
+                .Where(p => p.AgentId == agent.Id)
+                .GroupBy(p => p.ArtifactId)
+                .ToDictionary(g => g.Key, g => g.Max(x => x.LastSeenAt));
+
+            var peerCountByArtifact = sitePresences
+                .Where(p => p.AgentId != agent.Id)
+                .GroupBy(p => p.ArtifactId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.AgentId).Distinct().Count());
+
+            foreach (var item in preloadPackages)
+            {
+                var syntheticKey = item.InstallationType == AppInstallationType.Custom
+                    ? P2pArtifactIdHelper.CustomArtifactId(item.PackageId, item.Version)
+                    : P2pArtifactIdHelper.WingetArtifactId(item.PackageId);
+
+                var (presenceId, _) = P2pArtifactIdHelper.ResolveArtifactPresenceId(syntheticKey);
+                if (presenceId == Guid.Empty) continue;
+
+                if (localByArtifact.TryGetValue(presenceId, out var seenAt))
+                {
+                    item.InLocalCache = true;
+                    item.LocalCacheLastSeenAt = seenAt;
+                }
+                if (peerCountByArtifact.TryGetValue(presenceId, out var peers))
+                {
+                    item.SitePeerCount = peers;
+                }
+            }
+
+            return agentArtifacts;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Falha não-crítica ao enriquecer status P2P da prévia do agente {AgentId}.", agent.Id);
+            return [];
+        }
     }
 
     public async Task<string> GetPolicyFingerprintForAgentAsync(Guid agentId, CancellationToken cancellationToken = default)

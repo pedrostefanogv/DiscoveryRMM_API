@@ -6,6 +6,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Identity;
 
 namespace Discovery.Infrastructure.Services;
 
@@ -19,15 +20,18 @@ public class AutomationScriptService : IAutomationScriptService
     private readonly IAutomationScriptRepository _scriptRepository;
     private readonly IAutomationScriptAuditRepository _auditRepository;
     private readonly ILoggingService _loggingService;
+    private readonly IUserRepository? _userRepository;
 
     public AutomationScriptService(
         IAutomationScriptRepository scriptRepository,
         IAutomationScriptAuditRepository auditRepository,
-        ILoggingService loggingService)
+        ILoggingService loggingService,
+        IUserRepository? userRepository = null)
     {
         _scriptRepository = scriptRepository;
         _auditRepository = auditRepository;
         _loggingService = loggingService;
+        _userRepository = userRepository;
     }
 
     public Task<CursorPageDto<AutomationScriptSummaryDto>> GetListPageAsync(
@@ -139,6 +143,11 @@ public class AutomationScriptService : IAutomationScriptService
         _ = cancellationToken;
 
         ValidateRequest(request.Name, request.Summary, request.Content);
+        var trimmedReason = request.Reason?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmedReason))
+            throw new InvalidOperationException("Reason is required when updating a script.");
+        if (trimmedReason.Length > 2000)
+            throw new InvalidOperationException("Reason must have up to 2000 characters.");
         var parametersJson = ScriptParameterValidator.SerializeDefinitions(request.Parameters);
 
         var existing = await _scriptRepository.GetByIdAsync(id, includeInactive: true);
@@ -174,7 +183,7 @@ public class AutomationScriptService : IAutomationScriptService
             ChangedBy = changedBy,
             IpAddress = ipAddress,
             CorrelationId = correlationId,
-            Reason = request.Reason
+            Reason = trimmedReason
         });
 
         await _loggingService.LogInfoAsync(
@@ -238,22 +247,36 @@ public class AutomationScriptService : IAutomationScriptService
         int limit = 100,
         CancellationToken cancellationToken = default)
     {
-        _ = cancellationToken;
-
         var entries = await _auditRepository.GetByScriptIdAsync(id, limit);
+        var actors = await AuditActorResolver.ResolveUsersAsync(
+            _userRepository,
+            entries.Select(e => e.ChangedBy),
+            cancellationToken);
+
         return entries
-            .Select(entry => new AutomationScriptAuditDto
+            .Select(entry =>
             {
-                Id = entry.Id,
-                ScriptId = entry.ScriptId,
-                ChangeType = entry.ChangeType.ToString(),
-                Reason = entry.Reason,
-                OldValueJson = entry.OldValueJson,
-                NewValueJson = entry.NewValueJson,
-                ChangedBy = entry.ChangedBy,
-                IpAddress = entry.IpAddress,
-                CorrelationId = entry.CorrelationId,
-                ChangedAt = entry.ChangedAt
+                var actorId = AuditActorResolver.ParseUserId(entry.ChangedBy);
+                ResolvedAuditActor? actor = null;
+                if (actorId.HasValue)
+                    actors.TryGetValue(actorId.Value, out actor);
+
+                return new AutomationScriptAuditDto
+                {
+                    Id = entry.Id,
+                    ScriptId = entry.ScriptId,
+                    ChangeType = entry.ChangeType.ToString(),
+                    Reason = entry.Reason,
+                    OldValueJson = entry.OldValueJson,
+                    NewValueJson = entry.NewValueJson,
+                    ChangedBy = entry.ChangedBy,
+                    ChangedByName = actor?.FullName,
+                    ChangedByLogin = actor?.Login,
+                    ChangedByEmail = actor?.Email,
+                    IpAddress = entry.IpAddress,
+                    CorrelationId = entry.CorrelationId,
+                    ChangedAt = entry.ChangedAt
+                };
             })
             .ToList();
     }
@@ -422,6 +445,7 @@ public class AutomationScriptService : IAutomationScriptService
             script.LastUpdatedAt,
             script.CreatedAt,
             script.UpdatedAt,
+            script.Content,
             ContentHashSha256 = ComputeHash(script.Content)
         };
     }

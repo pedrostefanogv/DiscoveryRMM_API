@@ -74,6 +74,9 @@ public class AutomationScriptAuditDto
     public string? OldValueJson { get; set; }
     public string? NewValueJson { get; set; }
     public string? ChangedBy { get; set; }
+    public string? ChangedByName { get; set; }
+    public string? ChangedByLogin { get; set; }
+    public string? ChangedByEmail { get; set; }
     public string? IpAddress { get; set; }
     public string? CorrelationId { get; set; }
     public DateTime ChangedAt { get; set; }
