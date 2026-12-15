@@ -33,21 +33,29 @@ internal static class P2pPreloadPayloadBuilder
         [property: JsonPropertyName("fileName")] string? FileName,
         [property: JsonPropertyName("fileChecksum")] string? FileChecksum,
         [property: JsonPropertyName("fileSizeBytes")] long? FileSizeBytes,
-        [property: JsonPropertyName("force")] bool Force
+        [property: JsonPropertyName("force")] bool Force,
+        [property: JsonPropertyName("pin")] bool Pin,
+        [property: JsonPropertyName("respectMaintenanceWindow")] bool RespectMaintenanceWindow
     );
 
     internal static async Task<(string? Payload, Error? Error)> BuildAsync(
         IReadOnlyList<PreloadPackageRequest>? packages,
         string? action,
         IAppPackageRepository? appPackageRepo,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool defaultPin = false,
+        bool defaultRespectMaintenanceWindow = false)
     {
-        var normalizedAction = string.Equals(action, "cancel", StringComparison.OrdinalIgnoreCase)
-            ? "cancel"
-            : "preload";
+        var normalizedAction = (action ?? "preload").Trim().ToLowerInvariant() switch
+        {
+            "cancel" => "cancel",
+            "pin" => "pin",
+            "unpin" => "unpin",
+            _ => "preload"
+        };
 
         var items = packages ?? [];
-        if (normalizedAction == "preload" && items.Count == 0)
+        if (normalizedAction != "cancel" && items.Count == 0)
             return (null, Error.Validation("packages", "Informe ao menos um pacote para pré-carga."));
 
         Dictionary<string, AppPackage>? customById = null;
@@ -102,7 +110,9 @@ internal static class P2pPreloadPayloadBuilder
                     FileName: customPkg?.FileName,
                     FileChecksum: customPkg?.FileChecksum,
                     FileSizeBytes: customPkg?.FileSizeBytes,
-                    Force: pkg.Force));
+                    Force: pkg.Force,
+                    Pin: pkg.Pin || defaultPin,
+                    RespectMaintenanceWindow: pkg.RespectMaintenanceWindow || defaultRespectMaintenanceWindow));
             }
             else
             {
@@ -115,7 +125,9 @@ internal static class P2pPreloadPayloadBuilder
                     FileName: null,
                     FileChecksum: null,
                     FileSizeBytes: null,
-                    Force: pkg.Force));
+                    Force: pkg.Force,
+                    Pin: pkg.Pin || defaultPin,
+                    RespectMaintenanceWindow: pkg.RespectMaintenanceWindow || defaultRespectMaintenanceWindow));
             }
         }
 
@@ -167,12 +179,19 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
     IAgentCommandDispatcher dispatcher,
     IAppPackageRepository appPackageRepo,
     IOptionsMonitor<NatsCommandRedeliveryOptions> redeliveryOptions,
-    IScopeContext? scopeContext = null
+    IScopeContext? scopeContext = null,
+    DiscoveryDbContext? db = null
 ) : IRequestHandler<RequestP2pPreloadForScopeCommand, Result<AutomationScopeDispatchResultDto>>
 {
     public async Task<Result<AutomationScopeDispatchResultDto>> Handle(RequestP2pPreloadForScopeCommand cmd, CancellationToken ct)
     {
-        var (payload, payloadError) = await P2pPreloadPayloadBuilder.BuildAsync(cmd.Packages, cmd.Action, appPackageRepo, ct);
+        var (payload, payloadError) = await P2pPreloadPayloadBuilder.BuildAsync(
+            cmd.Packages,
+            cmd.Action,
+            appPackageRepo,
+            ct,
+            defaultPin: cmd.PinArtifact,
+            defaultRespectMaintenanceWindow: cmd.RespectMaintenanceWindow);
         if (payloadError is not null)
             return Result<AutomationScopeDispatchResultDto>.Failure(payloadError);
 
@@ -247,6 +266,68 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
 
         var eligible = dispatched + queued + failed + skippedOffline;
         var correlationId = AutomationScopeBatch.ResolveCorrelationId(cmd.CorrelationId, $"p2p-preload-{scopeName}");
+
+        if (cmd.SaveAsCampaign && db is not null && !string.Equals(cmd.Action, "cancel", StringComparison.OrdinalIgnoreCase))
+        {
+            var now = DateTime.UtcNow;
+            var threshold = Math.Clamp(cmd.ReadinessThresholdPercent <= 0 ? 80 : cmd.ReadinessThresholdPercent, 1, 100);
+            var agentIdsJson = cmd.AgentIds is { Count: > 0 } ? JsonSerializer.Serialize(cmd.AgentIds) : null;
+            var incJson = cmd.IncludeTags is { Count: > 0 } ? JsonSerializer.Serialize(cmd.IncludeTags) : null;
+            var excJson = cmd.ExcludeTags is { Count: > 0 } ? JsonSerializer.Serialize(cmd.ExcludeTags) : null;
+
+            foreach (var pkg in cmd.Packages.Where(p => !string.IsNullOrWhiteSpace(p.PackageId)))
+            {
+                var pkgId = pkg.PackageId.Trim();
+                var instType = string.Equals(pkg.InstallationType, "custom", StringComparison.OrdinalIgnoreCase)
+                    ? "custom"
+                    : "winget";
+                var resolvedVersion = pkg.Version;
+                if (instType == "custom" && string.IsNullOrWhiteSpace(resolvedVersion))
+                {
+                    var found = await appPackageRepo.GetByInstallationTypeAndPackageIdAsync(
+                        AppInstallationType.Custom, pkgId, cancellationToken: ct);
+                    if (found is not null)
+                    {
+                        pkgId = found.PackageId;
+                        resolvedVersion = found.Version;
+                    }
+                }
+
+                var campaignName = !string.IsNullOrWhiteSpace(cmd.CampaignName)
+                    ? (cmd.Packages.Count > 1 ? $"{cmd.CampaignName.Trim()} ({pkgId})" : cmd.CampaignName.Trim())
+                    : $"Pré-carga {pkgId}";
+                if (campaignName.Length > 200) campaignName = campaignName[..200];
+
+                db.P2pPreloadCampaigns.Add(new P2pPreloadCampaign
+                {
+                    Id = Guid.NewGuid(),
+                    Name = campaignName,
+                    PackageId = pkgId,
+                    InstallationType = instType,
+                    Version = resolvedVersion,
+                    ActionType = pkg.ActionType,
+                    ForceCache = pkg.Force,
+                    PinArtifact = pkg.Pin || cmd.PinArtifact,
+                    RespectMaintenanceWindow = pkg.RespectMaintenanceWindow || cmd.RespectMaintenanceWindow,
+                    ReadinessThresholdPercent = threshold,
+                    ScopeType = scopeName,
+                    ClientId = cmd.ClientId,
+                    SiteId = cmd.SiteId,
+                    AgentIdsJson = agentIdsJson,
+                    IncludeTagsJson = incJson,
+                    ExcludeTagsJson = excJson,
+                    TotalTargeted = filtered.Count,
+                    DispatchedCount = dispatched,
+                    QueuedCount = queued,
+                    Status = "active",
+                    CreatedBy = scopeContext?.UserId.ToString(),
+                    CreatedAtUtc = now,
+                    LastDispatchedAtUtc = now,
+                    UpdatedAtUtc = now
+                });
+            }
+            await db.SaveChangesAsync(ct);
+        }
 
         return Result<AutomationScopeDispatchResultDto>.Success(new AutomationScopeDispatchResultDto(
             Scope: scopeName,

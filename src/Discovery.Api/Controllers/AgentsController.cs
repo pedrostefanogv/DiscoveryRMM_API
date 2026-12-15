@@ -516,6 +516,62 @@ public class AgentsController : ControllerBase
             });
     }
 
+    public sealed record RunAutomationTasksBatchRequest(IReadOnlyList<Guid>? TaskIds = null, string? Mode = null);
+
+    [HttpPost("{id:guid}/automation/tasks/run-batch")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> RunAutomationTasksBatch(
+        Guid id,
+        [FromBody] RunAutomationTasksBatchRequest request,
+        [FromServices] IAutomationTaskService taskService,
+        CancellationToken ct = default)
+    {
+        List<Guid> targetIds;
+        if (request.TaskIds is { Count: > 0 })
+        {
+            targetIds = request.TaskIds.Where(t => t != Guid.Empty).Distinct().ToList();
+        }
+        else
+        {
+            var preview = await taskService.GetApplicablePoliciesForAgentAsync(id, ct);
+            var wantFailed = string.Equals(request.Mode, "failed", StringComparison.OrdinalIgnoreCase);
+            targetIds = preview.Tasks
+                .Where(t => !wantFailed || t.LastExecutionStatus == AutomationExecutionStatus.Failed)
+                .Select(t => t.TaskId)
+                .Distinct()
+                .ToList();
+        }
+
+        var correlationBase = RequestCorrelationId() ?? $"batch-{Guid.NewGuid():N}";
+        var dispatched = 0;
+        var failed = 0;
+        var errors = new List<string>();
+
+        foreach (var taskId in targetIds)
+        {
+            var res = await _mediator.Send(
+                new RunAutomationTaskCommand(id, taskId, $"{correlationBase}-{taskId:N}"),
+                ct);
+            if (res.IsSuccess)
+            {
+                dispatched++;
+            }
+            else
+            {
+                failed++;
+                errors.Add(res.Errors[0].Message);
+            }
+        }
+
+        return Ok(new
+        {
+            total = targetIds.Count,
+            dispatched,
+            failed,
+            errors
+        });
+    }
+
     [HttpPost("{id:guid}/automation/scripts/{scriptId:guid}/run-now")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
     public async Task<IActionResult> RunAutomationScriptNow(

@@ -79,4 +79,59 @@ public class OpsP2pController(IMediator mediator) : ControllerBase
             ct);
         return result.ToActionResult();
     }
+
+    public sealed record ConvertP2pCampaignRequest(
+        string? PolicyName = null,
+        bool TriggerImmediate = false,
+        bool TriggerOnAgentCheckIn = true);
+
+    [HttpGet("campaigns")]
+    [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ListCampaigns(
+        [FromQuery] Guid? clientId = null,
+        [FromQuery] Guid? siteId = null,
+        [FromQuery] string? status = null,
+        CancellationToken ct = default)
+    {
+        var result = await mediator.Send(new ListP2pPreloadCampaignsQuery(clientId, siteId, status), ct);
+        return result.ToActionResult();
+    }
+
+    [HttpPost("campaigns/{campaignId:guid}/retry-pending")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> RetryCampaignPending(Guid campaignId, CancellationToken ct = default)
+    {
+        var corr = Request.Headers.TryGetValue("X-Correlation-Id", out var vals) ? vals.FirstOrDefault() : null;
+        var result = await mediator.Send(new RetryPendingP2pCampaignCommand(campaignId, corr), ct);
+        return result.ToActionResult();
+    }
+
+    [HttpPost("campaigns/{campaignId:guid}/cancel")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> CancelCampaign(Guid campaignId, CancellationToken ct = default)
+    {
+        var result = await mediator.Send(new CancelP2pPreloadCampaignCommand(campaignId), ct);
+        return result.ToActionResult();
+    }
+
+    [HttpPost("campaigns/{campaignId:guid}/convert-to-policy")]
+    [RequirePermission(ResourceType.Automation, ActionType.Create, ScopeSource.AccessList)]
+    public async Task<IActionResult> ConvertCampaignToPolicy(
+        Guid campaignId,
+        [FromBody] ConvertP2pCampaignRequest? body = null,
+        CancellationToken ct = default)
+    {
+        var corr = Request.Headers.TryGetValue("X-Correlation-Id", out var vals) ? vals.FirstOrDefault() : null;
+        var changedBy = User?.Identity?.Name;
+        var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+        var result = await mediator.Send(new ConvertP2pCampaignToPolicyCommand(
+            campaignId,
+            body?.PolicyName,
+            body?.TriggerImmediate ?? false,
+            body?.TriggerOnAgentCheckIn ?? true,
+            changedBy,
+            ip,
+            corr), ct);
+        return result.ToActionResult();
+    }
 }

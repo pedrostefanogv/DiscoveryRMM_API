@@ -93,7 +93,8 @@ public class AutomationOperationsController(IMediator mediator) : ControllerBase
         [FromBody] P2pPreloadScopeBody body,
         CancellationToken ct = default)
         => SendAsync(new RequestP2pPreloadForScopeCommand(
-            clientId, null, null, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId()), ct);
+            clientId, null, null, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId(),
+            body.SaveAsCampaign, body.CampaignName, body.ReadinessThresholdPercent, body.PinArtifact, body.RespectMaintenanceWindow), ct);
 
     [HttpPost("clients/{clientId:guid}/sites/{siteId:guid}/p2p/preload")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.FromRoute)]
@@ -103,7 +104,8 @@ public class AutomationOperationsController(IMediator mediator) : ControllerBase
         [FromBody] P2pPreloadScopeBody body,
         CancellationToken ct = default)
         => SendAsync(new RequestP2pPreloadForScopeCommand(
-            clientId, siteId, null, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId()), ct);
+            clientId, siteId, null, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId(),
+            body.SaveAsCampaign, body.CampaignName, body.ReadinessThresholdPercent, body.PinArtifact, body.RespectMaintenanceWindow), ct);
 
     [HttpPost("p2p/preload")]
     [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
@@ -111,7 +113,8 @@ public class AutomationOperationsController(IMediator mediator) : ControllerBase
         [FromBody] P2pPreloadScopeBody body,
         CancellationToken ct = default)
         => SendAsync(new RequestP2pPreloadForScopeCommand(
-            body.ClientId, body.SiteId, body.AgentIds, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId()), ct);
+            body.ClientId, body.SiteId, body.AgentIds, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId(),
+            body.SaveAsCampaign, body.CampaignName, body.ReadinessThresholdPercent, body.PinArtifact, body.RespectMaintenanceWindow), ct);
 
     private async Task<IActionResult> SendAsync(IRequest<Result<AutomationScopeDispatchResultDto>> command, CancellationToken ct)
     {

@@ -114,6 +114,8 @@ public class AgentAutomationTaskPolicyDto
     public IReadOnlyList<string> IncludeTags { get; set; } = [];
     public IReadOnlyList<string> ExcludeTags { get; set; } = [];
     public DateTime LastUpdatedAt { get; set; }
+    public AutomationExecutionStatus? LastExecutionStatus { get; set; }
+    public DateTime? LastExecutionAt { get; set; }
     public AgentAutomationScriptRefDto? Script { get; set; }
 }
 

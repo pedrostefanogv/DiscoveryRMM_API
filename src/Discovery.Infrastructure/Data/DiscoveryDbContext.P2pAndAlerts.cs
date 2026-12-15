@@ -88,6 +88,39 @@ public partial class DiscoveryDbContext
             e.HasIndex(p => p.ClientId).HasDatabaseName("ix_p2p_seed_plan_client");
         });
 
+        modelBuilder.Entity<P2pPreloadCampaign>(e =>
+        {
+            e.ToTable("p2p_preload_campaigns");
+            e.HasKey(c => c.Id);
+            e.Property(c => c.Id).HasColumnName("id").ValueGeneratedNever();
+            e.Property(c => c.Name).HasColumnName("name").HasMaxLength(200).IsRequired();
+            e.Property(c => c.PackageId).HasColumnName("package_id").HasMaxLength(255).IsRequired();
+            e.Property(c => c.InstallationType).HasColumnName("installation_type").HasMaxLength(32).IsRequired();
+            e.Property(c => c.Version).HasColumnName("version").HasMaxLength(100);
+            e.Property(c => c.ActionType).HasColumnName("action_type").HasMaxLength(64);
+            e.Property(c => c.ForceCache).HasColumnName("force_cache");
+            e.Property(c => c.PinArtifact).HasColumnName("pin_artifact");
+            e.Property(c => c.RespectMaintenanceWindow).HasColumnName("respect_maintenance_window");
+            e.Property(c => c.ReadinessThresholdPercent).HasColumnName("readiness_threshold_percent");
+            e.Property(c => c.ScopeType).HasColumnName("scope_type").HasMaxLength(32).IsRequired();
+            e.Property(c => c.ClientId).HasColumnName("client_id");
+            e.Property(c => c.SiteId).HasColumnName("site_id");
+            e.Property(c => c.AgentIdsJson).HasColumnName("agent_ids_json").HasColumnType("text");
+            e.Property(c => c.IncludeTagsJson).HasColumnName("include_tags_json").HasColumnType("text");
+            e.Property(c => c.ExcludeTagsJson).HasColumnName("exclude_tags_json").HasColumnType("text");
+            e.Property(c => c.TotalTargeted).HasColumnName("total_targeted");
+            e.Property(c => c.DispatchedCount).HasColumnName("dispatched_count");
+            e.Property(c => c.QueuedCount).HasColumnName("queued_count");
+            e.Property(c => c.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
+            e.Property(c => c.LinkedTaskId).HasColumnName("linked_task_id");
+            e.Property(c => c.CreatedBy).HasColumnName("created_by").HasMaxLength(200);
+            e.Property(c => c.CreatedAtUtc).HasColumnName("created_at_utc").HasColumnType("timestamptz");
+            e.Property(c => c.LastDispatchedAtUtc).HasColumnName("last_dispatched_at_utc").HasColumnType("timestamptz");
+            e.Property(c => c.UpdatedAtUtc).HasColumnName("updated_at_utc").HasColumnType("timestamptz");
+            e.HasIndex(c => new { c.Status, c.CreatedAtUtc }).HasDatabaseName("ix_p2p_preload_campaigns_status_created");
+            e.HasIndex(c => new { c.ClientId, c.SiteId }).HasDatabaseName("ix_p2p_preload_campaigns_scope");
+        });
+
         modelBuilder.Entity<P2pArtifactManifest>(e =>
         {
             e.ToTable("p2p_artifact_manifest");

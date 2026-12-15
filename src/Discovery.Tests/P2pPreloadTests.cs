@@ -8,6 +8,8 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
+using Discovery.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NUnit.Framework;
 
@@ -176,6 +178,146 @@ public class P2pPreloadTests
         Assert.That(res.Value.SkippedMaintenance, Is.EqualTo(1));
         Assert.That(res.Value.Items.Count, Is.EqualTo(3));
         Assert.That(dispatchedList, Has.Count.EqualTo(2));
+    }
+
+    [Test]
+    public void TryNormalizeP2pPreload_SupportsPinUnpinAndRespectMaintenanceWindow()
+    {
+        using var pinDoc = JsonDocument.Parse("""
+        {
+          "action": "pin",
+          "packages": [{ "packageId": "AnyDesk.AnyDesk", "pin": true, "respectMaintenanceWindow": true }]
+        }
+        """);
+        Assert.That(RemoteSessionPayloadValidator.TryNormalizeP2pPreload(pinDoc.RootElement, out _, out var errPin), Is.True, errPin);
+
+        using var unpinDoc = JsonDocument.Parse("""
+        {
+          "action": "unpin",
+          "packages": [{ "packageId": "AnyDesk.AnyDesk" }]
+        }
+        """);
+        Assert.That(RemoteSessionPayloadValidator.TryNormalizeP2pPreload(unpinDoc.RootElement, out _, out var errUnpin), Is.True, errUnpin);
+    }
+
+    [Test]
+    public async Task P2pCampaign_SaveListReadinessAndRetryPendingOnly()
+    {
+        var dbOpts = new DbContextOptionsBuilder<DiscoveryDbContext>()
+            .UseInMemoryDatabase($"p2p-campaign-test-{Guid.NewGuid():N}")
+            .Options;
+        await using var db = new P2pTestDbContext(dbOpts);
+
+        var clientId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
+        var cachedAgentId = Guid.NewGuid();
+        var pendingAgentId = Guid.NewGuid();
+        var agents = new List<Agent>
+        {
+            new() { Id = cachedAgentId, Hostname = "PC-CACHED", SiteId = siteId, Status = AgentStatus.Online, LastSeenAt = DateTime.UtcNow },
+            new() { Id = pendingAgentId, Hostname = "PC-PENDING", SiteId = siteId, Status = AgentStatus.Online, LastSeenAt = DateTime.UtcNow }
+        };
+
+        var agentRepo = StubProxy<IAgentRepository>.Create(method => method.Name switch
+        {
+            nameof(IAgentRepository.GetBySiteIdAsync) => Task.FromResult<IEnumerable<Agent>>(agents),
+            _ => throw new NotImplementedException(method.Name)
+        });
+        var siteRepo = StubProxy<ISiteRepository>.Create(method => method.Name switch
+        {
+            nameof(ISiteRepository.GetByIdAsync) => Task.FromResult<Site?>(new Site { Id = siteId, ClientId = clientId, Name = "Matriz" }),
+            _ => throw new NotImplementedException(method.Name)
+        });
+        var clientRepo = StubProxy<IClientRepository>.Create(_ => throw new NotImplementedException());
+        var labelRepo = StubProxy<IAgentLabelRepository>.Create(_ => throw new NotImplementedException());
+        var appRepo = StubProxy<IAppPackageRepository>.Create(method => method.Name switch
+        {
+            nameof(IAppPackageRepository.GetByInstallationTypeAndPackageIdsAsync) => Task.FromResult<IReadOnlyList<AppPackage>>([]),
+            _ => throw new NotImplementedException(method.Name)
+        });
+
+        var dispatchedList = new List<AgentCommand>();
+        var dispatcher = StubProxy<IAgentCommandDispatcher>.Create((method, args) =>
+        {
+            if (method.Name == nameof(IAgentCommandDispatcher.DispatchAsync))
+            {
+                var cmd = (AgentCommand)args![0]!;
+                dispatchedList.Add(cmd);
+                return Task.FromResult(cmd);
+            }
+            throw new NotImplementedException(method.Name);
+        });
+        var monitor = new StaticOptionsMonitor<NatsCommandRedeliveryOptions>(new NatsCommandRedeliveryOptions { Enabled = true });
+
+        var scopeHandler = new RequestP2pPreloadForScopeCommandHandler(
+            agentRepo, siteRepo, clientRepo, labelRepo, dispatcher, appRepo, monitor, db: db);
+
+        var dispatchRes = await scopeHandler.Handle(new RequestP2pPreloadForScopeCommand(
+            clientId, siteId, null, null, null,
+            [new PreloadPackageRequest("7zip.7zip", "InstallPackage", "winget", Pin: true, RespectMaintenanceWindow: true)],
+            "preload",
+            SaveAsCampaign: true,
+            CampaignName: "Rollout 7zip",
+            ReadinessThresholdPercent: 50,
+            PinArtifact: true,
+            RespectMaintenanceWindow: true), CancellationToken.None);
+
+        Assert.That(dispatchRes.IsSuccess, Is.True);
+        Assert.That(db.P2pPreloadCampaigns.Count(), Is.EqualTo(1));
+
+        var (presenceId, isSyn) = P2pArtifactIdHelper.ResolveArtifactPresenceId(P2pArtifactIdHelper.WingetArtifactId("7zip.7zip"));
+        db.P2pArtifactPresences.Add(new P2pArtifactPresence
+        {
+            ArtifactId = presenceId,
+            AgentId = cachedAgentId,
+            SiteId = siteId,
+            ClientId = clientId,
+            ArtifactName = "7zip.msi",
+            IdIsSynthetic = isSyn,
+            LastSeenAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var listHandler = new ListP2pPreloadCampaignsQueryHandler(db, agentRepo, siteRepo, labelRepo);
+        var listRes = await listHandler.Handle(new ListP2pPreloadCampaignsQuery(), CancellationToken.None);
+        Assert.That(listRes.IsSuccess, Is.True);
+        Assert.That(listRes.Value, Has.Count.EqualTo(1));
+        Assert.That(listRes.Value[0].CachedCount, Is.EqualTo(1));
+        Assert.That(listRes.Value[0].PendingCount, Is.EqualTo(1));
+        Assert.That(listRes.Value[0].ThresholdReached, Is.True);
+        Assert.That(listRes.Value[0].Status, Is.EqualTo("ready"));
+
+        dispatchedList.Clear();
+        var retryHandler = new RetryPendingP2pCampaignCommandHandler(db, agentRepo, labelRepo, dispatcher, appRepo, monitor);
+        var retryRes = await retryHandler.Handle(new RetryPendingP2pCampaignCommand(listRes.Value[0].Id), CancellationToken.None);
+        Assert.That(retryRes.IsSuccess, Is.True);
+        Assert.That(retryRes.Value.TotalAgents, Is.EqualTo(1));
+        Assert.That(dispatchedList, Has.Count.EqualTo(1));
+        Assert.That(dispatchedList[0].AgentId, Is.EqualTo(pendingAgentId));
+    }
+
+    private sealed class P2pTestDbContext(DbContextOptions<DiscoveryDbContext> options) : DiscoveryDbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var allowedTypes = new HashSet<Type>
+            {
+                typeof(P2pPreloadCampaign),
+                typeof(P2pArtifactPresence)
+            };
+
+            foreach (var entityType in typeof(P2pPreloadCampaign).Assembly.GetTypes()
+                         .Where(type => type.IsClass && type.Namespace is not null &&
+                                        type.Namespace.StartsWith("Discovery.Core.Entities", StringComparison.Ordinal))
+                         .Where(type => !allowedTypes.Contains(type)))
+            {
+                modelBuilder.Ignore(entityType);
+            }
+
+            modelBuilder.Entity<P2pArtifactPresence>(entity =>
+                entity.HasKey(item => new { item.ArtifactId, item.AgentId }));
+            modelBuilder.Entity<P2pPreloadCampaign>(entity => entity.HasKey(item => item.Id));
+        }
     }
 
     private sealed class StaticOptionsMonitor<T>(T value) : IOptionsMonitor<T>

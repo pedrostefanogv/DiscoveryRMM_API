@@ -174,6 +174,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<P2pArtifactPresence> P2pArtifactPresences => Set<P2pArtifactPresence>();
     public DbSet<P2pSeedPlan> P2pSeedPlans => Set<P2pSeedPlan>();
     public DbSet<P2pArtifactManifest> P2pArtifactManifests => Set<P2pArtifactManifest>();
+    public DbSet<P2pPreloadCampaign> P2pPreloadCampaigns => Set<P2pPreloadCampaign>();
 
     // Remote Sessions (Acesso Remoto Nativo)
     public DbSet<RemoteSession> RemoteSessions => Set<RemoteSession>();

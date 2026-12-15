@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Agents.Automation.Commands;
+using Discovery.Core.DTOs;
 
 namespace Discovery.Core.Cqrs.Agents.P2p.Commands;
 
@@ -22,7 +23,9 @@ public sealed record PreloadPackageRequest(
     [property: JsonPropertyName("actionType")] string? ActionType,
     [property: JsonPropertyName("installationType")] string? InstallationType = null,
     [property: JsonPropertyName("version")] string? Version = null,
-    [property: JsonPropertyName("force")] bool Force = false
+    [property: JsonPropertyName("force")] bool Force = false,
+    [property: JsonPropertyName("pin")] bool Pin = false,
+    [property: JsonPropertyName("respectMaintenanceWindow")] bool RespectMaintenanceWindow = false
 );
 
 /// <summary>
@@ -38,7 +41,12 @@ public sealed record RequestP2pPreloadForScopeCommand(
     IReadOnlyList<string>? ExcludeTags,
     List<PreloadPackageRequest> Packages,
     string? Action,
-    string? CorrelationId = null
+    string? CorrelationId = null,
+    bool SaveAsCampaign = false,
+    string? CampaignName = null,
+    int ReadinessThresholdPercent = 80,
+    bool PinArtifact = false,
+    bool RespectMaintenanceWindow = false
 ) : ICommand<Result<AutomationScopeDispatchResultDto>>;
 
 public sealed record P2pPreloadScopeBody(
@@ -48,7 +56,12 @@ public sealed record P2pPreloadScopeBody(
     [property: JsonPropertyName("siteId")] Guid? SiteId = null,
     [property: JsonPropertyName("agentIds")] IReadOnlyList<Guid>? AgentIds = null,
     [property: JsonPropertyName("includeTags")] IReadOnlyList<string>? IncludeTags = null,
-    [property: JsonPropertyName("excludeTags")] IReadOnlyList<string>? ExcludeTags = null
+    [property: JsonPropertyName("excludeTags")] IReadOnlyList<string>? ExcludeTags = null,
+    [property: JsonPropertyName("saveAsCampaign")] bool SaveAsCampaign = false,
+    [property: JsonPropertyName("campaignName")] string? CampaignName = null,
+    [property: JsonPropertyName("readinessThresholdPercent")] int ReadinessThresholdPercent = 80,
+    [property: JsonPropertyName("pinArtifact")] bool PinArtifact = false,
+    [property: JsonPropertyName("respectMaintenanceWindow")] bool RespectMaintenanceWindow = false
 );
 
 public sealed record GetP2pPreloadStatusQuery(
@@ -79,3 +92,59 @@ public sealed record P2pPreloadStatusDto(
     int PendingCount,
     IReadOnlyList<P2pPreloadAgentStatusItemDto> Agents
 );
+
+public sealed record P2pPreloadCampaignDto(
+    Guid Id,
+    string Name,
+    string PackageId,
+    string InstallationType,
+    string? Version,
+    string? ActionType,
+    bool ForceCache,
+    bool PinArtifact,
+    bool RespectMaintenanceWindow,
+    int ReadinessThresholdPercent,
+    string ScopeType,
+    Guid? ClientId,
+    Guid? SiteId,
+    IReadOnlyList<string> IncludeTags,
+    IReadOnlyList<string> ExcludeTags,
+    int TotalTargeted,
+    int DispatchedCount,
+    int QueuedCount,
+    int CachedCount,
+    int PendingCount,
+    int ReadinessPercent,
+    bool ThresholdReached,
+    string Status,
+    Guid? LinkedTaskId,
+    string? CreatedBy,
+    DateTime CreatedAtUtc,
+    DateTime? LastDispatchedAtUtc,
+    DateTime UpdatedAtUtc
+);
+
+public sealed record ListP2pPreloadCampaignsQuery(
+    Guid? ClientId = null,
+    Guid? SiteId = null,
+    string? Status = null
+) : IQuery<Result<IReadOnlyList<P2pPreloadCampaignDto>>>;
+
+public sealed record RetryPendingP2pCampaignCommand(
+    Guid CampaignId,
+    string? CorrelationId = null
+) : ICommand<Result<AutomationScopeDispatchResultDto>>;
+
+public sealed record CancelP2pPreloadCampaignCommand(
+    Guid CampaignId
+) : ICommand<Result<P2pPreloadCampaignDto>>;
+
+public sealed record ConvertP2pCampaignToPolicyCommand(
+    Guid CampaignId,
+    string? PolicyName = null,
+    bool TriggerImmediate = false,
+    bool TriggerOnAgentCheckIn = true,
+    string? ChangedBy = null,
+    string? IpAddress = null,
+    string? CorrelationId = null
+) : ICommand<Result<AutomationTaskDetailDto>>;

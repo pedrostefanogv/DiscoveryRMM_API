@@ -337,9 +337,9 @@ internal static class RemoteSessionPayloadValidator
             return false;
 
         action = action.ToLowerInvariant();
-        if (action is not ("preload" or "cancel"))
+        if (action is not ("preload" or "cancel" or "pin" or "unpin"))
         {
-            validationError = "field 'action' must be one of: preload, cancel.";
+            validationError = "field 'action' must be one of: preload, cancel, pin, unpin.";
             return false;
         }
 
@@ -391,6 +391,20 @@ internal static class RemoteSessionPayloadValidator
                 && forceProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
             {
                 validationError = "field 'force' must be a boolean.";
+                return false;
+            }
+
+            if (pkg.TryGetProperty("pin", out var pinProp)
+                && pinProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+            {
+                validationError = "field 'pin' must be a boolean.";
+                return false;
+            }
+
+            if (pkg.TryGetProperty("respectMaintenanceWindow", out var maintProp)
+                && maintProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+            {
+                validationError = "field 'respectMaintenanceWindow' must be a boolean.";
                 return false;
             }
         }

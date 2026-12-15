@@ -797,7 +797,7 @@ public class AutomationTaskService : IAutomationTaskService
         var fingerprint = ComputeHash(BuildPolicyKey(applicable, scriptsById));
 
         var preloadPackages = BuildPreloadPackages(applicable);
-        var cachedArtifacts = await EnrichPreloadStatusAsync(agent, preloadPackages, cancellationToken);
+        var cachedArtifacts = await EnrichPreloadStatusAsync(agent, preloadPackages, taskDtos, cancellationToken);
 
         return new AgentAutomationPolicyPreviewDto
         {
@@ -864,6 +864,7 @@ public class AutomationTaskService : IAutomationTaskService
     private async Task<IReadOnlyList<AgentCachedArtifactDto>> EnrichPreloadStatusAsync(
         Agent agent,
         IReadOnlyList<AgentPreloadPackageDto> preloadPackages,
+        IReadOnlyList<AgentAutomationTaskPolicyDto> taskDtos,
         CancellationToken ct)
     {
         try
@@ -871,6 +872,31 @@ public class AutomationTaskService : IAutomationTaskService
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetService<DiscoveryDbContext>();
             var appPackageRepo = scope.ServiceProvider.GetService<IAppPackageRepository>();
+
+            if (db is not null && taskDtos.Count > 0)
+            {
+                var taskIds = taskDtos.Select(t => (Guid?)t.TaskId).ToList();
+                var latestReports = await db.AutomationExecutionReports
+                    .AsNoTracking()
+                    .Where(r => r.AgentId == agent.Id && r.TaskId != null && taskIds.Contains(r.TaskId))
+                    .OrderByDescending(r => r.CreatedAt)
+                    .Select(r => new { TaskId = r.TaskId!.Value, r.Status, At = r.ResultReceivedAt ?? r.CreatedAt })
+                    .ToListAsync(ct);
+
+                var byTask = new Dictionary<Guid, (AutomationExecutionStatus Status, DateTime At)>();
+                foreach (var rep in latestReports)
+                {
+                    byTask.TryAdd(rep.TaskId, (rep.Status, rep.At));
+                }
+                foreach (var dto in taskDtos)
+                {
+                    if (byTask.TryGetValue(dto.TaskId, out var last))
+                    {
+                        dto.LastExecutionStatus = last.Status;
+                        dto.LastExecutionAt = last.At;
+                    }
+                }
+            }
 
             if (appPackageRepo is not null && preloadPackages.Count > 0)
             {
