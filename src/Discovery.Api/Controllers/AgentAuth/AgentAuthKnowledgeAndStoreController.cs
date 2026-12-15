@@ -147,7 +147,8 @@ public class AgentAuthKnowledgeAndStoreController : AgentAuthControllerBase
         [FromServices] IAppPackageRepository appPackages,
         [FromServices] ICustomPackageAssetService assets,
         [FromServices] IAppStoreService appStoreService,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromServices] Discovery.Infrastructure.Data.DiscoveryDbContext? db = null)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
         var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
@@ -165,7 +166,24 @@ public class AgentAuthKnowledgeAndStoreController : AgentAuthControllerBase
             site?.ClientId, agent.SiteId, agent.Id, AppInstallationType.Custom, package.PackageId, ct);
 
         if (!approved)
-            return NotFound(new { message = "Pacote custom nao aprovado para este agent." });
+        {
+            // Pré-carga P2P proativa: permite baixar o instalador antes mesmo de
+            // existir política/aprovação na loja se o operador despachou um comando
+            // P2pPreload recente (últimas 48h) contendo este packageId.
+            var cutoff = DateTime.UtcNow.AddHours(-48);
+            var pkgNeedle = package.PackageId.ToLowerInvariant();
+            var hasRecentPreload = db is not null && await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+                db.AgentCommands,
+                c => c.AgentId == agent.Id
+                    && c.CommandType == CommandType.P2pPreload
+                    && c.CreatedAt >= cutoff
+                    && c.Payload != null
+                    && c.Payload.ToLower().Contains(pkgNeedle),
+                ct);
+
+            if (!hasRecentPreload)
+                return NotFound(new { message = "Pacote custom nao aprovado para este agent." });
+        }
 
         try
         {

@@ -34,6 +34,18 @@ public class AgentPreloadPackageDto
 {
     public string PackageId { get; set; } = string.Empty;
     public AutomationTaskActionType ActionType { get; set; }
+    public AppInstallationType? InstallationType { get; set; }
+    public string? Version { get; set; }
+    public bool InLocalCache { get; set; }
+    public int SitePeerCount { get; set; }
+    public DateTime? LocalCacheLastSeenAt { get; set; }
+}
+
+public class AgentCachedArtifactDto
+{
+    public Guid ArtifactId { get; set; }
+    public string? ArtifactName { get; set; }
+    public DateTime LastSeenAt { get; set; }
 }
 
 /// <summary>
@@ -60,6 +72,7 @@ public class AgentAutomationPolicyPreviewDto
     public int TaskCount { get; set; }
     public IReadOnlyList<AgentAutomationTaskPolicyDto> Tasks { get; set; } = [];
     public IReadOnlyList<AgentPreloadPackageDto> PreloadPackages { get; set; } = [];
+    public IReadOnlyList<AgentCachedArtifactDto> CachedArtifacts { get; set; } = [];
 }
 
 public class AgentAutomationTaskPolicyDto

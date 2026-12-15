@@ -555,6 +555,26 @@ public class AgentsController : ControllerBase
             });
     }
 
+    [HttpPost("{id:guid}/p2p/preload")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
+    public async Task<IActionResult> RequestP2pPreload(
+        Guid id,
+        [FromBody] Discovery.Core.Cqrs.Agents.P2p.Commands.P2pPreloadScopeBody body,
+        CancellationToken ct = default)
+    {
+        var result = await _mediator.Send(
+            new Discovery.Core.Cqrs.Agents.P2p.Commands.RequestP2pPreloadCommand(id, body.Packages, body.Action),
+            ct);
+        return result.Match<IActionResult>(
+            success: _ => CreatedAtAction(nameof(GetCommands), new { id }, new { preload = "dispatched" }),
+            failure: errors => errors[0].Code switch
+            {
+                "NotFound" => NotFound(new { error = errors[0].Message }),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { error = errors[0].Message })
+            });
+    }
+
     [HttpPost("{id:guid}/refresh-data")]
     [RequirePermission(ResourceType.Agents, ActionType.Execute, ScopeSource.AccessList)]
     public async Task<IActionResult> RefreshAgentData(Guid id, [FromBody] RefreshAgentDataRequest request, CancellationToken ct = default)

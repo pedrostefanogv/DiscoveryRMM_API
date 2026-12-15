@@ -1,4 +1,7 @@
+using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.AgentP2p.Queries;
+using Discovery.Core.Cqrs.Agents.P2p.Commands;
+using Discovery.Core.Enums.Identity;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
 
@@ -56,6 +59,24 @@ public class OpsP2pController(IMediator mediator) : ControllerBase
         CancellationToken ct = default)
     {
         var result = await mediator.Send(new GetP2pSeedPlanQuery(scope, tenantId, siteId), ct);
+        return result.ToActionResult();
+    }
+
+    [HttpGet("preload-status")]
+    [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetPreloadStatus(
+        [FromQuery] string packageId,
+        [FromQuery] string? installationType = null,
+        [FromQuery] string? version = null,
+        [FromQuery] string scope = "global",
+        [FromQuery] Guid? tenantId = null,
+        [FromQuery] Guid? siteId = null,
+        [FromQuery] Guid[]? agentIds = null,
+        CancellationToken ct = default)
+    {
+        var result = await mediator.Send(
+            new GetP2pPreloadStatusQuery(packageId, installationType, version, scope, tenantId, siteId, agentIds),
+            ct);
         return result.ToActionResult();
     }
 }

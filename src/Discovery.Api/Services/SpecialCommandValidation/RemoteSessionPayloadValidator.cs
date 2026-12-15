@@ -343,8 +343,24 @@ internal static class RemoteSessionPayloadValidator
             return false;
         }
 
-        if (!payload.TryGetProperty("packages", out var packages) || packages.ValueKind != JsonValueKind.Array || packages.GetArrayLength() == 0)
+        if (!payload.TryGetProperty("packages", out var packages) || packages.ValueKind != JsonValueKind.Array)
         {
+            if (action == "cancel")
+            {
+                normalizedPayload = payload.GetRawText();
+                return true;
+            }
+            validationError = "field 'packages' must be a non-empty array.";
+            return false;
+        }
+
+        if (packages.GetArrayLength() == 0)
+        {
+            if (action == "cancel")
+            {
+                normalizedPayload = payload.GetRawText();
+                return true;
+            }
             validationError = "field 'packages' must be a non-empty array.";
             return false;
         }
@@ -357,6 +373,24 @@ internal static class RemoteSessionPayloadValidator
                 || string.IsNullOrWhiteSpace(packageId.GetString()))
             {
                 validationError = "each item in 'packages' must be an object with a non-empty string 'packageId'.";
+                return false;
+            }
+
+            if (pkg.TryGetProperty("installationType", out var instType)
+                && instType.ValueKind != JsonValueKind.Null)
+            {
+                var instValue = instType.ValueKind == JsonValueKind.String ? instType.GetString()?.Trim().ToLowerInvariant() : null;
+                if (instValue is not (null or "" or "winget" or "custom"))
+                {
+                    validationError = "field 'installationType' must be 'winget' or 'custom'.";
+                    return false;
+                }
+            }
+
+            if (pkg.TryGetProperty("force", out var forceProp)
+                && forceProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+            {
+                validationError = "field 'force' must be a boolean.";
                 return false;
             }
         }

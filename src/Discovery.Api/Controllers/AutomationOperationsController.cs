@@ -1,6 +1,7 @@
 using Discovery.Api.Filters;
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Agents.Automation.Commands;
+using Discovery.Core.Cqrs.Agents.P2p.Commands;
 using Discovery.Core.Enums.Identity;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
@@ -82,6 +83,35 @@ public class AutomationOperationsController(IMediator mediator) : ControllerBase
         CancellationToken ct = default)
         => SendAsync(new ForceAutomationSyncForScopeCommand(
             clientId, siteId, request?.Policies, request?.Inventory, request?.Software, request?.AppStore, RequestCorrelationId()), ct);
+
+    // ── Pré-carga P2P em massa ────────────────────────────────────────────
+
+    [HttpPost("clients/{clientId:guid}/p2p/preload")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.FromRoute)]
+    public Task<IActionResult> PreloadP2pForClient(
+        Guid clientId,
+        [FromBody] P2pPreloadScopeBody body,
+        CancellationToken ct = default)
+        => SendAsync(new RequestP2pPreloadForScopeCommand(
+            clientId, null, null, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId()), ct);
+
+    [HttpPost("clients/{clientId:guid}/sites/{siteId:guid}/p2p/preload")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.FromRoute)]
+    public Task<IActionResult> PreloadP2pForSite(
+        Guid clientId,
+        Guid siteId,
+        [FromBody] P2pPreloadScopeBody body,
+        CancellationToken ct = default)
+        => SendAsync(new RequestP2pPreloadForScopeCommand(
+            clientId, siteId, null, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId()), ct);
+
+    [HttpPost("p2p/preload")]
+    [RequirePermission(ResourceType.Automation, ActionType.Execute, ScopeSource.AccessList)]
+    public Task<IActionResult> PreloadP2pForFleet(
+        [FromBody] P2pPreloadScopeBody body,
+        CancellationToken ct = default)
+        => SendAsync(new RequestP2pPreloadForScopeCommand(
+            body.ClientId, body.SiteId, body.AgentIds, body.IncludeTags, body.ExcludeTags, body.Packages, body.Action, RequestCorrelationId()), ct);
 
     private async Task<IActionResult> SendAsync(IRequest<Result<AutomationScopeDispatchResultDto>> command, CancellationToken ct)
     {
