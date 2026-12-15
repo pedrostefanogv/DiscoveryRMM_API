@@ -415,6 +415,90 @@ public class P2pPreloadTests
         Assert.That(preload.Any(p => p.PackageId == "Server.Tool"), Is.False);
     }
 
+    [Test]
+    public async Task P2pCampaign_DeletedLinkedTaskReopensAndDeleteCampaignWorks()
+    {
+        var dbOpts = new DbContextOptionsBuilder<DiscoveryDbContext>()
+            .UseInMemoryDatabase($"p2p-lifecycle-test-{Guid.NewGuid():N}")
+            .Options;
+        await using var db = new P2pTestDbContext(dbOpts);
+
+        var deletedTaskId = Guid.NewGuid();
+        var campId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
+
+        db.AutomationTaskDefinitions.Add(new AutomationTaskDefinition
+        {
+            Id = deletedTaskId,
+            Name = "Rollout Firefox",
+            DeletedAt = DateTime.UtcNow
+        });
+        db.P2pPreloadCampaigns.Add(new P2pPreloadCampaign
+        {
+            Id = campId,
+            Name = "Rollout Firefox",
+            PackageId = "mozilla.firefox.br",
+            InstallationType = "winget",
+            ScopeType = "global",
+            Status = "converted",
+            LinkedTaskId = deletedTaskId,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow
+        });
+        db.AgentCommands.Add(new AgentCommand
+        {
+            Id = Guid.NewGuid(),
+            AgentId = agentId,
+            CommandType = CommandType.P2pPreload,
+            Payload = """{"action":"preload","packages":[{"packageId":"mozilla.firefox.br"}]}""",
+            Status = CommandStatus.Failed,
+            ErrorMessage = "p2ppreload: payload invalido",
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var agentRepo = StubProxy<IAgentRepository>.Create(method => method.Name switch
+        {
+            nameof(IAgentRepository.GetAllAsync) => Task.FromResult<IEnumerable<Agent>>([
+                new Agent { Id = agentId, Hostname = "PC-01", SiteId = siteId, Status = AgentStatus.Online }
+            ]),
+            nameof(IAgentRepository.GetByIdsAsync) => Task.FromResult<IReadOnlyList<Agent>>([
+                new Agent { Id = agentId, Hostname = "PC-01", SiteId = siteId, Status = AgentStatus.Online }
+            ]),
+            _ => throw new NotImplementedException(method.Name)
+        });
+        var siteRepo = StubProxy<ISiteRepository>.Create(_ => throw new NotImplementedException());
+        var labelRepo = StubProxy<IAgentLabelRepository>.Create(_ => throw new NotImplementedException());
+
+        // Listagem detecta política excluída e reabre campanha
+        var listHandler = new ListP2pPreloadCampaignsQueryHandler(db, agentRepo, siteRepo, labelRepo);
+        var listRes = await listHandler.Handle(new ListP2pPreloadCampaignsQuery(), CancellationToken.None);
+        Assert.That(listRes.IsSuccess, Is.True);
+        Assert.That(listRes.Value[0].LinkedTaskDeleted, Is.True);
+        Assert.That(listRes.Value[0].Status, Is.EqualTo("active"));
+
+        // Edição volta a funcionar
+        var updateHandler = new UpdateP2pPreloadCampaignCommandHandler(db, agentRepo, labelRepo);
+        var updateRes = await updateHandler.Handle(new UpdateP2pPreloadCampaignCommand(campId, Name: "Firefox Editado"), CancellationToken.None);
+        Assert.That(updateRes.IsSuccess, Is.True);
+        Assert.That(updateRes.Value.Name, Is.EqualTo("Firefox Editado"));
+
+        // Histórico de disparos P2P
+        var histHandler = new ListP2pPreloadHistoryQueryHandler(db, agentRepo, siteRepo);
+        var histRes = await histHandler.Handle(new ListP2pPreloadHistoryQuery(), CancellationToken.None);
+        Assert.That(histRes.IsSuccess, Is.True);
+        Assert.That(histRes.Value, Has.Count.EqualTo(1));
+        Assert.That(histRes.Value[0].PackageIds, Is.EqualTo(new[] { "mozilla.firefox.br" }));
+        Assert.That(histRes.Value[0].Status, Is.EqualTo("Failed"));
+
+        // Exclusão de campanha
+        var delHandler = new DeleteP2pPreloadCampaignCommandHandler(db);
+        var delRes = await delHandler.Handle(new DeleteP2pPreloadCampaignCommand(campId), CancellationToken.None);
+        Assert.That(delRes.IsSuccess, Is.True);
+        Assert.That(db.P2pPreloadCampaigns.Count(), Is.EqualTo(0));
+    }
+
     private sealed class P2pTestDbContext(DbContextOptions<DiscoveryDbContext> options) : DiscoveryDbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -422,7 +506,9 @@ public class P2pPreloadTests
             var allowedTypes = new HashSet<Type>
             {
                 typeof(P2pPreloadCampaign),
-                typeof(P2pArtifactPresence)
+                typeof(P2pArtifactPresence),
+                typeof(AutomationTaskDefinition),
+                typeof(AgentCommand)
             };
 
             foreach (var entityType in typeof(P2pPreloadCampaign).Assembly.GetTypes()
@@ -436,6 +522,8 @@ public class P2pPreloadTests
             modelBuilder.Entity<P2pArtifactPresence>(entity =>
                 entity.HasKey(item => new { item.ArtifactId, item.AgentId }));
             modelBuilder.Entity<P2pPreloadCampaign>(entity => entity.HasKey(item => item.Id));
+            modelBuilder.Entity<AutomationTaskDefinition>(entity => entity.HasKey(item => item.Id));
+            modelBuilder.Entity<AgentCommand>(entity => entity.HasKey(item => item.Id));
         }
     }
 

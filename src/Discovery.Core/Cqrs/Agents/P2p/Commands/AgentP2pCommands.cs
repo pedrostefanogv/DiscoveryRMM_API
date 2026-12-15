@@ -121,7 +121,8 @@ public sealed record P2pPreloadCampaignDto(
     string? CreatedBy,
     DateTime CreatedAtUtc,
     DateTime? LastDispatchedAtUtc,
-    DateTime UpdatedAtUtc
+    DateTime UpdatedAtUtc,
+    bool LinkedTaskDeleted = false
 );
 
 public sealed record ListP2pPreloadCampaignsQuery(
@@ -160,3 +161,46 @@ public sealed record UpdateP2pPreloadCampaignCommand(
     IReadOnlyList<string>? IncludeTags = null,
     IReadOnlyList<string>? ExcludeTags = null
 ) : ICommand<Result<P2pPreloadCampaignDto>>;
+
+public sealed record DeleteP2pPreloadCampaignCommand(
+    Guid CampaignId
+) : ICommand<Result<VoidResult>>;
+
+public sealed record P2pPreloadCampaignAgentDetailDto(
+    Guid AgentId,
+    string Hostname,
+    bool IsOnline,
+    bool Cached,
+    DateTime? CachedLastSeenAt,
+    string? LastCommandStatus,
+    DateTime? LastCommandAt,
+    string? LastCommandOutput,
+    string? LastCommandError
+);
+
+public sealed record P2pPreloadCampaignDetailDto(
+    P2pPreloadCampaignDto Campaign,
+    IReadOnlyList<P2pPreloadCampaignAgentDetailDto> Agents
+);
+
+public sealed record GetP2pCampaignDetailQuery(
+    Guid CampaignId
+) : IQuery<Result<P2pPreloadCampaignDetailDto>>;
+
+public sealed record P2pPreloadHistoryItemDto(
+    Guid CommandId,
+    Guid AgentId,
+    string Hostname,
+    string Action,
+    IReadOnlyList<string> PackageIds,
+    string Status,
+    DateTime CreatedAt,
+    DateTime? CompletedAt,
+    string? Result,
+    string? ErrorMessage
+);
+
+public sealed record ListP2pPreloadHistoryQuery(
+    Guid? AgentId = null,
+    int Limit = 50
+) : IQuery<Result<IReadOnlyList<P2pPreloadHistoryItemDto>>>;

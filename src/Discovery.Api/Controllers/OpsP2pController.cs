@@ -107,6 +107,33 @@ public class OpsP2pController(IMediator mediator) : ControllerBase
         return result.ToActionResult();
     }
 
+    [HttpGet("campaigns/{campaignId:guid}")]
+    [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetCampaignDetail(Guid campaignId, CancellationToken ct = default)
+    {
+        var result = await mediator.Send(new GetP2pCampaignDetailQuery(campaignId), ct);
+        return result.ToActionResult();
+    }
+
+    [HttpDelete("campaigns/{campaignId:guid}")]
+    [RequirePermission(ResourceType.Automation, ActionType.Delete, ScopeSource.AccessList)]
+    public async Task<IActionResult> DeleteCampaign(Guid campaignId, CancellationToken ct = default)
+    {
+        var result = await mediator.Send(new DeleteP2pPreloadCampaignCommand(campaignId), ct);
+        return result.ToActionResult();
+    }
+
+    [HttpGet("preload-history")]
+    [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ListPreloadHistory(
+        [FromQuery] Guid? agentId = null,
+        [FromQuery] int limit = 50,
+        CancellationToken ct = default)
+    {
+        var result = await mediator.Send(new ListP2pPreloadHistoryQuery(agentId, limit), ct);
+        return result.ToActionResult();
+    }
+
     [HttpPut("campaigns/{campaignId:guid}")]
     [RequirePermission(ResourceType.Automation, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> UpdateCampaign(

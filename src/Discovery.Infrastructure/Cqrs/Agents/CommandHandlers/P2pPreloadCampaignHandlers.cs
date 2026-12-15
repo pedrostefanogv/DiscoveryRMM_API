@@ -125,7 +125,18 @@ internal static class P2pCampaignHelper
         var pending = Math.Max(0, total - cachedCount);
         var readiness = total > 0 ? (int)Math.Round(cachedCount * 100.0 / total) : 0;
         var thresholdReached = total > 0 && readiness >= c.ReadinessThresholdPercent;
-        var effectiveStatus = c.Status == "active" && thresholdReached ? "ready" : c.Status;
+
+        var linkedTaskDeleted = false;
+        if (c.LinkedTaskId.HasValue)
+        {
+            var taskExists = await db.AutomationTaskDefinitions
+                .AsNoTracking()
+                .AnyAsync(t => t.Id == c.LinkedTaskId.Value && t.DeletedAt == null, ct);
+            linkedTaskDeleted = !taskExists;
+        }
+
+        var baseStatus = c.Status == "converted" && linkedTaskDeleted ? "active" : c.Status;
+        var effectiveStatus = baseStatus == "active" && thresholdReached ? "ready" : baseStatus;
 
         return new P2pPreloadCampaignDto(
             Id: c.Id,
@@ -151,11 +162,12 @@ internal static class P2pCampaignHelper
             ReadinessPercent: readiness,
             ThresholdReached: thresholdReached,
             Status: effectiveStatus,
-            LinkedTaskId: c.LinkedTaskId,
+            LinkedTaskId: linkedTaskDeleted ? null : c.LinkedTaskId,
             CreatedBy: c.CreatedBy,
             CreatedAtUtc: c.CreatedAtUtc,
             LastDispatchedAtUtc: c.LastDispatchedAtUtc,
-            UpdatedAtUtc: c.UpdatedAtUtc);
+            UpdatedAtUtc: c.UpdatedAtUtc,
+            LinkedTaskDeleted: linkedTaskDeleted);
     }
 }
 
@@ -376,9 +388,20 @@ public sealed class ConvertP2pCampaignToPolicyCommandHandler(
             return Result<AutomationTaskDetailDto>.Failure(Error.Validation("campaign", "Campanha cancelada não pode ser convertida em política."));
         if (c.LinkedTaskId.HasValue)
         {
-            var existing = await taskService.GetByIdAsync(c.LinkedTaskId.Value, includeInactive: true, ct);
-            if (existing is not null)
-                return Result<AutomationTaskDetailDto>.Success(existing);
+            var taskExists = await db.AutomationTaskDefinitions
+                .AsNoTracking()
+                .AnyAsync(t => t.Id == c.LinkedTaskId.Value && t.DeletedAt == null, ct);
+            if (taskExists)
+            {
+                var existing = await taskService.GetByIdAsync(c.LinkedTaskId.Value, includeInactive: true, ct);
+                if (existing is not null)
+                    return Result<AutomationTaskDetailDto>.Success(existing);
+            }
+            else
+            {
+                c.LinkedTaskId = null;
+                c.Status = "active";
+            }
         }
 
         var actionType = Enum.TryParse<AutomationTaskActionType>(c.ActionType, true, out var parsedAction)
@@ -455,8 +478,18 @@ public sealed class UpdateP2pPreloadCampaignCommandHandler(
                 return Result<P2pPreloadCampaignDto>.Failure(Error.Forbidden("Você não tem acesso a esta campanha."));
         }
 
-        if (c.Status is "cancelled" or "converted")
-            return Result<P2pPreloadCampaignDto>.Failure(Error.Validation("campaign", "Campanhas canceladas ou convertidas não podem ser editadas."));
+        if (c.Status == "cancelled")
+            return Result<P2pPreloadCampaignDto>.Failure(Error.Validation("campaign", "Campanhas canceladas não podem ser editadas."));
+        if (c.Status == "converted")
+        {
+            var stillExists = c.LinkedTaskId.HasValue && await db.AutomationTaskDefinitions
+                .AsNoTracking()
+                .AnyAsync(t => t.Id == c.LinkedTaskId.Value && t.DeletedAt == null, ct);
+            if (stillExists)
+                return Result<P2pPreloadCampaignDto>.Failure(Error.Validation("campaign", "Campanhas convertidas em política ativa não podem ser editadas."));
+            c.LinkedTaskId = null;
+            c.Status = "active";
+        }
 
         if (cmd.Name is not null)
         {
@@ -492,5 +525,202 @@ public sealed class UpdateP2pPreloadCampaignCommandHandler(
 
         var dto = await P2pCampaignHelper.BuildCampaignDtoAsync(c, db, agentRepo, labelRepo, ct);
         return Result<P2pPreloadCampaignDto>.Success(dto);
+    }
+}
+
+public sealed class DeleteP2pPreloadCampaignCommandHandler(
+    DiscoveryDbContext db,
+    IScopeContext? scopeContext = null
+) : IRequestHandler<DeleteP2pPreloadCampaignCommand, Result<VoidResult>>
+{
+    public async Task<Result<VoidResult>> Handle(DeleteP2pPreloadCampaignCommand cmd, CancellationToken ct)
+    {
+        var c = await db.P2pPreloadCampaigns.FirstOrDefaultAsync(x => x.Id == cmd.CampaignId, ct);
+        if (c is null)
+            return Result<VoidResult>.Failure(Error.NotFound("Campanha não encontrada."));
+
+        if (scopeContext is not null && c.ClientId.HasValue)
+        {
+            var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.Delete);
+            if (!TenantScopePolicy.Allows(access, c.ClientId.Value, c.SiteId ?? Guid.Empty))
+                return Result<VoidResult>.Failure(Error.Forbidden("Você não tem acesso a esta campanha."));
+        }
+
+        db.P2pPreloadCampaigns.Remove(c);
+        await db.SaveChangesAsync(ct);
+        return Result<VoidResult>.Success(VoidResult.Value);
+    }
+}
+
+public sealed class GetP2pCampaignDetailQueryHandler(
+    DiscoveryDbContext db,
+    IAgentRepository agentRepo,
+    IAgentLabelRepository labelRepo,
+    IScopeContext? scopeContext = null
+) : IRequestHandler<GetP2pCampaignDetailQuery, Result<P2pPreloadCampaignDetailDto>>
+{
+    public async Task<Result<P2pPreloadCampaignDetailDto>> Handle(GetP2pCampaignDetailQuery query, CancellationToken ct)
+    {
+        var c = await db.P2pPreloadCampaigns.AsNoTracking().FirstOrDefaultAsync(x => x.Id == query.CampaignId, ct);
+        if (c is null)
+            return Result<P2pPreloadCampaignDetailDto>.Failure(Error.NotFound("Campanha não encontrada."));
+
+        if (scopeContext is not null && c.ClientId.HasValue)
+        {
+            var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+            if (!TenantScopePolicy.Allows(access, c.ClientId.Value, c.SiteId ?? Guid.Empty))
+                return Result<P2pPreloadCampaignDetailDto>.Failure(Error.Forbidden("Você não tem acesso a esta campanha."));
+        }
+
+        var dto = await P2pCampaignHelper.BuildCampaignDtoAsync(c, db, agentRepo, labelRepo, ct);
+        var agents = await P2pCampaignHelper.ResolveCampaignAgentsAsync(c, agentRepo, labelRepo, ct);
+        var agentIds = agents.Select(a => a.Id).ToList();
+
+        var artifactKey = P2pCampaignHelper.BuildArtifactKey(c);
+        var (presenceId, _) = P2pArtifactIdHelper.ResolveArtifactPresenceId(artifactKey);
+        var cutoff = DateTime.UtcNow.AddHours(-2);
+
+        var presences = presenceId != Guid.Empty && agentIds.Count > 0
+            ? await db.P2pArtifactPresences
+                .AsNoTracking()
+                .Where(p => p.ArtifactId == presenceId && agentIds.Contains(p.AgentId) && p.LastSeenAt >= cutoff)
+                .ToDictionaryAsync(p => p.AgentId, p => p.LastSeenAt, ct)
+            : new Dictionary<Guid, DateTime>();
+
+        var pkgNeedle = c.PackageId.ToLowerInvariant();
+        var recentCmds = agentIds.Count > 0
+            ? await db.AgentCommands
+                .AsNoTracking()
+                .Where(cmd => cmd.CommandType == CommandType.P2pPreload
+                    && agentIds.Contains(cmd.AgentId)
+                    && cmd.Payload.ToLower().Contains(pkgNeedle))
+                .OrderByDescending(cmd => cmd.CreatedAt)
+                .ToListAsync(ct)
+            : [];
+
+        var lastCmdByAgent = new Dictionary<Guid, AgentCommand>();
+        foreach (var cmd in recentCmds)
+        {
+            lastCmdByAgent.TryAdd(cmd.AgentId, cmd);
+        }
+
+        var agentDetails = agents
+            .OrderBy(a => a.Hostname, StringComparer.OrdinalIgnoreCase)
+            .Select(a =>
+            {
+                var cached = presences.TryGetValue(a.Id, out var seenAt);
+                lastCmdByAgent.TryGetValue(a.Id, out var lastCmd);
+                return new P2pPreloadCampaignAgentDetailDto(
+                    AgentId: a.Id,
+                    Hostname: a.Hostname,
+                    IsOnline: a.EffectiveStatus == AgentStatus.Online,
+                    Cached: cached,
+                    CachedLastSeenAt: cached ? seenAt : null,
+                    LastCommandStatus: lastCmd?.Status.ToString(),
+                    LastCommandAt: lastCmd?.CreatedAt,
+                    LastCommandOutput: lastCmd?.Result,
+                    LastCommandError: lastCmd?.ErrorMessage);
+            })
+            .ToList();
+
+        return Result<P2pPreloadCampaignDetailDto>.Success(new P2pPreloadCampaignDetailDto(dto, agentDetails));
+    }
+}
+
+public sealed class ListP2pPreloadHistoryQueryHandler(
+    DiscoveryDbContext db,
+    IAgentRepository agentRepo,
+    ISiteRepository siteRepo,
+    IScopeContext? scopeContext = null
+) : IRequestHandler<ListP2pPreloadHistoryQuery, Result<IReadOnlyList<P2pPreloadHistoryItemDto>>>
+{
+    public async Task<Result<IReadOnlyList<P2pPreloadHistoryItemDto>>> Handle(ListP2pPreloadHistoryQuery query, CancellationToken ct)
+    {
+        var limit = Math.Clamp(query.Limit <= 0 ? 50 : query.Limit, 1, 100);
+        var q = db.AgentCommands
+            .AsNoTracking()
+            .Where(c => c.CommandType == CommandType.P2pPreload);
+
+        if (query.AgentId.HasValue)
+            q = q.Where(c => c.AgentId == query.AgentId.Value);
+
+        var commands = await q
+            .OrderByDescending(c => c.CreatedAt)
+            .Take(limit)
+            .ToListAsync(ct);
+
+        if (commands.Count == 0)
+            return Result<IReadOnlyList<P2pPreloadHistoryItemDto>>.Success([]);
+
+        var agentIds = commands.Select(c => c.AgentId).Distinct().ToList();
+        var agentsById = (await agentRepo.GetByIdsAsync(agentIds, ct)).ToDictionary(a => a.Id);
+
+        if (scopeContext is not null)
+        {
+            var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+            var siteIds = agentsById.Values.Select(a => a.SiteId).Distinct().ToList();
+            var sitesById = new Dictionary<Guid, Site>(siteIds.Count);
+            foreach (var sid in siteIds)
+            {
+                var site = await siteRepo.GetByIdAsync(sid);
+                if (site is not null) sitesById[sid] = site;
+            }
+            commands = commands
+                .Where(c => agentsById.TryGetValue(c.AgentId, out var ag)
+                    && sitesById.TryGetValue(ag.SiteId, out var site)
+                    && TenantScopePolicy.Allows(access, site.ClientId, site.Id))
+                .ToList();
+        }
+
+        var items = new List<P2pPreloadHistoryItemDto>(commands.Count);
+        foreach (var cmd in commands)
+        {
+            var (action, pkgIds) = ParsePayloadSummary(cmd.Payload);
+            var hostname = agentsById.TryGetValue(cmd.AgentId, out var ag) ? ag.Hostname : cmd.AgentId.ToString();
+            items.Add(new P2pPreloadHistoryItemDto(
+                CommandId: cmd.Id,
+                AgentId: cmd.AgentId,
+                Hostname: hostname,
+                Action: action,
+                PackageIds: pkgIds,
+                Status: cmd.Status.ToString(),
+                CreatedAt: cmd.CreatedAt,
+                CompletedAt: cmd.CompletedAt,
+                Result: cmd.Result,
+                ErrorMessage: cmd.ErrorMessage));
+        }
+
+        return Result<IReadOnlyList<P2pPreloadHistoryItemDto>>.Success(items);
+    }
+
+    private static (string Action, IReadOnlyList<string> PackageIds) ParsePayloadSummary(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload))
+            return ("preload", []);
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            var root = doc.RootElement;
+            var action = root.TryGetProperty("action", out var actProp) && actProp.ValueKind == JsonValueKind.String
+                ? (actProp.GetString() ?? "preload")
+                : "preload";
+            var pkgs = new List<string>();
+            if (root.TryGetProperty("packages", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (item.TryGetProperty("packageId", out var pid) && pid.ValueKind == JsonValueKind.String)
+                    {
+                        var val = pid.GetString();
+                        if (!string.IsNullOrWhiteSpace(val)) pkgs.Add(val);
+                    }
+                }
+            }
+            return (action, pkgs);
+        }
+        catch
+        {
+            return ("preload", []);
+        }
     }
 }
