@@ -484,6 +484,41 @@ public class P2pPreloadTests
         Assert.That(updateRes.IsSuccess, Is.True);
         Assert.That(updateRes.Value.Name, Is.EqualTo("Firefox Editado"));
 
+        // Retry de pendentes em campanha convertida cuja política foi excluída também funciona
+        var campRetryId = Guid.NewGuid();
+        db.P2pPreloadCampaigns.Add(new P2pPreloadCampaign
+        {
+            Id = campRetryId,
+            Name = "Rollout Retry",
+            PackageId = "mozilla.firefox.br",
+            InstallationType = "winget",
+            ScopeType = "global",
+            Status = "converted",
+            LinkedTaskId = deletedTaskId,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var dispatchedRetry = new List<AgentCommand>();
+        var dispatcher = StubProxy<IAgentCommandDispatcher>.Create(method =>
+        {
+            if (method.Name == nameof(IAgentCommandDispatcher.DispatchAsync))
+                return (AgentCommand c, CancellationToken _) =>
+                {
+                    dispatchedRetry.Add(c);
+                    return Task.FromResult(c);
+                };
+            throw new NotImplementedException(method.Name);
+        });
+        var appRepo = StubProxy<IAppPackageRepository>.Create(_ => throw new NotImplementedException());
+        var monitor = StubProxy<IOptionsMonitor<NatsCommandRedeliveryOptions>>.Create(method =>
+            method.Name == "get_CurrentValue" ? new NatsCommandRedeliveryOptions { Enabled = true } : null);
+        var retryHandler = new RetryPendingP2pCampaignCommandHandler(db, agentRepo, labelRepo, dispatcher, appRepo, monitor);
+        var retryRes = await retryHandler.Handle(new RetryPendingP2pCampaignCommand(campRetryId), CancellationToken.None);
+        Assert.That(retryRes.IsSuccess, Is.True);
+        Assert.That(dispatchedRetry, Has.Count.EqualTo(1));
+
         // Histórico de disparos P2P
         var histHandler = new ListP2pPreloadHistoryQueryHandler(db, agentRepo, siteRepo);
         var histRes = await histHandler.Handle(new ListP2pPreloadHistoryQuery(), CancellationToken.None);
@@ -496,7 +531,7 @@ public class P2pPreloadTests
         var delHandler = new DeleteP2pPreloadCampaignCommandHandler(db);
         var delRes = await delHandler.Handle(new DeleteP2pPreloadCampaignCommand(campId), CancellationToken.None);
         Assert.That(delRes.IsSuccess, Is.True);
-        Assert.That(db.P2pPreloadCampaigns.Count(), Is.EqualTo(0));
+        Assert.That(db.P2pPreloadCampaigns.Any(c => c.Id == campId), Is.False);
     }
 
     private sealed class P2pTestDbContext(DbContextOptions<DiscoveryDbContext> options) : DiscoveryDbContext(options)

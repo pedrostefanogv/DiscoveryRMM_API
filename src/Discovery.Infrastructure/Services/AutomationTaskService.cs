@@ -892,7 +892,11 @@ public class AutomationTaskService : IAutomationTaskService
     {
         var campaigns = await db.P2pPreloadCampaigns
             .AsNoTracking()
-            .Where(c => c.Status == "active" || c.Status == "ready")
+            .Where(c => c.Status == "active"
+                || c.Status == "ready"
+                || (c.Status == "converted"
+                    && (c.LinkedTaskId == null
+                        || !db.AutomationTaskDefinitions.Any(t => t.Id == c.LinkedTaskId && t.DeletedAt == null))))
             .OrderByDescending(c => c.CreatedAtUtc)
             .ToListAsync(ct);
 

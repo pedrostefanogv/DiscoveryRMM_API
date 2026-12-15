@@ -232,8 +232,18 @@ public sealed class RetryPendingP2pCampaignCommandHandler(
             if (!TenantScopePolicy.Allows(access, campaign.ClientId.Value, campaign.SiteId ?? Guid.Empty))
                 return Result<AutomationScopeDispatchResultDto>.Failure(Error.Forbidden("Você não tem acesso a esta campanha."));
         }
-        if (campaign.Status is "cancelled" or "converted")
-            return Result<AutomationScopeDispatchResultDto>.Failure(Error.Validation("campaign", "Esta campanha já foi encerrada."));
+        if (campaign.Status == "cancelled")
+            return Result<AutomationScopeDispatchResultDto>.Failure(Error.Validation("campaign", "Esta campanha já foi cancelada."));
+        if (campaign.Status == "converted")
+        {
+            var stillExists = campaign.LinkedTaskId.HasValue && await db.AutomationTaskDefinitions
+                .AsNoTracking()
+                .AnyAsync(t => t.Id == campaign.LinkedTaskId.Value && t.DeletedAt == null, ct);
+            if (stillExists)
+                return Result<AutomationScopeDispatchResultDto>.Failure(Error.Validation("campaign", "Esta campanha já foi convertida em política ativa."));
+            campaign.LinkedTaskId = null;
+            campaign.Status = "active";
+        }
 
         var agents = await P2pCampaignHelper.ResolveCampaignAgentsAsync(campaign, agentRepo, labelRepo, ct);
         var artifactKey = P2pCampaignHelper.BuildArtifactKey(campaign);
@@ -593,6 +603,7 @@ public sealed class GetP2pCampaignDetailQueryHandler(
                 .AsNoTracking()
                 .Where(cmd => cmd.CommandType == CommandType.P2pPreload
                     && agentIds.Contains(cmd.AgentId)
+                    && cmd.Payload != null
                     && cmd.Payload.ToLower().Contains(pkgNeedle))
                 .OrderByDescending(cmd => cmd.CreatedAt)
                 .ToListAsync(ct)
@@ -644,9 +655,10 @@ public sealed class ListP2pPreloadHistoryQueryHandler(
         if (query.AgentId.HasValue)
             q = q.Where(c => c.AgentId == query.AgentId.Value);
 
+        var fetchLimit = scopeContext is not null ? Math.Min(limit * 4, 400) : limit;
         var commands = await q
             .OrderByDescending(c => c.CreatedAt)
-            .Take(limit)
+            .Take(fetchLimit)
             .ToListAsync(ct);
 
         if (commands.Count == 0)
@@ -669,6 +681,7 @@ public sealed class ListP2pPreloadHistoryQueryHandler(
                 .Where(c => agentsById.TryGetValue(c.AgentId, out var ag)
                     && sitesById.TryGetValue(ag.SiteId, out var site)
                     && TenantScopePolicy.Allows(access, site.ClientId, site.Id))
+                .Take(limit)
                 .ToList();
         }
 
