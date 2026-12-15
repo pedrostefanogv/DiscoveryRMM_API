@@ -39,6 +39,12 @@ public class AgentPreloadPackageDto
     public bool InLocalCache { get; set; }
     public int SitePeerCount { get; set; }
     public DateTime? LocalCacheLastSeenAt { get; set; }
+    public string? Source { get; set; }
+    public Guid? CampaignId { get; set; }
+    public string? CampaignName { get; set; }
+    public string? ScopeType { get; set; }
+    public bool PinArtifact { get; set; }
+    public bool RespectMaintenanceWindow { get; set; }
 }
 
 public class AgentCachedArtifactDto

@@ -96,6 +96,67 @@ internal static class P2pCampaignHelper
             return true;
         }).ToList();
     }
+
+    internal static async Task<P2pPreloadCampaignDto> BuildCampaignDtoAsync(
+        P2pPreloadCampaign c,
+        DiscoveryDbContext db,
+        IAgentRepository agentRepo,
+        IAgentLabelRepository labelRepo,
+        CancellationToken ct)
+    {
+        var agents = await ResolveCampaignAgentsAsync(c, agentRepo, labelRepo, ct);
+        var total = agents.Count > 0 ? agents.Count : c.TotalTargeted;
+        var artifactKey = BuildArtifactKey(c);
+        var (presenceId, _) = P2pArtifactIdHelper.ResolveArtifactPresenceId(artifactKey);
+
+        var cachedCount = 0;
+        if (presenceId != Guid.Empty && agents.Count > 0)
+        {
+            var cutoff = DateTime.UtcNow.AddHours(-2);
+            var agentIds = agents.Select(a => a.Id).ToList();
+            cachedCount = await db.P2pArtifactPresences
+                .AsNoTracking()
+                .Where(p => p.ArtifactId == presenceId && agentIds.Contains(p.AgentId) && p.LastSeenAt >= cutoff)
+                .Select(p => p.AgentId)
+                .Distinct()
+                .CountAsync(ct);
+        }
+
+        var pending = Math.Max(0, total - cachedCount);
+        var readiness = total > 0 ? (int)Math.Round(cachedCount * 100.0 / total) : 0;
+        var thresholdReached = total > 0 && readiness >= c.ReadinessThresholdPercent;
+        var effectiveStatus = c.Status == "active" && thresholdReached ? "ready" : c.Status;
+
+        return new P2pPreloadCampaignDto(
+            Id: c.Id,
+            Name: c.Name,
+            PackageId: c.PackageId,
+            InstallationType: c.InstallationType,
+            Version: c.Version,
+            ActionType: c.ActionType,
+            ForceCache: c.ForceCache,
+            PinArtifact: c.PinArtifact,
+            RespectMaintenanceWindow: c.RespectMaintenanceWindow,
+            ReadinessThresholdPercent: c.ReadinessThresholdPercent,
+            ScopeType: c.ScopeType,
+            ClientId: c.ClientId,
+            SiteId: c.SiteId,
+            IncludeTags: DeserializeStringList(c.IncludeTagsJson),
+            ExcludeTags: DeserializeStringList(c.ExcludeTagsJson),
+            TotalTargeted: total,
+            DispatchedCount: c.DispatchedCount,
+            QueuedCount: c.QueuedCount,
+            CachedCount: cachedCount,
+            PendingCount: pending,
+            ReadinessPercent: readiness,
+            ThresholdReached: thresholdReached,
+            Status: effectiveStatus,
+            LinkedTaskId: c.LinkedTaskId,
+            CreatedBy: c.CreatedBy,
+            CreatedAtUtc: c.CreatedAtUtc,
+            LastDispatchedAtUtc: c.LastDispatchedAtUtc,
+            UpdatedAtUtc: c.UpdatedAtUtc);
+    }
 }
 
 public sealed class ListP2pPreloadCampaignsQueryHandler(
@@ -126,63 +187,12 @@ public sealed class ListP2pPreloadCampaignsQueryHandler(
                 .ToList();
         }
 
-        var cutoff = DateTime.UtcNow.AddHours(-2);
         var result = new List<P2pPreloadCampaignDto>(campaigns.Count);
+        _ = siteRepo;
 
         foreach (var c in campaigns)
         {
-            var agents = await P2pCampaignHelper.ResolveCampaignAgentsAsync(c, agentRepo, labelRepo, ct);
-            var total = agents.Count > 0 ? agents.Count : c.TotalTargeted;
-            var artifactKey = P2pCampaignHelper.BuildArtifactKey(c);
-            var (presenceId, _) = P2pArtifactIdHelper.ResolveArtifactPresenceId(artifactKey);
-
-            var cachedCount = 0;
-            if (presenceId != Guid.Empty && agents.Count > 0)
-            {
-                var agentIds = agents.Select(a => a.Id).ToList();
-                cachedCount = await db.P2pArtifactPresences
-                    .AsNoTracking()
-                    .Where(p => p.ArtifactId == presenceId && agentIds.Contains(p.AgentId) && p.LastSeenAt >= cutoff)
-                    .Select(p => p.AgentId)
-                    .Distinct()
-                    .CountAsync(ct);
-            }
-
-            var pending = Math.Max(0, total - cachedCount);
-            var readiness = total > 0 ? (int)Math.Round(cachedCount * 100.0 / total) : 0;
-            var thresholdReached = total > 0 && readiness >= c.ReadinessThresholdPercent;
-            var effectiveStatus = c.Status == "active" && thresholdReached ? "ready" : c.Status;
-
-            _ = siteRepo;
-            result.Add(new P2pPreloadCampaignDto(
-                Id: c.Id,
-                Name: c.Name,
-                PackageId: c.PackageId,
-                InstallationType: c.InstallationType,
-                Version: c.Version,
-                ActionType: c.ActionType,
-                ForceCache: c.ForceCache,
-                PinArtifact: c.PinArtifact,
-                RespectMaintenanceWindow: c.RespectMaintenanceWindow,
-                ReadinessThresholdPercent: c.ReadinessThresholdPercent,
-                ScopeType: c.ScopeType,
-                ClientId: c.ClientId,
-                SiteId: c.SiteId,
-                IncludeTags: P2pCampaignHelper.DeserializeStringList(c.IncludeTagsJson),
-                ExcludeTags: P2pCampaignHelper.DeserializeStringList(c.ExcludeTagsJson),
-                TotalTargeted: total,
-                DispatchedCount: c.DispatchedCount,
-                QueuedCount: c.QueuedCount,
-                CachedCount: cachedCount,
-                PendingCount: pending,
-                ReadinessPercent: readiness,
-                ThresholdReached: thresholdReached,
-                Status: effectiveStatus,
-                LinkedTaskId: c.LinkedTaskId,
-                CreatedBy: c.CreatedBy,
-                CreatedAtUtc: c.CreatedAtUtc,
-                LastDispatchedAtUtc: c.LastDispatchedAtUtc,
-                UpdatedAtUtc: c.UpdatedAtUtc));
+            result.Add(await P2pCampaignHelper.BuildCampaignDtoAsync(c, db, agentRepo, labelRepo, ct));
         }
 
         return Result<IReadOnlyList<P2pPreloadCampaignDto>>.Success(result);
@@ -422,5 +432,65 @@ public sealed class ConvertP2pCampaignToPolicyCommandHandler(
         await db.SaveChangesAsync(ct);
 
         return Result<AutomationTaskDetailDto>.Success(created);
+    }
+}
+
+public sealed class UpdateP2pPreloadCampaignCommandHandler(
+    DiscoveryDbContext db,
+    IAgentRepository agentRepo,
+    IAgentLabelRepository labelRepo,
+    IScopeContext? scopeContext = null
+) : IRequestHandler<UpdateP2pPreloadCampaignCommand, Result<P2pPreloadCampaignDto>>
+{
+    public async Task<Result<P2pPreloadCampaignDto>> Handle(UpdateP2pPreloadCampaignCommand cmd, CancellationToken ct)
+    {
+        var c = await db.P2pPreloadCampaigns.FirstOrDefaultAsync(x => x.Id == cmd.CampaignId, ct);
+        if (c is null)
+            return Result<P2pPreloadCampaignDto>.Failure(Error.NotFound("Campanha não encontrada."));
+
+        if (scopeContext is not null && c.ClientId.HasValue)
+        {
+            var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.Edit);
+            if (!TenantScopePolicy.Allows(access, c.ClientId.Value, c.SiteId ?? Guid.Empty))
+                return Result<P2pPreloadCampaignDto>.Failure(Error.Forbidden("Você não tem acesso a esta campanha."));
+        }
+
+        if (c.Status is "cancelled" or "converted")
+            return Result<P2pPreloadCampaignDto>.Failure(Error.Validation("campaign", "Campanhas canceladas ou convertidas não podem ser editadas."));
+
+        if (cmd.Name is not null)
+        {
+            var trimmed = cmd.Name.Trim();
+            if (trimmed.Length == 0)
+                return Result<P2pPreloadCampaignDto>.Failure(Error.Validation("name", "Informe um nome válido para a campanha."));
+            c.Name = trimmed.Length > 200 ? trimmed[..200] : trimmed;
+        }
+
+        if (cmd.ActionType is not null)
+            c.ActionType = string.IsNullOrWhiteSpace(cmd.ActionType) ? null : cmd.ActionType.Trim();
+        if (cmd.ForceCache.HasValue)
+            c.ForceCache = cmd.ForceCache.Value;
+        if (cmd.PinArtifact.HasValue)
+            c.PinArtifact = cmd.PinArtifact.Value;
+        if (cmd.RespectMaintenanceWindow.HasValue)
+            c.RespectMaintenanceWindow = cmd.RespectMaintenanceWindow.Value;
+        if (cmd.ReadinessThresholdPercent.HasValue)
+            c.ReadinessThresholdPercent = Math.Clamp(cmd.ReadinessThresholdPercent.Value, 1, 100);
+        if (cmd.IncludeTags is not null)
+        {
+            var inc = cmd.IncludeTags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            c.IncludeTagsJson = inc.Count > 0 ? JsonSerializer.Serialize(inc) : null;
+        }
+        if (cmd.ExcludeTags is not null)
+        {
+            var exc = cmd.ExcludeTags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            c.ExcludeTagsJson = exc.Count > 0 ? JsonSerializer.Serialize(exc) : null;
+        }
+
+        c.UpdatedAtUtc = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        var dto = await P2pCampaignHelper.BuildCampaignDtoAsync(c, db, agentRepo, labelRepo, ct);
+        return Result<P2pPreloadCampaignDto>.Success(dto);
     }
 }

@@ -148,3 +148,15 @@ public sealed record ConvertP2pCampaignToPolicyCommand(
     string? IpAddress = null,
     string? CorrelationId = null
 ) : ICommand<Result<AutomationTaskDetailDto>>;
+
+public sealed record UpdateP2pPreloadCampaignCommand(
+    Guid CampaignId,
+    string? Name = null,
+    string? ActionType = null,
+    bool? ForceCache = null,
+    bool? PinArtifact = null,
+    bool? RespectMaintenanceWindow = null,
+    int? ReadinessThresholdPercent = null,
+    IReadOnlyList<string>? IncludeTags = null,
+    IReadOnlyList<string>? ExcludeTags = null
+) : ICommand<Result<P2pPreloadCampaignDto>>;

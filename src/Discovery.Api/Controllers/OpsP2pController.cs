@@ -85,6 +85,16 @@ public class OpsP2pController(IMediator mediator) : ControllerBase
         bool TriggerImmediate = false,
         bool TriggerOnAgentCheckIn = true);
 
+    public sealed record UpdateP2pCampaignRequest(
+        string? Name = null,
+        string? ActionType = null,
+        bool? ForceCache = null,
+        bool? PinArtifact = null,
+        bool? RespectMaintenanceWindow = null,
+        int? ReadinessThresholdPercent = null,
+        IReadOnlyList<string>? IncludeTags = null,
+        IReadOnlyList<string>? ExcludeTags = null);
+
     [HttpGet("campaigns")]
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> ListCampaigns(
@@ -94,6 +104,26 @@ public class OpsP2pController(IMediator mediator) : ControllerBase
         CancellationToken ct = default)
     {
         var result = await mediator.Send(new ListP2pPreloadCampaignsQuery(clientId, siteId, status), ct);
+        return result.ToActionResult();
+    }
+
+    [HttpPut("campaigns/{campaignId:guid}")]
+    [RequirePermission(ResourceType.Automation, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> UpdateCampaign(
+        Guid campaignId,
+        [FromBody] UpdateP2pCampaignRequest body,
+        CancellationToken ct = default)
+    {
+        var result = await mediator.Send(new UpdateP2pPreloadCampaignCommand(
+            campaignId,
+            body.Name,
+            body.ActionType,
+            body.ForceCache,
+            body.PinArtifact,
+            body.RespectMaintenanceWindow,
+            body.ReadinessThresholdPercent,
+            body.IncludeTags,
+            body.ExcludeTags), ct);
         return result.ToActionResult();
     }
 

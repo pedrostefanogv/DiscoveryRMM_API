@@ -9,7 +9,10 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 using Discovery.Infrastructure.Data;
+using Discovery.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NUnit.Framework;
 
@@ -229,7 +232,14 @@ public class P2pPreloadTests
             _ => throw new NotImplementedException(method.Name)
         });
         var clientRepo = StubProxy<IClientRepository>.Create(_ => throw new NotImplementedException());
-        var labelRepo = StubProxy<IAgentLabelRepository>.Create(_ => throw new NotImplementedException());
+        var labelRepo = StubProxy<IAgentLabelRepository>.Create(method => method.Name switch
+        {
+            nameof(IAgentLabelRepository.GetByAgentIdsAsync) => Task.FromResult<IReadOnlyList<AgentLabel>>([
+                new AgentLabel { AgentId = cachedAgentId, Label = "financeiro" },
+                new AgentLabel { AgentId = pendingAgentId, Label = "financeiro" }
+            ]),
+            _ => throw new NotImplementedException(method.Name)
+        });
         var appRepo = StubProxy<IAppPackageRepository>.Create(method => method.Name switch
         {
             nameof(IAppPackageRepository.GetByInstallationTypeAndPackageIdsAsync) => Task.FromResult<IReadOnlyList<AppPackage>>([]),
@@ -294,6 +304,115 @@ public class P2pPreloadTests
         Assert.That(retryRes.Value.TotalAgents, Is.EqualTo(1));
         Assert.That(dispatchedList, Has.Count.EqualTo(1));
         Assert.That(dispatchedList[0].AgentId, Is.EqualTo(pendingAgentId));
+
+        // Editar campanha: alterar nome, limiar para 90% (deixa de ser ready e volta a active), flags e tags
+        var updateHandler = new UpdateP2pPreloadCampaignCommandHandler(db, agentRepo, labelRepo);
+        var updateRes = await updateHandler.Handle(new UpdateP2pPreloadCampaignCommand(
+            listRes.Value[0].Id,
+            Name: "Rollout 7zip Atualizado",
+            ActionType: "UpdateOrInstallPackage",
+            ForceCache: false,
+            PinArtifact: false,
+            RespectMaintenanceWindow: false,
+            ReadinessThresholdPercent: 90,
+            IncludeTags: ["financeiro"],
+            ExcludeTags: ["servidor"]), CancellationToken.None);
+
+        Assert.That(updateRes.IsSuccess, Is.True);
+        Assert.That(updateRes.Value.Name, Is.EqualTo("Rollout 7zip Atualizado"));
+        Assert.That(updateRes.Value.ReadinessThresholdPercent, Is.EqualTo(90));
+        Assert.That(updateRes.Value.ThresholdReached, Is.False);
+        Assert.That(updateRes.Value.Status, Is.EqualTo("active"));
+        Assert.That(updateRes.Value.IncludeTags, Is.EqualTo(new[] { "financeiro" }));
+        Assert.That(updateRes.Value.ExcludeTags, Is.EqualTo(new[] { "servidor" }));
+
+        // Cancelada não pode ser editada
+        var cancelHandler = new CancelP2pPreloadCampaignCommandHandler(db);
+        await cancelHandler.Handle(new CancelP2pPreloadCampaignCommand(listRes.Value[0].Id), CancellationToken.None);
+        var blockedUpdate = await updateHandler.Handle(new UpdateP2pPreloadCampaignCommand(
+            listRes.Value[0].Id, Name: "Tentativa"), CancellationToken.None);
+        Assert.That(blockedUpdate.IsSuccess, Is.False);
+    }
+
+    [Test]
+    public async Task AutomationTaskService_MergeApplicableCampaigns_IncludesGlobalAndFiltersByTags()
+    {
+        var dbOpts = new DbContextOptionsBuilder<DiscoveryDbContext>()
+            .UseInMemoryDatabase($"p2p-merge-test-{Guid.NewGuid():N}")
+            .Options;
+        await using var db = new P2pTestDbContext(dbOpts);
+
+        var agentId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var agent = new Agent { Id = agentId, Hostname = "PC-GLOBAL", SiteId = siteId };
+        var site = new Site { Id = siteId, ClientId = clientId, Name = "Matriz" };
+
+        db.P2pPreloadCampaigns.AddRange(
+            new P2pPreloadCampaign
+            {
+                Id = Guid.NewGuid(),
+                Name = "Rollout Google Chrome",
+                PackageId = "Google.Chrome",
+                InstallationType = "winget",
+                Version = "159.0",
+                ScopeType = "global",
+                PinArtifact = true,
+                RespectMaintenanceWindow = true,
+                Status = "active",
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            },
+            new P2pPreloadCampaign
+            {
+                Id = Guid.NewGuid(),
+                Name = "Somente Servidores",
+                PackageId = "Server.Tool",
+                InstallationType = "winget",
+                ScopeType = "global",
+                IncludeTagsJson = """["servidor"]""",
+                Status = "active",
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            });
+        await db.SaveChangesAsync();
+
+        var labelRepo = StubProxy<IAgentLabelRepository>.Create(method => method.Name switch
+        {
+            nameof(IAgentLabelRepository.GetByAgentIdAsync) => Task.FromResult<IReadOnlyList<AgentLabel>>([
+                new AgentLabel { AgentId = agentId, Label = "notebook" }
+            ]),
+            _ => throw new NotImplementedException(method.Name)
+        });
+
+        var svc = new AutomationTaskService(
+            StubProxy<IAutomationTaskRepository>.Create(_ => throw new NotImplementedException()),
+            StubProxy<IAutomationTaskAuditRepository>.Create(_ => throw new NotImplementedException()),
+            StubProxy<IAutomationScriptRepository>.Create(_ => throw new NotImplementedException()),
+            StubProxy<IAgentRepository>.Create(_ => throw new NotImplementedException()),
+            StubProxy<ISiteRepository>.Create(_ => throw new NotImplementedException()),
+            StubProxy<IClientRepository>.Create(_ => throw new NotImplementedException()),
+            labelRepo,
+            StubProxy<ILoggingService>.Create(_ => throw new NotImplementedException()),
+            StubProxy<ICustomFieldService>.Create(_ => throw new NotImplementedException()),
+            StubProxy<IServiceScopeFactory>.Create(_ => throw new NotImplementedException()),
+            NullLogger<AutomationTaskService>.Instance);
+
+        var preload = new List<Discovery.Core.DTOs.AgentPreloadPackageDto>
+        {
+            new() { PackageId = "AnyDesk.AnyDesk", ActionType = AutomationTaskActionType.UpdateOrInstallPackage, Source = "policy" }
+        };
+
+        await svc.MergeApplicableCampaignsAsync(agent, site, preload, db, CancellationToken.None);
+
+        Assert.That(preload, Has.Count.EqualTo(2));
+        var chrome = preload.First(p => p.PackageId == "Google.Chrome");
+        Assert.That(chrome.Source, Is.EqualTo("campaign"));
+        Assert.That(chrome.CampaignName, Is.EqualTo("Rollout Google Chrome"));
+        Assert.That(chrome.ScopeType, Is.EqualTo("global"));
+        Assert.That(chrome.PinArtifact, Is.True);
+        Assert.That(chrome.RespectMaintenanceWindow, Is.True);
+        Assert.That(preload.Any(p => p.PackageId == "Server.Tool"), Is.False);
     }
 
     private sealed class P2pTestDbContext(DbContextOptions<DiscoveryDbContext> options) : DiscoveryDbContext(options)

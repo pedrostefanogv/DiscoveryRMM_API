@@ -597,7 +597,7 @@ public class AutomationTaskService : IAutomationTaskService
                 GeneratedAt = DateTime.UtcNow,
                 TaskCount = applicable.Count,
                 Tasks = [],
-                PreloadPackages = BuildPreloadPackages(applicable)
+                PreloadPackages = await BuildPreloadPackagesWithCampaignsAsync(agent, site, applicable, cancellationToken)
             };
         }
 
@@ -628,7 +628,7 @@ public class AutomationTaskService : IAutomationTaskService
             GeneratedAt = DateTime.UtcNow,
             TaskCount = taskDtos.Count,
             Tasks = taskDtos,
-            PreloadPackages = BuildPreloadPackages(applicable)
+            PreloadPackages = await BuildPreloadPackagesWithCampaignsAsync(agent, site, applicable, cancellationToken)
         };
     }
 
@@ -788,7 +788,7 @@ public class AutomationTaskService : IAutomationTaskService
         CancellationToken cancellationToken = default)
     {
         _ = cancellationToken;
-        var (agent, _, applicableTasks) = await ResolveApplicablePolicyTasksAsync(agentId);
+        var (agent, site, applicableTasks) = await ResolveApplicablePolicyTasksAsync(agentId);
         // A prévia usa o MESMO fingerprint do sync (mesma lista de tarefas
         // entregáveis): para isso precisa dos scripts (versão + hash entram na
         // chave) — aqui sem trafegar conteúdo ao browser.
@@ -797,7 +797,7 @@ public class AutomationTaskService : IAutomationTaskService
         var fingerprint = ComputeHash(BuildPolicyKey(applicable, scriptsById));
 
         var preloadPackages = BuildPreloadPackages(applicable);
-        var cachedArtifacts = await EnrichPreloadStatusAsync(agent, preloadPackages, taskDtos, cancellationToken);
+        var cachedArtifacts = await EnrichPreloadStatusAsync(agent, site, preloadPackages, taskDtos, cancellationToken);
 
         return new AgentAutomationPolicyPreviewDto
         {
@@ -850,10 +850,142 @@ public class AutomationTaskService : IAutomationTaskService
             {
                 PackageId = kv.Key,
                 ActionType = kv.Value.ActionType,
-                InstallationType = kv.Value.InstallationType
+                InstallationType = kv.Value.InstallationType,
+                Source = "policy"
             })
             .OrderBy(p => p.PackageId, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    private async Task<List<AgentPreloadPackageDto>> BuildPreloadPackagesWithCampaignsAsync(
+        Agent agent,
+        Site site,
+        IReadOnlyList<AutomationTaskDefinition> applicable,
+        CancellationToken ct)
+    {
+        var preloadPackages = BuildPreloadPackages(applicable);
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetService<DiscoveryDbContext>();
+            if (db is not null)
+                await MergeApplicableCampaignsAsync(agent, site, preloadPackages, db, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Falha não-crítica ao mesclar campanhas P2P no policy-sync do agente {AgentId}.", agent.Id);
+        }
+        return preloadPackages;
+    }
+
+    /// <summary>
+    /// Mescla campanhas de pré-carga P2P ativas/prontas aplicáveis a este
+    /// agente (global, cliente, site ou seleção explícita + tags) na lista de
+    /// pré-carga, preservando deduplicação por PackageId.
+    /// </summary>
+    internal async Task MergeApplicableCampaignsAsync(
+        Agent agent,
+        Site site,
+        List<AgentPreloadPackageDto> preloadPackages,
+        DiscoveryDbContext db,
+        CancellationToken ct)
+    {
+        var campaigns = await db.P2pPreloadCampaigns
+            .AsNoTracking()
+            .Where(c => c.Status == "active" || c.Status == "ready")
+            .OrderByDescending(c => c.CreatedAtUtc)
+            .ToListAsync(ct);
+
+        if (campaigns.Count == 0) return;
+
+        var labels = await _agentLabelRepository.GetByAgentIdAsync(agent.Id);
+        var labelSet = labels
+            .Select(l => l.Label.Trim())
+            .Where(l => l.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var byPackage = preloadPackages.ToDictionary(p => p.PackageId, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var c in campaigns)
+        {
+            if (!CampaignAppliesToAgent(c, agent, site, labelSet))
+                continue;
+
+            var instType = string.Equals(c.InstallationType, "custom", StringComparison.OrdinalIgnoreCase)
+                ? AppInstallationType.Custom
+                : AppInstallationType.Winget;
+            var actionType = Enum.TryParse<AutomationTaskActionType>(c.ActionType, true, out var parsed)
+                ? parsed
+                : AutomationTaskActionType.UpdateOrInstallPackage;
+
+            if (byPackage.TryGetValue(c.PackageId, out var existing))
+            {
+                existing.Source = existing.Source == "campaign" ? "campaign" : "both";
+                existing.CampaignId ??= c.Id;
+                existing.CampaignName ??= c.Name;
+                existing.ScopeType ??= c.ScopeType;
+                existing.PinArtifact = existing.PinArtifact || c.PinArtifact;
+                existing.RespectMaintenanceWindow = existing.RespectMaintenanceWindow || c.RespectMaintenanceWindow;
+                existing.Version ??= c.Version;
+                existing.InstallationType ??= instType;
+            }
+            else
+            {
+                var dto = new AgentPreloadPackageDto
+                {
+                    PackageId = c.PackageId,
+                    ActionType = actionType,
+                    InstallationType = instType,
+                    Version = c.Version,
+                    Source = "campaign",
+                    CampaignId = c.Id,
+                    CampaignName = c.Name,
+                    ScopeType = c.ScopeType,
+                    PinArtifact = c.PinArtifact,
+                    RespectMaintenanceWindow = c.RespectMaintenanceWindow
+                };
+                preloadPackages.Add(dto);
+                byPackage[c.PackageId] = dto;
+            }
+        }
+    }
+
+    private static bool CampaignAppliesToAgent(
+        P2pPreloadCampaign c,
+        Agent agent,
+        Site site,
+        HashSet<string> labelSet)
+    {
+        var agentIds = Cqrs.Agents.CommandHandlers.P2pCampaignHelper.DeserializeGuidList(c.AgentIdsJson);
+        bool scopeMatch;
+        if (agentIds.Count > 0)
+        {
+            scopeMatch = agentIds.Contains(agent.Id);
+        }
+        else if (c.SiteId.HasValue)
+        {
+            scopeMatch = c.SiteId.Value == site.Id;
+        }
+        else if (c.ClientId.HasValue)
+        {
+            scopeMatch = c.ClientId.Value == site.ClientId;
+        }
+        else
+        {
+            scopeMatch = true; // Global
+        }
+
+        if (!scopeMatch) return false;
+
+        var inc = Cqrs.Agents.CommandHandlers.P2pCampaignHelper.DeserializeStringList(c.IncludeTagsJson);
+        if (inc.Count > 0 && !inc.All(t => labelSet.Contains(t.Trim())))
+            return false;
+
+        var exc = Cqrs.Agents.CommandHandlers.P2pCampaignHelper.DeserializeStringList(c.ExcludeTagsJson);
+        if (exc.Count > 0 && exc.Any(t => labelSet.Contains(t.Trim())))
+            return false;
+
+        return true;
     }
 
     /// <summary>
@@ -863,7 +995,8 @@ public class AutomationTaskService : IAutomationTaskService
     /// </summary>
     private async Task<IReadOnlyList<AgentCachedArtifactDto>> EnrichPreloadStatusAsync(
         Agent agent,
-        IReadOnlyList<AgentPreloadPackageDto> preloadPackages,
+        Site site,
+        List<AgentPreloadPackageDto> preloadPackages,
         IReadOnlyList<AgentAutomationTaskPolicyDto> taskDtos,
         CancellationToken ct)
     {
@@ -872,6 +1005,11 @@ public class AutomationTaskService : IAutomationTaskService
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetService<DiscoveryDbContext>();
             var appPackageRepo = scope.ServiceProvider.GetService<IAppPackageRepository>();
+
+            if (db is not null)
+            {
+                await MergeApplicableCampaignsAsync(agent, site, preloadPackages, db, ct);
+            }
 
             if (db is not null && taskDtos.Count > 0)
             {
