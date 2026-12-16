@@ -501,19 +501,18 @@ public class P2pPreloadTests
         await db.SaveChangesAsync();
 
         var dispatchedRetry = new List<AgentCommand>();
-        var dispatcher = StubProxy<IAgentCommandDispatcher>.Create(method =>
+        var dispatcher = StubProxy<IAgentCommandDispatcher>.Create((method, args) =>
         {
             if (method.Name == nameof(IAgentCommandDispatcher.DispatchAsync))
-                return (AgentCommand c, CancellationToken _) =>
-                {
-                    dispatchedRetry.Add(c);
-                    return Task.FromResult(c);
-                };
+            {
+                var c = (AgentCommand)args![0]!;
+                dispatchedRetry.Add(c);
+                return Task.FromResult(c);
+            }
             throw new NotImplementedException(method.Name);
         });
         var appRepo = StubProxy<IAppPackageRepository>.Create(_ => throw new NotImplementedException());
-        var monitor = StubProxy<IOptionsMonitor<NatsCommandRedeliveryOptions>>.Create(method =>
-            method.Name == "get_CurrentValue" ? new NatsCommandRedeliveryOptions { Enabled = true } : null);
+        var monitor = new StaticOptionsMonitor<NatsCommandRedeliveryOptions>(new NatsCommandRedeliveryOptions { Enabled = true });
         var retryHandler = new RetryPendingP2pCampaignCommandHandler(db, agentRepo, labelRepo, dispatcher, appRepo, monitor);
         var retryRes = await retryHandler.Handle(new RetryPendingP2pCampaignCommand(campRetryId), CancellationToken.None);
         Assert.That(retryRes.IsSuccess, Is.True);
