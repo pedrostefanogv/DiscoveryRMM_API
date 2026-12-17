@@ -15,7 +15,7 @@ public class TicketAttachmentSettingsTests
     {
         var settings = new TicketAttachmentSettings();
 
-        Assert.That(settings.MaxFileSizeBytes, Is.EqualTo(10L * 1024 * 1024));
+        Assert.That(settings.MaxFileSizeBytes, Is.EqualTo(100L * 1024 * 1024));
         Assert.That(settings.MaxLargeFileSizeBytes, Is.EqualTo(2L * 1024 * 1024 * 1024));
         Assert.That(settings.Validate(), Is.Empty);
     }

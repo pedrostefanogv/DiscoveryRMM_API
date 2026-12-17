@@ -19,7 +19,7 @@ namespace Discovery.Core.ValueObjects;
 /// </summary>
 public class TicketAttachmentSettings
 {
-    public const long DefaultMaxFileSizeBytes = 10L * 1024 * 1024;          // 10 MB
+    public const long DefaultMaxFileSizeBytes = 100L * 1024 * 1024;         // 100 MB
     public const long DefaultMaxLargeFileSizeBytes = 2L * 1024 * 1024 * 1024; // 2 GB
     public const long HardUpperLimitBytes = 10L * 1024 * 1024 * 1024;       // 10 GiB
 
@@ -36,6 +36,9 @@ public class TicketAttachmentSettings
         "image/svg+xml",
         "image/heic",
         "image/avif",
+        // Vídeos (gravação de tela / documentação)
+        "video/mp4",
+        "video/webm",
         // Office e documentos
         "application/pdf",
         "application/msword",
@@ -67,7 +70,7 @@ public class TicketAttachmentSettings
 
     /// <summary>
     /// Limite por arquivo nos contextos de conversa: anexo de comentário, chat
-    /// do chamado, chat de suporte com o agent e chat de IA/LLM. Padrão: 10 MB.
+    /// do chamado, chat de suporte com o agent e chat de IA/LLM. Padrão: 100 MB.
     /// </summary>
     public long MaxFileSizeBytes { get; set; } = DefaultMaxFileSizeBytes;
 

@@ -341,7 +341,7 @@ public class ServerConfiguration
     // anexo do CHAMADO é o repositório de arquivos grandes (até 2 GB, com upload
     // resumível). Ambos configuráveis aqui e resolvidos por Site > Cliente >
     // Servidor.
-    public long AttachmentCommentMaxFileSizeBytes { get; set; } = 10L * 1024 * 1024;
+    public long AttachmentCommentMaxFileSizeBytes { get; set; } = 100L * 1024 * 1024;
     public string AttachmentCommentAllowedContentTypes { get; set; } =
         "image/jpeg,image/png,image/webp,application/pdf";
     public long AttachmentTicketMaxFileSizeBytes { get; set; } = 2L * 1024 * 1024 * 1024;

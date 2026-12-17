@@ -53,6 +53,9 @@ public class AttachmentService : IAttachmentService
         "image/png",
         "image/gif",
         "image/webp",
+        // Vídeos
+        "video/mp4",
+        "video/webm",
         // Arquivos comprimidos
         "application/zip",
         "application/x-rar-compressed",
