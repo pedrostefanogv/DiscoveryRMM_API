@@ -1,6 +1,10 @@
+using System.Data;
+using System.Linq.Expressions;
 using Discovery.Core.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
 using Pgvector.EntityFrameworkCore;
 using Discovery.Core.Entities.Identity;
 using Discovery.Core.Entities.Security;
@@ -10,6 +14,13 @@ namespace Discovery.Infrastructure.Data;
 
 public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> options) : DbContext(options)
 {
+    /// <summary>
+    /// Converte uma coluna jsonb para text no PostgreSQL (CAST(col AS text))
+    /// para permitir operações textuais como ILIKE. Em providers em memória,
+    /// devolve a própria string.
+    /// </summary>
+    public static string? JsonbAsText(string? jsonb) => jsonb;
+
     public DbSet<Client> Clients => Set<Client>();
     public DbSet<Site> Sites => Set<Site>();
     public DbSet<Agent> Agents => Set<Agent>();
@@ -255,6 +266,13 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
             b.Property(x => x.MessageId).HasMaxLength(500);
             b.Property(x => x.Source).HasMaxLength(64);
         });
+
+        modelBuilder.HasDbFunction(typeof(DiscoveryDbContext).GetMethod(nameof(JsonbAsText), [typeof(string)])!)
+            .HasTranslation(args => new SqlUnaryExpression(
+                ExpressionType.Convert,
+                args[0],
+                typeof(string),
+                new StringTypeMapping("text", DbType.String)));
 
         // Fallback convention: ensure any entity/column not explicitly mapped also uses snake_case.
         ApplySnakeCaseFallback(modelBuilder);

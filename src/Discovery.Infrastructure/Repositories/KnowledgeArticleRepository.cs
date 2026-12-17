@@ -119,7 +119,7 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
             .ToList();
     }
 
-    private static int ScoreKeywordMatch(KnowledgeArticle article, IReadOnlyList<string> terms)
+    internal static int ScoreKeywordMatch(KnowledgeArticle article, IReadOnlyList<string> terms)
     {
         var score = 0;
         foreach (var term in terms)
@@ -127,6 +127,8 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
             if (article.Title.Contains(term, StringComparison.OrdinalIgnoreCase))
                 score += 3;
             if (!string.IsNullOrEmpty(article.Category) && article.Category.Contains(term, StringComparison.OrdinalIgnoreCase))
+                score += 2;
+            if (!string.IsNullOrEmpty(article.TagsJson) && article.TagsJson.Contains(term, StringComparison.OrdinalIgnoreCase))
                 score += 2;
             if (article.Content.Contains(term, StringComparison.OrdinalIgnoreCase))
                 score += 1;
@@ -587,7 +589,7 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
     /// category + tags. Antes a query inteira era um único ILIKE e a coluna de
     /// tags (prometida no contrato da interface) era ignorada.
     /// </summary>
-    private static IQueryable<KnowledgeArticle> ApplyKeywordTerms(
+    internal static IQueryable<KnowledgeArticle> ApplyKeywordTerms(
         IQueryable<KnowledgeArticle> query,
         IReadOnlyList<string> terms)
     {
@@ -600,7 +602,7 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
                 EF.Functions.ILike(a.Title, pattern) ||
                 EF.Functions.ILike(a.Content, pattern) ||
                 (a.Category != null && EF.Functions.ILike(a.Category, pattern)) ||
-                (a.TagsJson != null && EF.Functions.ILike(a.TagsJson, pattern));
+                (a.TagsJson != null && EF.Functions.ILike(DiscoveryDbContext.JsonbAsText(a.TagsJson)!, pattern));
 
             predicate = predicate is null ? termPredicate : OrElse(predicate, termPredicate);
         }

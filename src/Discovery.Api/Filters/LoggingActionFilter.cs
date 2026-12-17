@@ -143,12 +143,13 @@ public class LoggingActionFilter : IAsyncActionFilter
         // Se houve exceção que não foi tratada antes
         if (context.Exception != null)
         {
+            var effectiveStatusCode = statusCode >= 400 ? statusCode : StatusCodes.Status500InternalServerError;
             var message = $"Erro em {method} {path}: {context.Exception.Message}";
             var data = new
             {
                 Method = method,
                 Path = path.Value,
-                StatusCode = statusCode,
+                StatusCode = effectiveStatusCode,
                 DurationMs = duration.TotalMilliseconds,
                 ExceptionType = context.Exception.GetType().Name,
                 ExceptionMessage = context.Exception.Message
