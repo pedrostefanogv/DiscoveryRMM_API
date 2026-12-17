@@ -40,9 +40,10 @@ public sealed class GetAgentByIdQueryHandler(
         var heartbeat = await heartbeatCache.GetHeartbeatAsync(agent.Id);
         AgentQueryHelper.ApplyRealtimeHeartbeat(agent, heartbeat);
         var grace = await AgentQueryHelper.GetOnlineGraceSecondsAsync(configResolver, agent.SiteId);
+        var isStale = AgentQueryHelper.IsAgentStale(agent, grace);
         AgentQueryHelper.ApplyEffectiveStatus(agent, grace);
 
-        var dto = AgentQueryHelper.MapToDto(agent);
+        var dto = AgentQueryHelper.MapToDto(agent) with { IsStale = isStale };
 
         // Preferência do usuário logado: valor ao vivo do heartbeat (Redis) →
         // último persistido. O MapToDto de 1 argumento devolve só o persistido.
@@ -88,9 +89,11 @@ public sealed class GetAgentsBySiteQueryHandler(
         {
             var heartbeat = heartbeatByAgent.GetValueOrDefault(agent.Id);
             AgentQueryHelper.ApplyRealtimeHeartbeat(agent, heartbeat);
+            var isStale = AgentQueryHelper.IsAgentStale(agent, grace);
             AgentQueryHelper.ApplyEffectiveStatus(agent, grace);
             dtos.Add(AgentQueryHelper.WithLiveLoggedUser(
-                AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id)), agent, heartbeat));
+                AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id)), agent, heartbeat)
+                with { IsStale = isStale });
         }
         return Result<IReadOnlyList<AgentDto>>.Success(dtos);
     }
@@ -123,9 +126,12 @@ public sealed class GetAgentsByClientQueryHandler(
         {
             var heartbeat = heartbeatByAgent.GetValueOrDefault(agent.Id);
             AgentQueryHelper.ApplyRealtimeHeartbeat(agent, heartbeat);
-            AgentQueryHelper.ApplyEffectiveStatus(agent, graceBySite.GetValueOrDefault(agent.SiteId, 60));
+            var grace = graceBySite.GetValueOrDefault(agent.SiteId, 60);
+            var isStale = AgentQueryHelper.IsAgentStale(agent, grace);
+            AgentQueryHelper.ApplyEffectiveStatus(agent, grace);
             dtos.Add(AgentQueryHelper.WithLiveLoggedUser(
-                AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id)), agent, heartbeat));
+                AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id)), agent, heartbeat)
+                with { IsStale = isStale });
         }
         return Result<IReadOnlyList<AgentDto>>.Success(dtos);
     }

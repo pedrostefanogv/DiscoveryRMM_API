@@ -87,7 +87,8 @@ public sealed record AgentDto(
     string? MaintenanceReason = null,
     DateTime? MaintenanceChangedAt = null,
     Guid? MaintenanceChangedByUserId = null,
-    DateTime? MaintenanceUntilUtc = null
+    DateTime? MaintenanceUntilUtc = null,
+    bool IsStale = false
 );
 
 /// <summary>Página de agentes na lixeira (soft-deleted), com o clientId já resolvido.</summary>

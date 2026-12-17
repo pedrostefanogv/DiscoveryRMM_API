@@ -70,8 +70,45 @@ public class HeartbeatExpiryBackgroundService : BackgroundService
         if (onlineAgents.Count == 0) return;
 
         var onlineIds = onlineAgents.Select(a => a.Id).ToList();
+        var redis = scope.ServiceProvider.GetService<IRedisService>();
 
-        var expired = await heartbeatCache.DetectExpiredAsync(onlineIds, ct);
+        IReadOnlyList<Guid> expired;
+        if (redis is not null && !redis.IsConnected)
+        {
+            var configResolver = scope.ServiceProvider.GetService<IConfigurationResolver>();
+            var graceBySite = new Dictionary<Guid, int>();
+            if (configResolver is not null)
+            {
+                foreach (var siteId in onlineAgents.Select(a => a.SiteId).Where(id => id != Guid.Empty).Distinct())
+                {
+                    try
+                    {
+                        var resolved = await configResolver.ResolveForSiteAsync(siteId);
+                        graceBySite[siteId] = resolved.AgentOnlineGraceSeconds;
+                    }
+                    catch
+                    {
+                        graceBySite[siteId] = 120;
+                    }
+                }
+            }
+
+            var nowUtc = DateTime.UtcNow;
+            var fallbackExpired = new List<Guid>();
+            foreach (var agent in onlineAgents)
+            {
+                var grace = graceBySite.GetValueOrDefault(agent.SiteId, 120);
+                var threshold = TimeSpan.FromSeconds(Math.Max(600, Math.Max(60, grace) + 120));
+                if (!agent.LastSeenAt.HasValue || nowUtc - agent.LastSeenAt.Value >= threshold)
+                    fallbackExpired.Add(agent.Id);
+            }
+            expired = fallbackExpired;
+        }
+        else
+        {
+            expired = await heartbeatCache.DetectExpiredAsync(onlineIds, ct);
+        }
+
         if (expired.Count == 0) return;
 
         _logger.LogDebug("Detectados {Count} agentes com heartbeat expirado — marcando Offline", expired.Count);

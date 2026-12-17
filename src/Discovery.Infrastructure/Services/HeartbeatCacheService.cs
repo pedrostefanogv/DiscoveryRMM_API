@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
@@ -30,6 +31,11 @@ public class HeartbeatCacheService : IHeartbeatCacheService
     private const string KeyPrefix = "heartbeat:agent:";
     private const string TransportPrefix = "transport:agent:";
     private static readonly TimeSpan DefaultTtl = TimeSpan.FromSeconds(180);
+    private static readonly TimeSpan SiteTtlCacheDuration = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DbTouchInterval = TimeSpan.FromMinutes(5);
+
+    private readonly ConcurrentDictionary<Guid, (int TtlSeconds, DateTime CachedAtUtc)> _siteTtlCache = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _lastDbTouchUtc = new();
 
     public HeartbeatCacheService(
         IRedisService redis,
@@ -39,6 +45,35 @@ public class HeartbeatCacheService : IHeartbeatCacheService
         _redis = redis;
         _scopeFactory = scopeFactory;
         _logger = logger;
+    }
+
+    private async Task<int> ResolveTtlSecondsAsync(Guid? siteId)
+    {
+        var defaultTtl = (int)DefaultTtl.TotalSeconds;
+        if (!siteId.HasValue || siteId.Value == Guid.Empty)
+            return defaultTtl;
+
+        var now = DateTime.UtcNow;
+        if (_siteTtlCache.TryGetValue(siteId.Value, out var cached) && now - cached.CachedAtUtc < SiteTtlCacheDuration)
+            return cached.TtlSeconds;
+
+        try
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var resolver = scope.ServiceProvider.GetService<IConfigurationResolver>();
+            if (resolver is null)
+                return defaultTtl;
+
+            var resolved = await resolver.ResolveForSiteAsync(siteId.Value);
+            var ttl = Math.Max(defaultTtl, Math.Max(60, resolved.AgentOnlineGraceSeconds) + 60);
+            _siteTtlCache[siteId.Value] = (ttl, now);
+            return ttl;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Falha ao resolver TTL de heartbeat para site {SiteId} — usando padrão {DefaultTtl}s", siteId.Value, defaultTtl);
+            return defaultTtl;
+        }
     }
 
     /// <summary>
@@ -115,7 +150,7 @@ public class HeartbeatCacheService : IHeartbeatCacheService
                 IpAddress = heartbeat.IpAddress,
                 Hostname = heartbeat.Hostname,
                 AgentVersion = heartbeat.AgentVersion,
-                LastHeartbeatAt = heartbeat.TimestampUtc ?? DateTime.UtcNow,
+                LastHeartbeatAt = DateTime.UtcNow,
                 CpuPercent = heartbeat.CpuPercent,
                 CpuTemperatureCelsius = heartbeat.CpuTemperatureCelsius,
                 MemoryPercent = heartbeat.MemoryPercent,
@@ -149,7 +184,7 @@ public class HeartbeatCacheService : IHeartbeatCacheService
 
             var json = JsonSerializer.Serialize(entry, JsonOptions);
             var key = $"{KeyPrefix}{agentId:N}";
-            var ttlSeconds = (int)DefaultTtl.TotalSeconds;
+            var ttlSeconds = await ResolveTtlSecondsAsync(heartbeat.SiteId);
 
             // Atomico: tenta SET NX primeiro. Se ja existir, apenas atualiza TTL.
             // Isso elimina a race condition TOCTOU do padrao GET→SET anterior.
@@ -158,6 +193,7 @@ public class HeartbeatCacheService : IHeartbeatCacheService
             {
                 // Chave NAO existia → transicao Offline→Online.
                 _logger.LogDebug("Agent {AgentId} transitioned Offline → Online — persisting to DB", agentId);
+                _lastDbTouchUtc[agentId] = DateTime.UtcNow;
                 try { await UseScopedAsync(repo => repo.UpdateStatusAsync(agentId, AgentStatus.Online, heartbeat.IpAddress)); }
                 catch (Exception ex) { _logger.LogWarning(ex, "Failed to persist Online status for {AgentId}", agentId); }
                 return true;
@@ -165,6 +201,15 @@ public class HeartbeatCacheService : IHeartbeatCacheService
 
             // Chave ja existe → agente ja estava online, apenas renova TTL e atualiza dados.
             await _redis.SetAsync(key, json, ttlSeconds);
+
+            var nowUtc = DateTime.UtcNow;
+            if (!_lastDbTouchUtc.TryGetValue(agentId, out var lastTouch) || nowUtc - lastTouch >= DbTouchInterval)
+            {
+                _lastDbTouchUtc[agentId] = nowUtc;
+                try { await UseScopedAsync(repo => repo.UpdateStatusAsync(agentId, AgentStatus.Online, heartbeat.IpAddress)); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Failed periodic DB LastSeenAt refresh for {AgentId}", agentId); }
+            }
+
             return false;
         }
         catch (Exception ex)
@@ -235,21 +280,28 @@ public class HeartbeatCacheService : IHeartbeatCacheService
         if (ids.Length == 0)
             return new Dictionary<Guid, HeartbeatCacheEntry>();
 
-        var reads = await Task.WhenAll(ids.Select(async id =>
+        var keyById = ids.ToDictionary(id => id, id => $"{KeyPrefix}{id:N}");
+        var rawByKey = await _redis.GetManyAsync(keyById.Values.ToArray());
+
+        var result = new Dictionary<Guid, HeartbeatCacheEntry>(ids.Length);
+        foreach (var (id, key) in keyById)
         {
+            if (!rawByKey.TryGetValue(key, out var json) || string.IsNullOrWhiteSpace(json))
+                continue;
+
             try
             {
-                return new { AgentId = id, Entry = await GetHeartbeatAsync(id, ct) };
+                var entry = JsonSerializer.Deserialize<HeartbeatCacheEntry>(json, JsonOptions);
+                if (entry is not null)
+                    result[id] = entry;
             }
-            catch
+            catch (Exception ex)
             {
-                return new { AgentId = id, Entry = (HeartbeatCacheEntry?)null };
+                _logger.LogWarning(ex, "Erro ao desserializar heartbeat {AgentId} do Redis", id);
             }
-        }));
+        }
 
-        return reads
-            .Where(read => read.Entry is not null)
-            .ToDictionary(read => read.AgentId, read => read.Entry!);
+        return result;
     }
 
     /// <summary>Retorna todos os agentes com heartbeat ativo no Redis.</summary>
@@ -291,6 +343,8 @@ public class HeartbeatCacheService : IHeartbeatCacheService
     /// </summary>
     public async Task RemoveHeartbeatAsync(Guid agentId, CancellationToken ct = default)
     {
+        _lastDbTouchUtc.TryRemove(agentId, out _);
+
         if (!_redis.IsConnected)
         {
             try { await UseScopedAsync(repo => repo.UpdateStatusAsync(agentId, AgentStatus.Offline, null)); }
@@ -324,13 +378,18 @@ public class HeartbeatCacheService : IHeartbeatCacheService
     /// </summary>
     public async Task<IReadOnlyList<Guid>> DetectExpiredAsync(IReadOnlyList<Guid> knownOnlineAgentIds, CancellationToken ct = default)
     {
-        if (!_redis.IsConnected) return Array.Empty<Guid>();
+        if (!_redis.IsConnected || knownOnlineAgentIds.Count == 0) return Array.Empty<Guid>();
+
+        var distinctIds = knownOnlineAgentIds.Distinct().ToArray();
+        var keyById = distinctIds.ToDictionary(id => id, id => $"{KeyPrefix}{id:N}");
+        var rawByKey = await _redis.GetManyAsync(keyById.Values.ToArray());
+        if (rawByKey.Count == 0)
+            return Array.Empty<Guid>();
 
         var expired = new List<Guid>();
-        foreach (var agentId in knownOnlineAgentIds)
+        foreach (var (agentId, key) in keyById)
         {
-            var isOnline = await IsOnlineAsync(agentId, ct);
-            if (!isOnline)
+            if (rawByKey.TryGetValue(key, out var json) && string.IsNullOrWhiteSpace(json))
                 expired.Add(agentId);
         }
         return expired;

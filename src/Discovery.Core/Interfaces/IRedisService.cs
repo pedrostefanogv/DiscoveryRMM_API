@@ -13,6 +13,20 @@ public interface IRedisService
 
     Task<string?> GetAsync(string key);
 
+    /// <summary>
+    /// Lê múltiplas chaves em lote (MGET). Implementação padrão faz fallback
+    /// concorrente para GetAsync para não quebrar fakes de teste existentes.
+    /// </summary>
+    async Task<IReadOnlyDictionary<string, string?>> GetManyAsync(IReadOnlyList<string> keys)
+    {
+        var distinct = keys.Distinct().ToArray();
+        if (distinct.Length == 0)
+            return new Dictionary<string, string?>();
+
+        var pairs = await Task.WhenAll(distinct.Select(async k => (Key: k, Value: await GetAsync(k))));
+        return pairs.ToDictionary(p => p.Key, p => p.Value);
+    }
+
     Task<long> IncrementAsync(string key);
 
     /// <summary>INCRBY key amount — incrementa o valor em uma quantidade arbitrária.</summary>

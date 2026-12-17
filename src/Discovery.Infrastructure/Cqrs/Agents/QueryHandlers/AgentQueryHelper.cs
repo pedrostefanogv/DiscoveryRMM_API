@@ -168,6 +168,13 @@ internal static class AgentQueryHelper
         agent.LastSeenAt = heartbeat.LastHeartbeatAt;
     }
 
+    internal static bool IsAgentStale(Agent agent, int onlineGraceSeconds)
+    {
+        if (agent.Status != AgentStatus.Online) return false;
+        var cutoffUtc = DateTime.UtcNow.AddSeconds(-Math.Max(MinimumLiveMetricsGraceSeconds, onlineGraceSeconds));
+        return !agent.LastSeenAt.HasValue || agent.LastSeenAt.Value < cutoffUtc;
+    }
+
     internal static void ApplyEffectiveStatus(Agent agent, int onlineGraceSeconds)
     {
         if (agent.Status != AgentStatus.Online) return;

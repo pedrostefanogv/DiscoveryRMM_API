@@ -15,6 +15,7 @@ public class DashboardService : IDashboardService
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private const int AbsoluteCacheTtlSeconds = 45;
     private const int DefaultOnlineGraceSeconds = 120;
+    private const int MinimumOnlineGraceSeconds = 60;
 
     private readonly DiscoveryDbContext _db;
     private readonly IRedisService _redisService;
@@ -93,14 +94,19 @@ public class DashboardService : IDashboardService
                 effectiveLastSeenAt = heartbeat.LastHeartbeatAt;
             }
 
-            if (agent.MaintenanceEnabled)
+            if (agent.MaintenanceEnabled || effectiveStatus == AgentStatus.Maintenance)
+            {
                 agentsMaintenance++;
+                continue;
+            }
 
             switch (effectiveStatus)
             {
                 case AgentStatus.Online:
                 {
-                    var graceSeconds = graceBySite.GetValueOrDefault(agent.SiteId, DefaultOnlineGraceSeconds);
+                    var graceSeconds = Math.Max(
+                        MinimumOnlineGraceSeconds,
+                        graceBySite.GetValueOrDefault(agent.SiteId, DefaultOnlineGraceSeconds));
                     var cutoffUtc = now.AddSeconds(-graceSeconds);
                     if (effectiveLastSeenAt.HasValue && effectiveLastSeenAt.Value >= cutoffUtc)
                         agentsOnline++;
@@ -110,9 +116,6 @@ public class DashboardService : IDashboardService
                 }
                 case AgentStatus.Offline:
                     agentsOfflinePersisted++;
-                    break;
-                case AgentStatus.Maintenance:
-                    if (!agent.MaintenanceEnabled) agentsMaintenance++;
                     break;
                 case AgentStatus.Error:
                     agentsError++;
@@ -259,40 +262,15 @@ public class DashboardService : IDashboardService
         return values.ToDictionary(item => item.siteId, item => item.grace);
     }
 
-    private async Task<Dictionary<Guid, HeartbeatCacheEntry>> GetHeartbeatSnapshotAsync(
+    private async Task<IReadOnlyDictionary<Guid, HeartbeatCacheEntry>> GetHeartbeatSnapshotAsync(
         IEnumerable<Guid> agentIds,
         CancellationToken cancellationToken)
     {
         var ids = agentIds.Distinct().ToArray();
         if (ids.Length == 0)
-            return [];
+            return new Dictionary<Guid, HeartbeatCacheEntry>();
 
-        // Leitura com concorrencia limitada: o Task.WhenAll anterior disparava um
-        // GET por agente ao mesmo tempo. Em frotas grandes isso vira um burst de
-        // centenas/milhares de comandos no Redis a cada janela de cache.
-        const int maxConcurrency = 16;
-        using var throttle = new SemaphoreSlim(maxConcurrency, maxConcurrency);
-        var tasks = ids.Select(async id =>
-        {
-            await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                return new
-                {
-                    AgentId = id,
-                    Entry = await _heartbeatCache.GetHeartbeatAsync(id, cancellationToken).ConfigureAwait(false)
-                };
-            }
-            finally
-            {
-                throttle.Release();
-            }
-        });
-
-        var results = await Task.WhenAll(tasks);
-        return results
-            .Where(item => item.Entry is not null)
-            .ToDictionary(item => item.AgentId, item => item.Entry!);
+        return await _heartbeatCache.GetHeartbeatsAsync(ids, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<int> ResolveReportedGraceSecondsAsync(

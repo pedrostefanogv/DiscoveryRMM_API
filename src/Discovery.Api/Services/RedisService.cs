@@ -51,6 +51,32 @@ public class RedisService : IRedisService
         }
     }
 
+    public async Task<IReadOnlyDictionary<string, string?>> GetManyAsync(IReadOnlyList<string> keys)
+    {
+        if (!IsConnected || keys.Count == 0)
+            return new Dictionary<string, string?>();
+
+        var distinct = keys.Distinct().ToArray();
+        if (distinct.Length == 0)
+            return new Dictionary<string, string?>();
+
+        try
+        {
+            var db = _connection.GetDatabase();
+            var redisKeys = Array.ConvertAll(distinct, k => (RedisKey)k);
+            var values = await db.StringGetAsync(redisKeys);
+            var result = new Dictionary<string, string?>(distinct.Length);
+            for (var i = 0; i < distinct.Length; i++)
+                result[distinct[i]] = values[i].IsNull ? null : values[i].ToString();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error getting {Count} keys in batch from Redis", distinct.Length);
+            return new Dictionary<string, string?>();
+        }
+    }
+
     public async Task<long> IncrementAsync(string key)
     {
         try
