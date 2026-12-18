@@ -727,6 +727,8 @@ DISCOVERY_AGENT_GIT_REPO=${DISCOVERY_AGENT_GIT_REPO:-}
 DISCOVERY_GIT_BRANCH=${DISCOVERY_GIT_BRANCH}
 DISCOVERY_BOOTSTRAP_ADMIN_LOGIN=${DISCOVERY_BOOTSTRAP_ADMIN_LOGIN:-}
 DISCOVERY_CLEAN_BUILD=${DISCOVERY_CLEAN_BUILD:-1}
+# CGO_ENABLED do build do agente (menu do servidor): 1=ligado (default), 0=desligado.
+DISCOVERY_AGENT_CGO_ENABLED=${DISCOVERY_AGENT_CGO_ENABLED:-1}
 # Update do SO (lido tambem por apply_system_updates em install.sh).
 # Padrao "1" nas novas instalacoes; instalacoes existentes preservam o valor.
 DISCOVERY_APPLY_SYSTEM_UPDATES=${apply_system_updates_value}

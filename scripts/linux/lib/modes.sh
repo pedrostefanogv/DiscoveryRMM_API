@@ -6,18 +6,20 @@
 load_update_defaults() {
   local env_file="${DISCOVERY_ENV_FILE:-/etc/discovery-api/discovery.env}"
   if sudo test -f "$env_file"; then
-    local env_branch env_clean env_refresh_infra env_keep_releases env_rebuild_timeout
+    local env_branch env_clean env_refresh_infra env_keep_releases env_rebuild_timeout env_cgo
     env_branch="$(sudo awk -F= '/^DISCOVERY_GIT_BRANCH=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
     env_clean="$(sudo awk -F= '/^DISCOVERY_CLEAN_BUILD=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
     env_refresh_infra="$(sudo awk -F= '/^DISCOVERY_REFRESH_INFRA_CONFIG=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
     env_keep_releases="$(sudo awk -F= '/^DISCOVERY_KEEP_RELEASES=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
     env_rebuild_timeout="$(sudo awk -F= '/^DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
+    env_cgo="$(sudo awk -F= '/^DISCOVERY_AGENT_CGO_ENABLED=/{sub("^[^=]*=",""); print; exit}' "$env_file" 2>/dev/null || true)"
 
     if [[ -z "${DISCOVERY_GIT_BRANCH:-}" && -z "${DISCOVERY_RELEASE_CHANNEL:-}" && -n "$env_branch" ]]; then DISCOVERY_GIT_BRANCH="$env_branch"; fi
     if [[ -z "${DISCOVERY_CLEAN_BUILD:-}" && -n "$env_clean" ]]; then DISCOVERY_CLEAN_BUILD="$env_clean"; fi
     if [[ -z "${DISCOVERY_REFRESH_INFRA_CONFIG:-}" && -n "$env_refresh_infra" ]]; then DISCOVERY_REFRESH_INFRA_CONFIG="$env_refresh_infra"; fi
     if [[ -z "${DISCOVERY_KEEP_RELEASES:-}" && -n "$env_keep_releases" ]]; then DISCOVERY_KEEP_RELEASES="$env_keep_releases"; fi
     if [[ -z "${DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS:-}" && -n "$env_rebuild_timeout" ]]; then DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS="$env_rebuild_timeout"; fi
+    if [[ -z "${DISCOVERY_AGENT_CGO_ENABLED:-}" && -n "$env_cgo" ]]; then DISCOVERY_AGENT_CGO_ENABLED="$env_cgo"; fi
   fi
 
   DISCOVERY_GIT_REPO="${DISCOVERY_GIT_REPO:-https://github.com/pedrostefanogv/DiscoveryRMM_API}"
@@ -45,6 +47,8 @@ load_update_defaults() {
   DISCOVERY_SITE_API_URL="${DISCOVERY_SITE_API_URL:-}"
   case "${DISCOVERY_CLEAN_BUILD:-1}" in 0|1) ;; *) DISCOVERY_CLEAN_BUILD="1" ;; esac
   export DISCOVERY_CLEAN_BUILD
+  case "${DISCOVERY_AGENT_CGO_ENABLED:-1}" in 0|1) ;; *) DISCOVERY_AGENT_CGO_ENABLED="1" ;; esac
+  export DISCOVERY_AGENT_CGO_ENABLED
   load_existing_site_realtime_defaults
   normalize_site_realtime_settings
   update_site_realtime_environment_file
@@ -1203,16 +1207,20 @@ configure_update_build_settings() {
   local clean_build_initial
   clean_build_initial="$(_read_env_or_default "DISCOVERY_CLEAN_BUILD" "1")"
   local clean_build_changed=0
+  local cgo_enabled_changed=0
+  local cgo_enabled_initial
+  cgo_enabled_initial="$(_read_env_or_default "DISCOVERY_AGENT_CGO_ENABLED" "1")"
 
   local menu_notice=""
   while true; do
-    local cur_clean cur_os_updates cur_branch cur_nginx cur_keep cur_timeout
+    local cur_clean cur_os_updates cur_branch cur_nginx cur_keep cur_timeout cur_cgo
     cur_clean="$(_read_env_or_default "DISCOVERY_CLEAN_BUILD" "1")"
     cur_os_updates="$(_read_env_or_default "DISCOVERY_APPLY_SYSTEM_UPDATES" "1")"
     cur_branch="$(_read_env_or_default "DISCOVERY_GIT_BRANCH" "release")"
     cur_nginx="$(_read_env_or_default "DISCOVERY_REFRESH_INFRA_CONFIG" "1")"
     cur_keep="$(_read_env_or_default "DISCOVERY_KEEP_RELEASES" "5")"
     cur_timeout="$(_read_env_or_default "DISCOVERY_AGENT_REBUILD_TIMEOUT_SECONDS" "1800")"
+    cur_cgo="$(_read_env_or_default "DISCOVERY_AGENT_CGO_ENABLED" "1")"
 
     local clean_label="Limpo (1)"
     [[ "$cur_clean" == "0" ]] && clean_label="Incremental (0)"
@@ -1220,6 +1228,8 @@ configure_update_build_settings() {
     [[ "$cur_os_updates" == "0" ]] && os_label="Desativado (0)"
     local nginx_label="Sim (1)"
     [[ "$cur_nginx" == "0" ]] && nginx_label="Nao (0)"
+    local cgo_label="Ativo (1)"
+    [[ "$cur_cgo" == "0" ]] && cgo_label="Desativado (0)"
 
     wizard_header "Configuracoes avancadas de build e update" "Manutencao"
     printf ' %sArquivo:%s %s\n\n' "$UI_DIM" "$UI_RESET" "$env_file"
@@ -1229,6 +1239,7 @@ configure_update_build_settings() {
     printf '  %s4)%s Regenerar config do Nginx no update: %s\n' "$UI_BOLD" "$UI_RESET" "$nginx_label"
     printf '  %s5)%s Releases antigas mantidas para rollback: %s\n' "$UI_BOLD" "$UI_RESET" "$cur_keep"
     printf '  %s6)%s Timeout de espera do rebuild do agente (s): %s\n' "$UI_BOLD" "$UI_RESET" "$cur_timeout"
+    printf '  %s7)%s CGO_ENABLED no build do agente (HW/OpenH264): %s\n' "$UI_BOLD" "$UI_RESET" "$cgo_label"
     echo
     printf '  %s0)%s Voltar\n' "$UI_DIM" "$UI_RESET"
     ui_divider
@@ -1309,6 +1320,18 @@ configure_update_build_settings() {
           menu_notice="[aviso] Valor invalido: '$new_timeout'. Informe um inteiro >= 120."
         fi
         ;;
+      7)
+        local new_cgo="0"
+        [[ "$cur_cgo" == "0" ]] && new_cgo="1"
+        _persist_env_updates "DISCOVERY_AGENT_CGO_ENABLED" "$new_cgo"
+        DISCOVERY_AGENT_CGO_ENABLED="$new_cgo"
+        cgo_enabled_changed=1
+        if [[ "$new_cgo" == "1" ]]; then
+          menu_notice="[OK] CGO_ENABLED do build do agente: Ativo (1)."
+        else
+          menu_notice="[aviso] CGO_ENABLED do build do agente: Desativado (0) — o agente sai SEM encoder de hardware/OpenH264."
+        fi
+        ;;
       0)
         break
         ;;
@@ -1327,6 +1350,22 @@ configure_update_build_settings() {
     read -r -p "Reiniciar discovery-api agora para aplicar na API? (s/N): " restart_choice
     restart_choice="$(printf '%s' "${restart_choice:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     case "$restart_choice" in
+      s|sim|y|yes|1)
+        sudo systemctl restart discovery-api && log "discovery-api reiniciada." || warn "Falha ao reiniciar discovery-api." ;;
+      *)
+        log "Restart nao executado. Quando puder, rode: sudo systemctl restart discovery-api" ;;
+    esac
+  fi
+
+  local cgo_final
+  cgo_final="$(_read_env_or_default "DISCOVERY_AGENT_CGO_ENABLED" "1")"
+  if [[ "$cgo_enabled_changed" -eq 1 && "$cgo_final" != "$cgo_enabled_initial" ]]; then
+    echo
+    warn "DISCOVERY_AGENT_CGO_ENABLED foi alterado; a discovery-api le essa variavel no startup e o proximo rebuild do agente usa o valor."
+    local cgo_restart_choice
+    read -r -p "Reiniciar discovery-api agora para aplicar na API? (s/N): " cgo_restart_choice
+    cgo_restart_choice="$(printf '%s' "${cgo_restart_choice:-n}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$cgo_restart_choice" in
       s|sim|y|yes|1)
         sudo systemctl restart discovery-api && log "discovery-api reiniciada." || warn "Falha ao reiniciar discovery-api." ;;
       *)

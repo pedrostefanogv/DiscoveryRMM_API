@@ -309,6 +309,20 @@ public class AgentPackageService : IAgentPackageService
             ["GOFLAGS"] = "-buildvcs=false"
         };
 
+        // CGO_ENABLED do build do agente: o menu do servidor grava
+        // DISCOVERY_AGENT_CGO_ENABLED no discovery.env (default 1). O script
+        // Linux usa esse valor (antes era CGO_ENABLED=1 fixo). 0 = agente sem
+        // cgo -> sem encoder de hardware/OpenH264 (fallback tiles).
+        var agentCgoRaw = Environment.GetEnvironmentVariable("DISCOVERY_AGENT_CGO_ENABLED")?.Trim();
+        var agentCgoEnabled = !(agentCgoRaw == "0"
+            || string.Equals(agentCgoRaw, "false", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agentCgoRaw, "nao", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agentCgoRaw, "no", StringComparison.OrdinalIgnoreCase));
+        extraEnv["DISCOVERY_AGENT_CGO_ENABLED"] = agentCgoEnabled ? "1" : "0";
+        _logger.LogInformation(
+            "Agent build CGO_ENABLED={Cgo} (DISCOVERY_AGENT_CGO_ENABLED={Env})",
+            agentCgoEnabled ? 1 : 0, agentCgoRaw ?? "<nao definida>");
+
         // Resolve o ambiente de cache (GOCACHE versionado) ANTES de decidir limpar.
         // R4: o ramo de limpeza precisa usar o MESMO GOCACHE do build, senao
         // 'go clean -cache' limparia o cache default ($HOME/.cache/go-build)
