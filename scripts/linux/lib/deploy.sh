@@ -902,6 +902,40 @@ write_systemd_service() {
     fi
   fi
 
+  local host_cpus mem_total_mb swap_total_mb
+  host_cpus="$(nproc 2>/dev/null || echo 2)"
+  mem_total_mb="$(awk '/^MemTotal:/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 4096)"
+  swap_total_mb="$(awk '/^SwapTotal:/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
+
+  local default_cpu_quota="400%"
+  if [[ "$host_cpus" -le 4 ]]; then
+    default_cpu_quota="$((host_cpus * 90))%"
+  fi
+
+  local default_mem_max_mb=$(( (mem_total_mb * 65) / 100 ))
+  if [[ "$default_mem_max_mb" -lt 2000 ]]; then
+    default_mem_max_mb=2000
+  elif [[ "$default_mem_max_mb" -gt 6000 ]]; then
+    default_mem_max_mb=6000
+  fi
+
+  local cpu_quota="${DISCOVERY_BUILD_CPU_QUOTA:-$default_cpu_quota}"
+  local cpu_weight="${DISCOVERY_BUILD_CPU_WEIGHT:-20}"
+  local io_weight="${DISCOVERY_BUILD_IO_WEIGHT:-50}"
+  local mem_max="${DISCOVERY_BUILD_MEMORY_MAX:-${default_mem_max_mb}M}"
+  local mem_high=""
+  if [[ -n "${DISCOVERY_BUILD_MEMORY_HIGH+x}" ]]; then
+    mem_high="$DISCOVERY_BUILD_MEMORY_HIGH"
+  elif [[ "$swap_total_mb" -ge 512 ]]; then
+    local default_mem_high_mb=$(( (default_mem_max_mb * 80) / 100 ))
+    mem_high="${default_mem_high_mb}M"
+  fi
+
+  local mem_high_line=""
+  if [[ -n "$mem_high" ]]; then
+    mem_high_line="MemoryHigh=${mem_high}"$'\n'
+  fi
+
   cat > "$tmp_service" <<EOF
 [Unit]
 Description=Discovery API
@@ -927,17 +961,18 @@ NoNewPrivileges=true
 PrivateTmp=true
 LimitNOFILE=65536
 # --- Contencao de recursos (C5) -------------------------------------------
-# O build do agent (Go/CGO/MinGW + NSIS) roda DENTRO deste servico, nao num
-# runner separado. Sem teto, ele satura todos os nucleos (medido: load 14.76
-# num host de 6 vCPU, PSI cpu 76%) e a API que atende trafego degrada por ~3min
-# a cada rebuild. Os limites abaixo reservam capacidade para a API sem tornar o
-# build lento: com o cache quente (ver DISCOVERY_CLEAN_BUILD) o build leva ~34s.
+# O build do agent (Go/CGO/MinGW + NSIS) e o sync do winget-pkgs (git) rodam
+# DENTRO deste servico. Sem teto, saturam CPU/RAM.
+# - MemoryHigh exige swap no host: sem swap, memoria anonima nao pode ser
+#   despejada e o cgroup entra em livelock de reclaim de page cache/executaveis.
+# - OOMPolicy=continue permite que o kernel mate um processo filho (ex.: git,
+#   go build) em caso de OOM sem derrubar a API inteira.
 # Ajustaveis por variavel de ambiente; vazio desativa a diretiva.
-CPUQuota=${DISCOVERY_BUILD_CPU_QUOTA:-400%}
-CPUWeight=${DISCOVERY_BUILD_CPU_WEIGHT:-20}
-IOWeight=${DISCOVERY_BUILD_IO_WEIGHT:-50}
-MemoryHigh=${DISCOVERY_BUILD_MEMORY_HIGH:-1500M}
-MemoryMax=${DISCOVERY_BUILD_MEMORY_MAX:-2500M}
+CPUQuota=${cpu_quota}
+CPUWeight=${cpu_weight}
+IOWeight=${io_weight}
+${mem_high_line}MemoryMax=${mem_max}
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target
@@ -993,6 +1028,18 @@ set -uo pipefail
 url="${DISCOVERY_HEALTH_URL:-http://127.0.0.1:8080/health}"
 body="$(curl -fsS --max-time 5 "$url" 2>/dev/null)"
 status=$?
+
+cg_dir="/sys/fs/cgroup/system.slice/discovery-api.service"
+if [[ -r "$cg_dir/memory.pressure" ]]; then
+  full_avg60="$(awk -F'[ =]+' '/^full / {for (i=1;i<=NF;i++) if ($i=="avg60") {print $(i+1); exit}}' "$cg_dir/memory.pressure" 2>/dev/null)"
+  if [[ -n "$full_avg60" ]] && awk -v v="$full_avg60" 'BEGIN { exit !(v > 20.0) }'; then
+    mem_cur="$(cat "$cg_dir/memory.current" 2>/dev/null || echo "?")"
+    mem_high="$(cat "$cg_dir/memory.high" 2>/dev/null || echo "?")"
+    high_ev="$(awk '$1=="high" {print $2}' "$cg_dir/memory.events" 2>/dev/null || echo "?")"
+    printf 'ALERTA cgroup memory.pressure alto: full avg60=%s%% (memory.current=%s, memory.high=%s, high_events=%s)\n' \
+      "$full_avg60" "$mem_cur" "$mem_high" "$high_ev" >&2
+  fi
+fi
 
 if [[ "$status" -eq 0 ]]; then
   printf 'health OK: %s\n' "${body:0:600}"

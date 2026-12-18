@@ -71,6 +71,22 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
     private const string ManifestsDirName = "manifests";
     private const int UpsertBatchSize = 500;
 
+    internal static readonly string[] SafeGitConfigArgs =
+    [
+        "-c", "pack.threads=1",
+        "-c", "pack.windowMemory=128m",
+        "-c", "pack.packSizeLimit=256m",
+        "-c", "pack.deltaCacheSize=64m",
+        "-c", "core.packedGitLimit=128m",
+        "-c", "gc.autoDetach=false"
+    ];
+
+    internal static readonly string[] DisableAutoGcArgs =
+    [
+        "-c", "gc.auto=0",
+        "-c", "maintenance.auto=false"
+    ];
+
     private readonly WingetManifestsSyncOptions _options;
     private readonly IAppPackageRepository _appPackageRepository;
     private readonly WingetManifestParser _parser;
@@ -155,7 +171,7 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
             }
             else
             {
-                await RunGitAsync(["gc", "--auto", "--quiet"], cancellationToken, logErrorsAsWarning: true, lowPriority: _options.GcLowPriority);
+                await RunGitAsync(["gc", "--auto", "--quiet"], cancellationToken, logErrorsAsWarning: true, lowPriority: _options.GcLowPriority, allowAutoGc: true);
             }
 
             stopwatch.Stop();
@@ -241,7 +257,7 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
                 Directory.CreateDirectory(parent);
 
             _logger.LogInformation("Clonando winget-pkgs (shallow) para {Path}...", clonePath);
-            await RunGitAsync(["clone", "--depth", "1", "--single-branch", "--branch", _options.Branch, _options.RepoUrl, tmpPath], ct);
+            await RunGitAsync(["clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", _options.Branch, _options.RepoUrl, tmpPath], ct, lowPriority: _options.GcLowPriority);
             Directory.Move(tmpPath, clonePath);
             _logger.LogInformation("Clone inicial do winget-pkgs concluído.");
 
@@ -251,13 +267,13 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
         var (headOk, headOut) = await TryRunGitAsync(["rev-parse", "HEAD"], ct);
         var diffBase = headOk ? headOut.Trim() : null;
 
-        var (ok, output) = await TryRunGitAsync(["pull", "--depth", "1", "--ff-only"], ct);
+        var (ok, output) = await TryRunGitAsync(["pull", "--depth", "1", "--ff-only"], ct, lowPriority: _options.GcLowPriority);
         if (!ok)
         {
             // Shallow pull pode falhar por falta de ref-history; força reset ao origin.
             _logger.LogWarning("git pull falhou ({Error}); tentando fetch --depth 1 + reset --hard.", Truncate(output));
-            await RunGitAsync(["fetch", "--depth", "1", "origin", _options.Branch], ct);
-            var (resetOk, resetOut) = await TryRunGitAsync(["reset", "--hard", $"origin/{_options.Branch}"], ct);
+            await RunGitAsync(["fetch", "--depth", "1", "--no-tags", "origin", _options.Branch], ct, lowPriority: _options.GcLowPriority);
+            var (resetOk, resetOut) = await TryRunGitAsync(["reset", "--hard", $"origin/{_options.Branch}"], ct, lowPriority: _options.GcLowPriority);
             if (!resetOk)
                 throw new InvalidOperationException($"git reset falhou: {Truncate(resetOut)}");
         }
@@ -504,9 +520,19 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
 
     // ── Execução de git ──────────────────────────────────────────────────
 
-    private async Task RunGitAsync(string[] args, CancellationToken ct, bool logErrorsAsWarning = false, bool lowPriority = false)
+    internal static IReadOnlyList<string> BuildGitArguments(string[] args, bool allowAutoGc = false)
     {
-        var (ok, output) = await TryRunGitAsync(args, ct, lowPriority);
+        var result = new List<string>(SafeGitConfigArgs.Length + (allowAutoGc ? 0 : DisableAutoGcArgs.Length) + args.Length);
+        result.AddRange(SafeGitConfigArgs);
+        if (!allowAutoGc)
+            result.AddRange(DisableAutoGcArgs);
+        result.AddRange(args);
+        return result;
+    }
+
+    private async Task RunGitAsync(string[] args, CancellationToken ct, bool logErrorsAsWarning = false, bool lowPriority = false, bool allowAutoGc = false)
+    {
+        var (ok, output) = await TryRunGitAsync(args, ct, lowPriority, allowAutoGc);
         if (!ok)
         {
             if (logErrorsAsWarning)
@@ -516,7 +542,7 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
         }
     }
 
-    private async Task<(bool Ok, string Output)> TryRunGitAsync(string[] args, CancellationToken ct, bool lowPriority = false)
+    private async Task<(bool Ok, string Output)> TryRunGitAsync(string[] args, CancellationToken ct, bool lowPriority = false, bool allowAutoGc = false)
     {
         var psi = new System.Diagnostics.ProcessStartInfo
         {
@@ -541,7 +567,7 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
             }
         }
 
-        foreach (var arg in args)
+        foreach (var arg in BuildGitArguments(args, allowAutoGc))
             psi.ArgumentList.Add(arg);
 
         using var process = System.Diagnostics.Process.Start(psi)

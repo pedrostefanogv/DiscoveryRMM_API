@@ -262,6 +262,30 @@ public class WingetManifestsSyncServiceTests
         blockingTcs.SetCanceled();
     }
 
+    [Test]
+    public void BuildGitArguments_DisablesAutoGcAndCapsPackMemoryByDefault()
+    {
+        var args = WingetManifestsSyncService.BuildGitArguments(["pull", "--depth", "1"]);
+
+        Assert.That(args, Does.Contain("gc.auto=0"));
+        Assert.That(args, Does.Contain("maintenance.auto=false"));
+        Assert.That(args, Does.Contain("gc.autoDetach=false"));
+        Assert.That(args, Does.Contain("pack.windowMemory=128m"));
+        Assert.That(args.TakeLast(3), Is.EqualTo(new[] { "pull", "--depth", "1" }));
+    }
+
+    [Test]
+    public void BuildGitArguments_WhenAllowAutoGc_OmitsDisableAutoGcButKeepsCapsAndSyncGc()
+    {
+        var args = WingetManifestsSyncService.BuildGitArguments(["gc", "--auto", "--quiet"], allowAutoGc: true);
+
+        Assert.That(args, Does.Not.Contain("gc.auto=0"));
+        Assert.That(args, Does.Not.Contain("maintenance.auto=false"));
+        Assert.That(args, Does.Contain("gc.autoDetach=false"));
+        Assert.That(args, Does.Contain("pack.windowMemory=128m"));
+        Assert.That(args.TakeLast(3), Is.EqualTo(new[] { "gc", "--auto", "--quiet" }));
+    }
+
     private sealed class BlockingExecutor(Task<Discovery.Core.Cqrs.AgentUpdates.Queries.AgentBuildDto> task) : IAgentRebuildExecutor
     {
         public Task<Discovery.Core.Cqrs.AgentUpdates.Queries.AgentBuildDto> ExecuteAsync(string actor, CancellationToken cancellationToken) => task;
