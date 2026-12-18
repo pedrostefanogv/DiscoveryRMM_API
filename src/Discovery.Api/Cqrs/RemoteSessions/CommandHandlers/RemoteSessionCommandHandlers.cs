@@ -274,8 +274,22 @@ public sealed class StartRemoteSessionCommandHandler(
                 Enabled: true,
                 IceServers: webRtcIceServers!,
                 RelayOnly: webRtcPolicy.Ice.RelayOnly,
-                FallbackToNats: webRtcPolicy.FallbackToNats)
-            : null;
+                FallbackToNats: webRtcPolicy.FallbackToNats,
+                VideoCodecMode: webRtcPolicy.VideoCodecMode,
+                HardwareEncodeEnabled: webRtcPolicy.HardwareEncodeEnabled,
+                OpenH264FallbackEnabled: webRtcPolicy.OpenH264FallbackEnabled,
+                NatsHardwareVideoEnabled: webRtcPolicy.NatsHardwareVideoEnabled,
+                PlayoutDelayMaxMs: webRtcPolicy.PlayoutDelayMaxMs)
+            : new RemoteSessionWebRtcDto(
+                Enabled: false,
+                IceServers: [],
+                RelayOnly: false,
+                FallbackToNats: true,
+                VideoCodecMode: webRtcPolicy.VideoCodecMode,
+                HardwareEncodeEnabled: webRtcPolicy.HardwareEncodeEnabled,
+                OpenH264FallbackEnabled: webRtcPolicy.OpenH264FallbackEnabled,
+                NatsHardwareVideoEnabled: webRtcPolicy.NatsHardwareVideoEnabled,
+                PlayoutDelayMaxMs: webRtcPolicy.PlayoutDelayMaxMs);
 
         var payload = JsonSerializer.Serialize(new
         {
@@ -375,6 +389,18 @@ public sealed class StartRemoteSessionCommandHandler(
             // efêmera no formato coturn (username = "{expiry}:{sessionId}").
             webrtc = webRtcEnabledForThisSession
                 ? BuildWebRtcPayload(webRtcPolicy, webRtcIceServers!)
+                : null,
+            // Política de vídeo HW compartilhada entre WebRTC e NATS: permite que
+            // sessões NATS-only também utilizem encode por hardware (H.264/AV1 + OpenH264).
+            video = desktopSession
+                ? new
+                {
+                    codecMode = webRtcPolicy.VideoCodecMode,
+                    hardwareEncodeEnabled = webRtcPolicy.HardwareEncodeEnabled,
+                    openH264FallbackEnabled = webRtcPolicy.OpenH264FallbackEnabled,
+                    natsHardwareVideoEnabled = webRtcPolicy.NatsHardwareVideoEnabled,
+                    playoutDelayMaxMs = webRtcPolicy.PlayoutDelayMaxMs
+                }
                 : null
         });
 
@@ -794,8 +820,12 @@ public sealed class StartRemoteSessionCommandHandler(
             disconnectedTimeoutSeconds = policy.Ice.DisconnectedTimeoutSeconds,
             failedTimeoutSeconds = policy.Ice.FailedTimeoutSeconds,
             keepAliveIntervalSeconds = policy.Ice.KeepAliveIntervalSeconds,
-            // Sempre false: H.264 é decisão travada (patente AVC).
-            h264Enabled = false
+            videoCodecMode = policy.VideoCodecMode,
+            hardwareEncodeEnabled = policy.HardwareEncodeEnabled,
+            openH264FallbackEnabled = policy.OpenH264FallbackEnabled,
+            natsHardwareVideoEnabled = policy.NatsHardwareVideoEnabled,
+            playoutDelayMaxMs = policy.PlayoutDelayMaxMs,
+            h264Enabled = policy.H264Enabled
         };
     }
 

@@ -90,4 +90,31 @@ public class AiChatAttachmentPolicyTests
         Assert.That(parts, Has.Count.EqualTo(1));
         Assert.That(omitted, Is.EqualTo(1));
     }
+
+    [Test]
+    public void ValidateAiChatImages_InDenylistMode_RespectsBlockedImagesAndRejectsNonImages()
+    {
+        var settings = new TicketAttachmentSettings
+        {
+            FilterMode = TicketAttachmentSettings.FilterModeDenylist,
+            AllowedContentTypes = [],
+            BlockedContentTypes = ["image/svg+xml"],
+            MaxFileSizeBytes = 1024 * 1024
+        };
+
+        var (okErr, okStatus) = AgentAuthController.ValidateAiChatImages(
+            [DataUrl("image/png", 1024)], settings);
+        Assert.That(okErr, Is.Null);
+        Assert.That(okStatus, Is.EqualTo(200));
+
+        var (svgErr, svgStatus) = AgentAuthController.ValidateAiChatImages(
+            [DataUrl("image/svg+xml", 1024)], settings);
+        Assert.That(svgErr, Does.Contain("não permitido"));
+        Assert.That(svgStatus, Is.EqualTo(400));
+
+        var (vidErr, vidStatus) = AgentAuthController.ValidateAiChatImages(
+            [DataUrl("video/mp4", 1024)], settings);
+        Assert.That(vidErr, Does.Contain("não permitido"));
+        Assert.That(vidStatus, Is.EqualTo(400));
+    }
 }

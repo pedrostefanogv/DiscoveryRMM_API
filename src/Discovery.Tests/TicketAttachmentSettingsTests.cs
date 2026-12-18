@@ -158,4 +158,76 @@ public class TicketAttachmentSettingsTests
         Assert.That(settings.GetAllowedImageContentTypes(),
             Is.EqualTo(new[] { "image/png", "image/jpeg" }));
     }
+
+    [Test]
+    public void DenylistMode_AllowsEmptyAllowlistAndEmptyBlocklist()
+    {
+        var settings = new TicketAttachmentSettings
+        {
+            FilterMode = TicketAttachmentSettings.FilterModeDenylist,
+            AllowedContentTypes = [],
+            BlockedContentTypes = []
+        };
+
+        Assert.That(settings.Validate(), Is.Empty);
+        Assert.That(settings.IsContentTypeAllowed("video/mp4"), Is.True);
+        Assert.That(settings.IsContentTypeAllowed("application/octet-stream"), Is.True);
+    }
+
+    [Test]
+    public void DenylistMode_BlocksListedTypesAndAllowsOthers()
+    {
+        var settings = new TicketAttachmentSettings
+        {
+            FilterMode = TicketAttachmentSettings.FilterModeDenylist,
+            AllowedContentTypes = [],
+            BlockedContentTypes = ["application/x-msdownload", "image/svg+xml"]
+        };
+
+        Assert.That(settings.IsContentTypeAllowed("application/x-msdownload"), Is.False);
+        Assert.That(settings.IsContentTypeAllowed("IMAGE/SVG+XML"), Is.False);
+        Assert.That(settings.IsContentTypeAllowed("video/mp4"), Is.True);
+        Assert.That(settings.IsContentTypeAllowed("image/png"), Is.True);
+        Assert.That(settings.GetAllowedImageContentTypes(), Does.Contain("image/png"));
+        Assert.That(settings.GetAllowedImageContentTypes(), Does.Not.Contain("image/svg+xml"));
+    }
+
+    [Test]
+    public void FromJson_RoundTripsDenylistMode()
+    {
+        var json = "{\"enabled\":true,\"filterMode\":\"denylist\",\"maxFileSizeBytes\":10485760,\"maxLargeFileSizeBytes\":2147483648,\"allowedContentTypes\":[],\"blockedContentTypes\":[\" APPLICATION/X-MSDOWNLOAD \",\"application/x-msdownload\"],\"presignedUploadUrlTtlMinutes\":15}";
+
+        var settings = TicketAttachmentSettings.FromJson(json);
+
+        Assert.That(settings.FilterMode, Is.EqualTo(TicketAttachmentSettings.FilterModeDenylist));
+        Assert.That(settings.IsDenylistMode, Is.True);
+        Assert.That(settings.BlockedContentTypes, Is.EqualTo(new[] { "application/x-msdownload" }));
+
+        var roundTrip = TicketAttachmentSettings.FromJson(settings.ToJson());
+        Assert.That(roundTrip.FilterMode, Is.EqualTo(TicketAttachmentSettings.FilterModeDenylist));
+        Assert.That(roundTrip.BlockedContentTypes, Is.EqualTo(new[] { "application/x-msdownload" }));
+    }
+
+    [Test]
+    public void IsContentTypeAllowed_StripsMimeParameters()
+    {
+        var allowlist = new TicketAttachmentSettings
+        {
+            FilterMode = TicketAttachmentSettings.FilterModeAllowlist,
+            AllowedContentTypes = ["video/webm", "text/plain"]
+        };
+
+        Assert.That(allowlist.IsContentTypeAllowed("video/webm;codecs=vp9"), Is.True);
+        Assert.That(allowlist.IsContentTypeAllowed("text/plain; charset=utf-8"), Is.True);
+
+        var denylist = new TicketAttachmentSettings
+        {
+            FilterMode = TicketAttachmentSettings.FilterModeDenylist,
+            AllowedContentTypes = [],
+            BlockedContentTypes = ["text/html"]
+        };
+
+        Assert.That(denylist.IsContentTypeAllowed("text/html; charset=utf-8"), Is.False);
+        Assert.That(denylist.IsContentTypeAllowed("video/webm;codecs=vp9"), Is.True);
+    }
 }

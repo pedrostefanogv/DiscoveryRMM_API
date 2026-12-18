@@ -187,7 +187,9 @@ public class AgentSupportChatController(
         return Ok(new
         {
             enabled = settings.Enabled,
+            filterMode = settings.FilterMode,
             allowedContentTypes = settings.AllowedContentTypes,
+            blockedContentTypes = settings.BlockedContentTypes,
             maxFileSizeBytes = settings.MaxFileSizeBytes,
         });
     }

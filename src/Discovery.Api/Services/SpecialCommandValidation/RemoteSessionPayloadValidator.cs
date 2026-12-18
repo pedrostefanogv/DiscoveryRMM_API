@@ -293,11 +293,10 @@ internal static class RemoteSessionPayloadValidator
                 }
             }
 
-            // H.264 nunca é ligado (patente AVC). Recusar explicitamente é melhor
-            // que aceitar e desligar em silêncio: o operador acharia que ligou.
-            if (webrtc.TryGetProperty("h264Enabled", out var h264) && h264.ValueKind == JsonValueKind.True)
+            if (webrtc.TryGetProperty("h264Enabled", out var h264)
+                && h264.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             {
-                validationError = "field 'webrtc.h264Enabled' is not supported (H.264/AVC is disabled). Use VP8/VP9.";
+                validationError = "field 'webrtc.h264Enabled' must be boolean.";
                 return false;
             }
         }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Discovery.Core.Entities;
 
 namespace Discovery.Core.ValueObjects;
@@ -22,8 +23,38 @@ public class TicketAttachmentSettings
     public const long DefaultMaxFileSizeBytes = 100L * 1024 * 1024;         // 100 MB
     public const long DefaultMaxLargeFileSizeBytes = 2L * 1024 * 1024 * 1024; // 2 GB
     public const long HardUpperLimitBytes = 10L * 1024 * 1024 * 1024;       // 10 GiB
+    public const string FilterModeAllowlist = "allowlist";
+    public const string FilterModeDenylist = "denylist";
 
-    /// <summary>Allowlist padrão: imagens, documentos/Office, textos e compactados.</summary>
+    public static readonly string[] DefaultImageContentTypes =
+    [
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+        "image/tiff",
+        "image/heic",
+        "image/avif",
+    ];
+
+    public static readonly string[] DefaultBlockedContentTypes =
+    [
+        "application/x-msdownload",
+        "application/vnd.microsoft.portable-executable",
+        "application/x-msi",
+        "application/x-dosexec",
+        "application/x-msdos-program",
+        "application/x-sh",
+        "application/x-bat",
+        "application/x-csh",
+        "text/javascript",
+        "application/javascript",
+        "text/html",
+        "image/svg+xml",
+    ];
+
+    /// <summary>Allowlist padrão: imagens, vídeos, áudios, documentos/Office, textos e compactados.</summary>
     public static readonly string[] DefaultAllowedContentTypes =
     [
         // Imagens
@@ -39,6 +70,13 @@ public class TicketAttachmentSettings
         // Vídeos (gravação de tela / documentação)
         "video/mp4",
         "video/webm",
+        "video/quicktime",
+        "video/x-matroska",
+        // Áudio
+        "audio/mpeg",
+        "audio/wav",
+        "audio/ogg",
+        "audio/webm",
         // Office e documentos
         "application/pdf",
         "application/msword",
@@ -80,7 +118,14 @@ public class TicketAttachmentSettings
     /// </summary>
     public long MaxLargeFileSizeBytes { get; set; } = DefaultMaxLargeFileSizeBytes;
 
+    public string FilterMode { get; set; } = FilterModeAllowlist;
+
     public string[] AllowedContentTypes { get; set; } = [.. DefaultAllowedContentTypes];
+
+    public string[] BlockedContentTypes { get; set; } = [];
+
+    [JsonIgnore]
+    public bool IsDenylistMode => string.Equals(FilterMode, FilterModeDenylist, StringComparison.OrdinalIgnoreCase);
 
     public int PresignedUploadUrlTtlMinutes { get; set; } = 15;
 
@@ -154,12 +199,23 @@ public class TicketAttachmentSettings
         if (PresignedUploadUrlTtlMinutes is < 1 or > 120)
             errors.Add("PresignedUploadUrlTtlMinutes deve estar entre 1 e 120.");
 
+        if (!string.IsNullOrWhiteSpace(FilterMode)
+            && !string.Equals(FilterMode, FilterModeAllowlist, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(FilterMode, FilterModeDenylist, StringComparison.OrdinalIgnoreCase))
+        {
+            errors.Add("FilterMode deve ser 'allowlist' ou 'denylist'.");
+        }
+
         var contentTypes = AllowedContentTypes ?? [];
-        if (contentTypes.Length == 0)
+        if (!IsDenylistMode && contentTypes.Length == 0)
             errors.Add("AllowedContentTypes deve conter ao menos um tipo MIME permitido.");
 
         if (contentTypes.Any(value => string.IsNullOrWhiteSpace(value)))
             errors.Add("AllowedContentTypes contém valor vazio/inválido.");
+
+        var blockedTypes = BlockedContentTypes ?? [];
+        if (blockedTypes.Any(value => string.IsNullOrWhiteSpace(value)))
+            errors.Add("BlockedContentTypes contém valor vazio/inválido.");
 
         return errors.ToArray();
     }
@@ -169,14 +225,31 @@ public class TicketAttachmentSettings
         if (string.IsNullOrWhiteSpace(contentType))
             return false;
 
-        return (AllowedContentTypes ?? []).Contains(contentType.Trim(), StringComparer.OrdinalIgnoreCase);
+        var normalized = NormalizeMimeType(contentType);
+        if (string.IsNullOrEmpty(normalized))
+            return false;
+
+        if (IsDenylistMode)
+            return !(BlockedContentTypes ?? []).Contains(normalized, StringComparer.OrdinalIgnoreCase);
+
+        return (AllowedContentTypes ?? []).Contains(normalized, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Allowlist efetiva para o chat de IA: somente tipos image/*.</summary>
     public string[] GetAllowedImageContentTypes()
-        => (AllowedContentTypes ?? [])
+    {
+        if (IsDenylistMode)
+        {
+            var blocked = BlockedContentTypes ?? [];
+            return DefaultImageContentTypes
+                .Where(img => !blocked.Contains(img, StringComparer.OrdinalIgnoreCase))
+                .ToArray();
+        }
+
+        return (AllowedContentTypes ?? [])
             .Where(value => value.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
             .ToArray();
+    }
 
     private static TicketAttachmentSettings Create(
         Dto? parsed,
@@ -184,9 +257,14 @@ public class TicketAttachmentSettings
         long? maxLargeFileSizeFallback,
         string[]? allowedContentTypesFallback)
     {
+        var filterMode = string.Equals(parsed?.FilterMode, FilterModeDenylist, StringComparison.OrdinalIgnoreCase)
+            ? FilterModeDenylist
+            : FilterModeAllowlist;
+
         var settings = new TicketAttachmentSettings
         {
             Enabled = parsed?.Enabled ?? true,
+            FilterMode = filterMode,
             MaxFileSizeBytes = PositiveOr(parsed?.MaxFileSizeBytes, maxFileSizeFallback, DefaultMaxFileSizeBytes),
             MaxLargeFileSizeBytes = PositiveOr(parsed?.MaxLargeFileSizeBytes, maxLargeFileSizeFallback, DefaultMaxLargeFileSizeBytes),
             // Lista vazia explícita é tratada como ausente: evita uma
@@ -194,6 +272,7 @@ public class TicketAttachmentSettings
             AllowedContentTypes = parsed?.AllowedContentTypes is { Length: > 0 } parsedTypes
                 ? parsedTypes
                 : allowedContentTypesFallback ?? [.. DefaultAllowedContentTypes],
+            BlockedContentTypes = parsed?.BlockedContentTypes ?? [],
             PresignedUploadUrlTtlMinutes = parsed?.PresignedUploadUrlTtlMinutes ?? 15
         };
 
@@ -222,11 +301,32 @@ public class TicketAttachmentSettings
         }
     }
 
+    private static string NormalizeMimeType(string value)
+    {
+        var trimmed = value.Trim();
+        var semi = trimmed.IndexOf(';');
+        if (semi >= 0)
+            trimmed = trimmed[..semi].Trim();
+        return trimmed.ToLowerInvariant();
+    }
+
     private void Normalize()
     {
+        FilterMode = string.Equals(FilterMode, FilterModeDenylist, StringComparison.OrdinalIgnoreCase)
+            ? FilterModeDenylist
+            : FilterModeAllowlist;
+
         AllowedContentTypes = (AllowedContentTypes ?? [])
             .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Select(value => value.Trim().ToLowerInvariant())
+            .Select(NormalizeMimeType)
+            .Where(value => !string.IsNullOrEmpty(value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        BlockedContentTypes = (BlockedContentTypes ?? [])
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(NormalizeMimeType)
+            .Where(value => !string.IsNullOrEmpty(value))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -241,9 +341,11 @@ public class TicketAttachmentSettings
     private sealed class Dto
     {
         public bool? Enabled { get; set; }
+        public string? FilterMode { get; set; }
         public long? MaxFileSizeBytes { get; set; }
         public long? MaxLargeFileSizeBytes { get; set; }
         public string[]? AllowedContentTypes { get; set; }
+        public string[]? BlockedContentTypes { get; set; }
         public int? PresignedUploadUrlTtlMinutes { get; set; }
     }
 }

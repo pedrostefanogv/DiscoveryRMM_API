@@ -248,18 +248,21 @@ public class RemoteSessionWebRtcPayloadValidatorTests
     }
 
     [Test]
-    public void H264_ligado_e_recusado()
+    public void H264_ligado_e_aceito_e_nao_booleano_e_recusado()
     {
-        // Decisão travada por patente: recusar explicitamente é melhor que aceitar
-        // e desligar em silêncio (o operador acharia que ligou).
-        var ok = Validator().TryNormalize(
+        var okTrue = Validator().TryNormalize(
             CommandType.RemoteSessionStart, StartPayload("""{"h264Enabled":true}"""),
-            out _, out var error);
+            out _, out var errTrue);
+
+        var okInvalid = Validator().TryNormalize(
+            CommandType.RemoteSessionStart, StartPayload("""{"h264Enabled":"true"}"""),
+            out _, out var errInvalid);
 
         Assert.Multiple(() =>
         {
-            Assert.That(ok, Is.False);
-            Assert.That(error, Does.Contain("H.264"));
+            Assert.That(okTrue, Is.True, errTrue);
+            Assert.That(okInvalid, Is.False);
+            Assert.That(errInvalid, Does.Contain("h264Enabled"));
         });
     }
 

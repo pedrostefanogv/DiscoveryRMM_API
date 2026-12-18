@@ -57,7 +57,9 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         return Ok(new
         {
             enabled = settings.Enabled,
+            filterMode = settings.FilterMode,
             allowedContentTypes = settings.AllowedContentTypes,
+            blockedContentTypes = settings.BlockedContentTypes,
             maxFileSizeBytes = settings.MaxFileSizeBytes,
             // Repositório de arquivos grandes do chamado (aba Anexos).
             maxLargeFileSizeBytes = settings.MaxLargeFileSizeBytes,
@@ -280,7 +282,9 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         return Ok(new
         {
             enabled = settings.Enabled,
+            filterMode = settings.FilterMode,
             allowedContentTypes = settings.AllowedContentTypes,
+            blockedContentTypes = settings.BlockedContentTypes,
             maxFileSizeBytes = settings.MaxFileSizeBytes,
         });
     }

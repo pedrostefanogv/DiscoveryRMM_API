@@ -65,6 +65,8 @@ public class RemoteAccessWebRtcPolicy
 /// </summary>
     public static readonly string[] AllowedKinds = ["screen", "rdp", "files", "proxy", "terminal", "processes", "all"];
 
+    public static readonly string[] AllowedVideoCodecModes = ["auto", "h264", "av1", "tiles"];
+
     /// <summary>
     /// Liga o WebRTC. Default <c>false</c>: preserva o comportamento atual e
     /// torna a mudança de transporte uma decisão explícita do operador.
@@ -89,11 +91,30 @@ public class RemoteAccessWebRtcPolicy
     public bool FallbackToNats { get; set; } = true;
 
     /// <summary>
-    /// H.264 permanece desativado (patente AVC). O campo existe para tornar a
-    /// decisão EXPLÍCITA e travá-la: ler <c>true</c> de um JSON adulterado não
-    /// liga o encoder — ver <see cref="Sanitized"/>, que força false.
+    /// Modo de seleção do codec de vídeo: "auto" (AV1 HW → H.264 HW → OpenH264 → Tiles),
+    /// "h264", "av1" ou "tiles" (legado Dirty-Rect WebP/JPEG).
     /// </summary>
-    public bool H264Enabled { get; set; }
+    public string VideoCodecMode { get; set; } = "auto";
+
+    /// <summary>Habilita codificação por hardware (NVENC, AMF, QSV, Media Foundation, VideoToolbox).</summary>
+    public bool HardwareEncodeEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Habilita fallback CPU via Cisco OpenH264 (carregamento dinâmico) quando não houver GPU HW;
+    /// se falhar, cai automaticamente para Dirty-Rect WebP/JPEG.
+    /// </summary>
+    public bool OpenH264FallbackEnabled { get; set; } = true;
+
+    /// <summary>Habilita streaming de vídeo HW (H.264/AV1 via WebCodecs) também no caminho NATS.</summary>
+    public bool NatsHardwareVideoEnabled { get; set; } = true;
+
+    /// <summary>Playout delay máximo em milissegundos (0 = render imediato sem jitter buffer; 0..500).</summary>
+    public int PlayoutDelayMaxMs { get; set; } = 0;
+
+    /// <summary>
+    /// Indica se H.264 está habilitado pela política (derivado de <see cref="VideoCodecMode"/>).
+    /// </summary>
+    public bool H264Enabled { get; set; } = true;
 
     /// <summary>True quando o WebRTC está ligado E há ao menos um kind válido.</summary>
     [JsonIgnore]
@@ -235,12 +256,19 @@ public class RemoteAccessWebRtcPolicy
             return false;
         }
 
-        // H.264 é decisão travada: recusar explicitamente é melhor que aceitar
-        // e silenciosamente desligar depois (o operador acharia que ligou).
-        if (policy.H264Enabled)
+        var normalizedMode = string.IsNullOrWhiteSpace(policy.VideoCodecMode)
+            ? "auto"
+            : policy.VideoCodecMode.Trim().ToLowerInvariant();
+        if (!AllowedVideoCodecModes.Contains(normalizedMode))
         {
-            error = "RemoteAccessWebRtcPolicyJson inválido: H.264 não é suportado "
-                  + "(patente AVC; encoder desativado no agente). Use VP8/VP9.";
+            error = $"RemoteAccessWebRtcPolicyJson inválido: videoCodecMode '{policy.VideoCodecMode}' não é suportado "
+                  + $"(aceitos: {string.Join(", ", AllowedVideoCodecModes)}).";
+            return false;
+        }
+
+        if (policy.PlayoutDelayMaxMs is < 0 or > 500)
+        {
+            error = $"RemoteAccessWebRtcPolicyJson inválido: playoutDelayMaxMs deve estar entre 0 e 500 (recebido {policy.PlayoutDelayMaxMs}).";
             return false;
         }
 
@@ -253,19 +281,32 @@ public class RemoteAccessWebRtcPolicy
     public string ToJson() => JsonSerializer.Serialize(this, Options);
 
     /// <summary>
-    /// Normaliza: kinds fora da allowlist são descartados, H.264 é forçado a
-    /// false, timeouts fora de faixa voltam ao default e listas são deduplicadas.
-    /// Idempotente.
+    /// Normaliza: kinds fora da allowlist são descartados, videoCodecMode inválido
+    /// volta para "auto", timeouts/playout-delay fora de faixa voltam ao default e
+    /// listas são deduplicadas. Idempotente.
     /// </summary>
-    public RemoteAccessWebRtcPolicy Sanitized() => new()
+    public RemoteAccessWebRtcPolicy Sanitized()
     {
-        Enabled = Enabled,
-        Kinds = [.. EffectiveKinds],
-        Ice = (Ice ?? new WebRtcIceOptions()).Sanitized(),
-        FallbackToNats = FallbackToNats,
-        // H.264 é SEMPRE false, venha o que vier no JSON.
-        H264Enabled = false
-    };
+        var normalizedMode = string.IsNullOrWhiteSpace(VideoCodecMode)
+            ? "auto"
+            : VideoCodecMode.Trim().ToLowerInvariant();
+        if (!AllowedVideoCodecModes.Contains(normalizedMode))
+            normalizedMode = "auto";
+
+        return new()
+        {
+            Enabled = Enabled,
+            Kinds = [.. EffectiveKinds],
+            Ice = (Ice ?? new WebRtcIceOptions()).Sanitized(),
+            FallbackToNats = FallbackToNats,
+            VideoCodecMode = normalizedMode,
+            HardwareEncodeEnabled = HardwareEncodeEnabled,
+            OpenH264FallbackEnabled = OpenH264FallbackEnabled,
+            NatsHardwareVideoEnabled = NatsHardwareVideoEnabled,
+            PlayoutDelayMaxMs = Math.Clamp(PlayoutDelayMaxMs, 0, 500),
+            H264Enabled = normalizedMode is "auto" or "h264"
+        };
+    }
 }
 
 /// <summary>

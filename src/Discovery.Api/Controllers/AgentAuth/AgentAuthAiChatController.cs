@@ -103,15 +103,17 @@ public class AgentAuthAiChatController : AgentAuthControllerBase
             return BadRequest(new { error = "Não foi possível ler a configuração de anexos." });
 
         var settings = result.Value;
+        var imageTypes = settings.GetAllowedImageContentTypes();
         return Ok(new
         {
             enabled = settings.Enabled,
+            filterMode = settings.FilterMode,
             maxFileSizeBytes = settings.MaxFileSizeBytes,
-            // Devolve a allowlist COMPLETA: o cliente filtra o que consegue
-            // anexar (imagens). Não devolver só image/* evita a ambiguidade de
-            // "nenhuma imagem permitida" ser confundida com "campo ausente".
-            allowedContentTypes = settings.AllowedContentTypes,
-            imageContentTypes = settings.GetAllowedImageContentTypes(),
+            // No modo denylist devolve as imagens efetivamente liberadas para
+            // clientes legados; no modo allowlist devolve a allowlist completa.
+            allowedContentTypes = settings.IsDenylistMode ? imageTypes : settings.AllowedContentTypes,
+            blockedContentTypes = settings.BlockedContentTypes,
+            imageContentTypes = imageTypes,
         });
     }
 
@@ -124,7 +126,6 @@ public class AgentAuthAiChatController : AgentAuthControllerBase
     internal static (string? Error, int StatusCode) ValidateAiChatImages(
         IReadOnlyList<string> images, TicketAttachmentSettings settings)
     {
-        var allowed = settings.GetAllowedImageContentTypes();
         for (var index = 0; index < images.Count; index++)
         {
             var label = $"Imagem {index + 1}";
@@ -139,7 +140,7 @@ public class AgentAuthAiChatController : AgentAuthControllerBase
             var header = raw[5..comma];
             var mime = header.Split(';')[0].Trim().ToLowerInvariant();
             if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-                || !allowed.Contains(mime, StringComparer.OrdinalIgnoreCase))
+                || !settings.IsContentTypeAllowed(mime))
             {
                 return ($"{label}: tipo {mime} não permitido nas configurações de anexos.", StatusCodes.Status400BadRequest);
             }

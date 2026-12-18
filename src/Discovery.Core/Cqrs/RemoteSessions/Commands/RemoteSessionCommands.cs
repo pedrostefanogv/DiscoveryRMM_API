@@ -169,7 +169,12 @@ public sealed record RemoteSessionWebRtcDto(
     bool Enabled,
     IReadOnlyList<RemoteSessionIceServerDto> IceServers,
     bool RelayOnly,
-    bool FallbackToNats
+    bool FallbackToNats,
+    string VideoCodecMode = "auto",
+    bool HardwareEncodeEnabled = true,
+    bool OpenH264FallbackEnabled = true,
+    bool NatsHardwareVideoEnabled = true,
+    int PlayoutDelayMaxMs = 0
 );
 
 /// <summary>Estado do consentimento de uma sessão de desktop.</summary>

@@ -332,28 +332,59 @@ public class RemoteAccessWebRtcInheritanceTests
         Assert.That(policy.EffectiveKinds, Is.EqualTo(new[] { "screen" }));
     }
 
-    // ── H.264 permanece travado ──────────────────────────────────────────
+    // ── Política de vídeo HW (H.264 / AV1 / OpenH264 / NATS) ─────────────
 
     [Test]
-    public void H264_e_recusado_no_salvamento()
+    public void VideoCodecMode_invalido_e_recusado_no_salvamento()
     {
-        var json = """{"enabled":true,"h264Enabled":true}""";
+        var json = """{"enabled":true,"videoCodecMode":"vp9-invalid"}""";
 
         Assert.Multiple(() =>
         {
             Assert.That(RemoteAccessWebRtcPolicy.TryParseStrict(json, out _, out var error), Is.False);
-            Assert.That(error, Does.Contain("H.264"));
+            Assert.That(error, Does.Contain("videoCodecMode"));
         });
     }
 
     [Test]
-    public void H264_e_forcado_a_false_mesmo_em_json_adulterado()
+    public void PlayoutDelayMaxMs_fora_da_faixa_e_recusado()
     {
-        // O sanitizador é a segunda barreira: mesmo que um JSON chegue por outro
-        // caminho, o runtime nunca liga o encoder AVC (patente).
-        var policy = RemoteAccessWebRtcPolicy.Parse("""{"enabled":true,"h264Enabled":true}""");
+        var json = """{"enabled":true,"playoutDelayMaxMs":999}""";
 
-        Assert.That(policy.H264Enabled, Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(RemoteAccessWebRtcPolicy.TryParseStrict(json, out _, out var error), Is.False);
+            Assert.That(error, Does.Contain("playoutDelayMaxMs"));
+        });
+    }
+
+    [Test]
+    public void Politica_video_tem_defaults_hw_openh264_e_nats_ligados()
+    {
+        var policy = RemoteAccessWebRtcPolicy.Parse("""{"enabled":true}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(policy.VideoCodecMode, Is.EqualTo("auto"));
+            Assert.That(policy.HardwareEncodeEnabled, Is.True);
+            Assert.That(policy.OpenH264FallbackEnabled, Is.True);
+            Assert.That(policy.NatsHardwareVideoEnabled, Is.True);
+            Assert.That(policy.PlayoutDelayMaxMs, Is.EqualTo(0));
+            Assert.That(policy.H264Enabled, Is.True);
+        });
+    }
+
+    [Test]
+    public void VideoCodecMode_av1_e_tiles_desligam_H264Enabled_derivado()
+    {
+        var av1 = RemoteAccessWebRtcPolicy.Parse("""{"enabled":true,"videoCodecMode":"av1"}""");
+        var tiles = RemoteAccessWebRtcPolicy.Parse("""{"enabled":true,"videoCodecMode":"tiles"}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(av1.H264Enabled, Is.False);
+            Assert.That(tiles.H264Enabled, Is.False);
+        });
     }
 
     // ── relayOnly fail-closed ────────────────────────────────────────────
