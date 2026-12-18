@@ -90,6 +90,10 @@ public sealed class StartRemoteSessionCommandHandler(
             return Result<RemoteSessionResponseDto>.Failure(Error.Validation("codec",
                 $"Codec {cmd.Codec} is not supported with transport {cmd.Transport}. Use JPEG or WebP."));
 
+        var (runAsOk, normalizedRunAs, runAsError) = NormalizeRunAs(cmd.RunAs, cmd.RunAsUsername, cmd.RunAsPassword);
+        if (!runAsOk)
+            return Result<RemoteSessionResponseDto>.Failure(Error.Validation("runAs", runAsError!));
+
         if (agent is null) return Result<RemoteSessionResponseDto>.Failure(Error.NotFound("Agent not found."));
 
         var site = await siteRepo.GetByIdAsync(agent.SiteId);
@@ -316,6 +320,11 @@ public sealed class StartRemoteSessionCommandHandler(
             shell = cmd.Shell ?? "powershell",
             termCols = cmd.TermCols ?? 120,
             termRows = cmd.TermRows ?? 40,
+            runAs = normalizedRunAs,
+            runAsUsername = normalizedRunAs == "custom" ? cmd.RunAsUsername?.Trim() : null,
+            runAsDomain = normalizedRunAs == "custom" && !string.IsNullOrWhiteSpace(cmd.RunAsDomain) ? cmd.RunAsDomain.Trim() : null,
+            runAsPassword = normalizedRunAs == "custom" ? cmd.RunAsPassword : null,
+            runAsElevate = normalizedRunAs == "custom" ? (cmd.RunAsElevate ?? true) : (bool?)null,
             // Raiz do explorador de arquivos (opcional; agent usa C:\\ por padrão)
             rootPath = cmd.RootPath ?? "C:\\",
             // Monitor para captura de tela (0 = primário). Opcional; agent usa 0 por padrão.
@@ -499,6 +508,27 @@ public sealed class StartRemoteSessionCommandHandler(
                 : null,
             ViewerCredentials: viewerCredentials,
             WebRtc: webRtcDto));
+    }
+
+    internal static (bool Ok, string? Normalized, string? Error) NormalizeRunAs(
+        string? raw,
+        string? username = null,
+        string? password = null)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return (true, null, null);
+
+        var trimmed = raw.Trim().ToLowerInvariant();
+        if (trimmed is not ("user" or "admin" or "system" or "inherit" or "custom"))
+            return (false, null, "runAs inválido. Valores aceitos: user, admin, system, custom.");
+
+        if (trimmed == "custom")
+        {
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
+                return (false, null, "Usuário e senha são obrigatórios para executar como outro usuário.");
+        }
+
+        return (true, trimmed, null);
     }
 
     private static bool AgentSupportsConsent(string? agentVersion, string minimumVersion)
@@ -1425,6 +1455,9 @@ public sealed class CreateTerminalTabCommandHandler(
 
         var tabId = Guid.NewGuid();
         var shell = cmd.Shell ?? "powershell";
+        var (runAsOk, normalizedRunAs, runAsError) = StartRemoteSessionCommandHandler.NormalizeRunAs(cmd.RunAs);
+        if (!runAsOk)
+            return Result<TerminalTabResponseDto>.Failure(Error.Validation("runAs", runAsError!));
 
         // Publica comando term.create no NATS para o agent
         var payload = JsonSerializer.Serialize(new
@@ -1433,7 +1466,8 @@ public sealed class CreateTerminalTabCommandHandler(
             tabId,
             shell,
             cols = cmd.Cols > 0 ? cmd.Cols : 120,
-            rows = cmd.Rows > 0 ? cmd.Rows : 40
+            rows = cmd.Rows > 0 ? cmd.Rows : 40,
+            runAs = normalizedRunAs
         });
 
         var command = new AgentCommand

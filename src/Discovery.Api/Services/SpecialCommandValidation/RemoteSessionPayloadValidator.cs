@@ -139,18 +139,32 @@ internal static class RemoteSessionPayloadValidator
             }
         }
 
-        // runAs do terminal (opcional, aditivo): "user" (identidade do usuário
-        // da sessão de console — default do agent) ou "system" (identidade do
-        // agent). "inherit" é aceito por compatibilidade. O agent valida de
-        // novo (defesa em profundidade) e faz fallback com aviso no log.
+        // runAs do terminal (opcional, aditivo): "user" (usuário da sessão de
+        // console — default do agent), "admin" (usuário logado elevado via UAC),
+        // "system" (identidade do agent) ou "custom" (credenciais específicas).
+        // "inherit" é aceito por compatibilidade.
         if (payload.TryGetProperty("runAs", out var runAs) && runAs.ValueKind != JsonValueKind.Null)
         {
             if (runAs.ValueKind != JsonValueKind.String
                 || !PayloadJsonHelpers.TryReadString(runAs, out var runAsText)
-                || runAsText is not ("user" or "system" or "inherit"))
+                || runAsText is not ("user" or "admin" or "system" or "inherit" or "custom"))
             {
-                validationError = "field 'runAs' must be one of: user, system, inherit.";
+                validationError = "field 'runAs' must be one of: user, admin, system, custom, inherit.";
                 return false;
+            }
+
+            if (runAsText == "custom")
+            {
+                if (!payload.TryGetProperty("runAsUsername", out var u) || u.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(u.GetString()))
+                {
+                    validationError = "field 'runAsUsername' is required when runAs is 'custom'.";
+                    return false;
+                }
+                if (!payload.TryGetProperty("runAsPassword", out var p) || p.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(p.GetString()))
+                {
+                    validationError = "field 'runAsPassword' is required when runAs is 'custom'.";
+                    return false;
+                }
             }
         }
 

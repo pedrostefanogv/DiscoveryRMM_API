@@ -1115,7 +1115,7 @@ public class RemoteSessionsController : ControllerBase
     public async Task<IActionResult> CreateTerminalTab(Guid agentId, Guid sessionId, [FromBody] CreateTerminalTabRequest req, CancellationToken ct = default)
     {
         var userId = GetUserId();
-        var result = await _mediator.Send(new CreateTerminalTabCommand(agentId, sessionId, userId, req.Shell, req.Cols, req.Rows), ct);
+        var result = await _mediator.Send(new CreateTerminalTabCommand(agentId, sessionId, userId, req.Shell, req.Cols, req.Rows, req.RunAs), ct);
         return result.Match<IActionResult>(
             success: Ok,
             failure: errors => errors[0].Code == "NotFound" ? NotFound(new { error = errors[0].Message }) : BadRequest(new { error = errors[0].Message }));
@@ -1150,7 +1150,7 @@ public class RemoteSessionsController : ControllerBase
 }
 
 /// <summary>Request para criar uma nova aba de terminal.</summary>
-public record CreateTerminalTabRequest(string Shell = "powershell", int Cols = 120, int Rows = 40);
+public record CreateTerminalTabRequest(string Shell = "powershell", int Cols = 120, int Rows = 40, string? RunAs = null);
 
 /// <summary>Resposta de emissão de ticket efêmero de uso único para /tunnel/ws.</summary>
 public record TunnelTicketResponseDto(string Ticket, int ExpiresInSeconds, DateTime ExpiresAtUtc);

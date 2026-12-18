@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
@@ -31,7 +32,8 @@ public class AgentCommandDispatcher(
                 $"Invalid payload for commandType '{CommandTypeWireMapper.ToWireValue(command.CommandType)}': {validationError}");
         }
 
-        command.Payload = normalizedPayload;
+        var wirePayload = normalizedPayload;
+        command.Payload = RedactSensitivePayload(command.CommandType, normalizedPayload);
 
         var created = await commandRepository.CreateAsync(command);
         var sent = false;
@@ -44,7 +46,7 @@ public class AgentCommandDispatcher(
         {
             try
             {
-                await messaging.SendCommandAsync(created.AgentId, created.Id, wireCommandType, created.Payload);
+                await messaging.SendCommandAsync(created.AgentId, created.Id, wireCommandType, wirePayload);
 
                 // Publicar em NATS core é fire-and-forget: a chamada acima conclui
                 // SEM erro mesmo quando não há nenhum assinante do outro lado. Sem
@@ -91,6 +93,29 @@ public class AgentCommandDispatcher(
             created.AgentId);
 
         return new AgentCommandDispatchResult(created, CommandDispatchOutcome.Queued);
+    }
+
+    internal static string RedactSensitivePayload(CommandType commandType, string normalizedPayload)
+    {
+        if (commandType != CommandType.RemoteSessionStart || string.IsNullOrEmpty(normalizedPayload))
+            return normalizedPayload;
+
+        if (!normalizedPayload.Contains("runAsPassword", StringComparison.Ordinal))
+            return normalizedPayload;
+
+        try
+        {
+            var node = JsonNode.Parse(normalizedPayload);
+            if (node is JsonObject obj && obj.Remove("runAsPassword"))
+                return obj.ToJsonString();
+        }
+        catch
+        {
+            // Se o JSON não for um objeto válido, não persiste o texto contendo senha.
+            return "{}";
+        }
+
+        return normalizedPayload;
     }
     /// <summary>
     /// O agente tem heartbeat ativo (chave em Redis)? É a fonte de verdade de

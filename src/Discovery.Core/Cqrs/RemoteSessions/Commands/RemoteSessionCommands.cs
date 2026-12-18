@@ -23,7 +23,12 @@ public sealed record StartRemoteSessionCommand(
     int? MonitorIndex = null,
     /// <summary>Restrições da sessão (RemoteSessionRights): viram ACL NATS na credencial do viewer.</summary>
     RemoteSessionRights Rights = RemoteSessionRights.None,
-    Guid? TicketId = null
+    Guid? TicketId = null,
+    string? RunAs = null,
+    string? RunAsUsername = null,
+    string? RunAsDomain = null,
+    string? RunAsPassword = null,
+    bool? RunAsElevate = null
 ) : ICommand<Result<RemoteSessionResponseDto>>;
 
 public sealed record StopRemoteSessionCommand(
@@ -105,7 +110,8 @@ public sealed record CreateTerminalTabCommand(
     Guid UserId,
     string Shell = "powershell",
     int Cols = 120,
-    int Rows = 40
+    int Rows = 40,
+    string? RunAs = null
 ) : ICommand<Result<TerminalTabResponseDto>>;
 
 /// <summary>Fecha uma aba de terminal na sessão (notifica o agent via NATS).</summary>
