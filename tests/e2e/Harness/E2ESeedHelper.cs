@@ -332,7 +332,7 @@ public static class E2ESeedHelper
 
             // Alinha o modo de consentimento do servidor com Off por padrão no harness E2E
             // (a migração M233 usa Off=0; o C# Entity default Prompt=2 bloquearia sessões
-            // screen/rdp/proxy/all em PendingConsent antes dos testes de fluxo ativo).
+            // screen/rdp/all em PendingConsent antes dos testes de fluxo ativo).
             var serverConfig = await db.ServerConfigurations.FirstOrDefaultAsync();
             if (serverConfig is null)
             {

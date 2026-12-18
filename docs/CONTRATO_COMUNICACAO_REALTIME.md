@@ -1,6 +1,6 @@
 # Contrato de Comunicacao em Tempo Real - DiscoveryRMM API
 
-> Versao: 4.7.0 | Data: 2026-11-19
+> Versao: 4.7.1 | Data: 2026-12-18
 > Publico: Servidor (C# - c:\Projetos\RMM_Discovery\DiscoveryRMM_API), Agent (Go - c:\Projetos\RMM_Discovery\Discovery), Frontend (JS/TS - c:\Projetos\RMM_Discovery\DiscoveryRMM_Site)
 > Proposito: Especificacao canonica executavel. Todos os componentes DEVEM validar entrada e saida contra este documento.
 > Status: periodo de transicao ate 2026-06-01. Durante a transicao, formato legado gera warning. Apos essa data, mensagem nao conforme eh rejeitada.
@@ -11,6 +11,7 @@
 
 | Versao | Data       | Mudancas                                                                                                                                                                                                                                                        |
 | ------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4.7.1  | 2026-12-18 | `RemoteConsentPolicy.AppliesTo` deixa de cobrir `Proxy`: sessoes de proxy seguem o comportamento de `Terminal` e nao exibem pedido de autorizacao no endpoint. |
 | 4.7.0  | 2026-11-19 | Streams JetStream isolados por tenant (`DISCOVERY_FANOUT_COMMANDS_{clientIdN}`, `DISCOVERY_SUPPORT_CHAT_{clientIdN}`), R2 Proxy LAN + tunel RDP (`.proxy.ready`, `.tunnel.in`, `.tunnel.out`, `POST .../tunnel/ticket`, `GET .../tunnel/ws`), stream binario de arquivos (`.files.data` magic `'DF'`), `RemoteSessionRights` (`NoProxy=64`, `NoRdp=128`), `RemoteConsentPolicy` para `Rdp`/`Proxy` e remocao definitiva de referencias a sinalizacao legada P2P-SDP. |
 | 4.6.0  | 2026-11-01 | `POST /api/v1/agent-auth/me/p2p/bootstrap` RE-ADICIONADO (modelo PULL, opcao A): lista de peers online do mesmo cliente lida do HeartbeatCache (Redis), gateada por `CloudBootstrapEnabled`, 60min+jitter no agent. `peer.online` permanece como acelerador na transicao Offline->Online. |
 | 4.5.0  | 2026-07-27 | Inclusao dos subjects de acesso remoto nativo (`remote.session.*`) para screen capture, terminal interativo, transferencia de arquivos, proxy de rede e gravacao de sessao.                                                                                      |
@@ -997,7 +998,7 @@ proxy LAN, tunel TCP multiplexado (Proxy LAN / RDP / WebRDP), processos e gravac
 | Publisher   | Servidor (API/Dispatcher)                                             |
 | Subscriber  | Agent (Go)                                                            |
 | Payload     | JSON com `action` (start/stop/quality/recording_start/recording_stop) |
-| Nota        | Inclui politicas de `proxy`, `rdp`, `consent` (`Screen`/`Rdp`/`Proxy`/`All`) e `liveness` |
+| Nota        | Inclui politicas de `proxy`, `rdp`, `consent` (`Screen`/`Rdp`/`All`) e `liveness` |
 
 ```json
 {
@@ -1208,7 +1209,7 @@ Endpoints REST/WS auxiliares para tunel:
 
 - **JWT NATS scoped por sessao:** cada viewer recebe token com `sub.allow` e `pub.allow` apenas nos subjects da propria sessao, filtrados por `RemoteSessionRights` (`ViewOnly=1`, `NoTerminal=2`, `NoFiles=4`, `LimitedInput=8`, `NoDesktop=16`, `NoEvents=32`, `NoProxy=64`, `NoRdp=128`) e pelo `kind` da sessao
 - **Ticket efemero de WebSocket:** `/tunnel/ws` utiliza ticket opaco de uso unico (`POST .../tunnel/ticket`) ou header `Authorization` (sem JWT de longa duracao em query string)
-- **Consentimento por tipo de sessao:** `RemoteConsentPolicy.AppliesTo` cobre `Screen`, `Rdp`, `Proxy` e `All`
+- **Consentimento por tipo de sessao:** `RemoteConsentPolicy.AppliesTo` cobre `Screen`, `Rdp` e `All`; `Proxy` nao exige consentimento (mesmo comportamento de `Terminal`)
 - **TTL curto:** token expira junto com a sessao (default 30min, renovavel)
 - **TLS obrigatorio:** todas as conexoes NATS/WSS usam TLS em producao
 - **Auditoria:** todo inicio/fim/renovacao registrado em `RemoteSessionAudit`

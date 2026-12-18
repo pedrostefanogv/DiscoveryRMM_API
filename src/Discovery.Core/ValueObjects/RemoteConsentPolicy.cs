@@ -25,7 +25,8 @@ public sealed class RemoteConsentPolicy
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Sessões que exibem/acessam recursos interativos do endpoint usam consentimento.
+    /// Sessões dos tipos Screen, Rdp e All usam consentimento.
+    /// Proxy segue Terminal, Files e Processes e não exibe pedido de autorização no endpoint.
     ///
     /// <b>Registry fica FORA de propósito</b> (decisão de produto: escrita exige
     /// confirmação explícita na UI do console + auditoria, sem prompt no
@@ -37,7 +38,7 @@ public sealed class RemoteConsentPolicy
     /// obrigatória na UI e a auditoria por operação.
     /// </summary>
     public static bool AppliesTo(RemoteSessionKind kind) =>
-        kind is RemoteSessionKind.Screen or RemoteSessionKind.Rdp or RemoteSessionKind.Proxy or RemoteSessionKind.All;
+        kind is RemoteSessionKind.Screen or RemoteSessionKind.Rdp or RemoteSessionKind.All;
 
     public bool RequiresPrompt => Mode == RemoteConsentMode.Prompt;
 

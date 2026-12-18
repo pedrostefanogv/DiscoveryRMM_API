@@ -374,9 +374,10 @@ public sealed class RemoteProxyTunnelTests
             "a validação TLS não pode ser relaxada sem escolha explícita");
     }
 
-    [TestCase(RemoteSessionKind.Proxy)]
+    [TestCase(RemoteSessionKind.Screen)]
     [TestCase(RemoteSessionKind.Rdp)]
-    public async Task StartSession_ProxyOrRdp_WithPromptConsent_RequiresConsentAndOmitsImmediateCredentials(RemoteSessionKind kind)
+    [TestCase(RemoteSessionKind.All)]
+    public async Task StartSession_ScreenRdpOrAll_WithPromptConsent_RequiresConsentAndOmitsImmediateCredentials(RemoteSessionKind kind)
     {
         var clientId = Guid.NewGuid();
         var siteId = Guid.NewGuid();
@@ -404,6 +405,42 @@ public sealed class RemoteProxyTunnelTests
         Assert.That(result.Value.ConsentStatus, Is.EqualTo("pending"));
         Assert.That(result.Value.Status, Is.EqualTo(RemoteSessionStatus.PendingConsent));
         Assert.That(result.Value.ViewerCredentials, Is.Null);
+    }
+
+    [TestCase(RemoteSessionKind.Proxy)]
+    [TestCase(RemoteSessionKind.Terminal)]
+    public async Task StartSession_ProxyOrTerminal_WithPromptConsent_BehavesLikeNoConsent(RemoteSessionKind kind)
+    {
+        var clientId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+
+        var agent = new Agent { Id = agentId, SiteId = siteId, Hostname = "WIN-CONSENT", AgentVersion = "9.9.9" };
+        var site = new Site { Id = siteId, ClientId = clientId, Name = "Main Site" };
+        var dispatcher = new RecordingCommandDispatcher();
+
+        var handler = CreateStartHandler(agent, site, dispatcher, Options.Create(new RemoteAccessOptions()), RemoteConsentMode.Prompt);
+
+        var result = await handler.Handle(new StartRemoteSessionCommand(
+            AgentId: agentId,
+            UserId: userId,
+            TenantId: clientId,
+            SiteId: siteId,
+            Kind: kind,
+            Transport: RemoteTransport.Nats,
+            Quality: QualityProfile.High,
+            Codec: RemoteCodec.Jpeg), CancellationToken.None);
+
+        Assert.That(result.IsSuccess, Is.True);
+        Assert.That(result.Value!.ConsentRequired, Is.False);
+        Assert.That(result.Value.ConsentStatus, Is.EqualTo("not_required"));
+        Assert.That(result.Value.Status, Is.EqualTo(RemoteSessionStatus.Active));
+        Assert.That(result.Value.ViewerCredentials, Is.Not.Null);
+
+        using var doc = JsonDocument.Parse(dispatcher.Commands[0].Payload);
+        Assert.That(doc.RootElement.GetProperty("consent").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(doc.RootElement.GetProperty("banner").ValueKind, Is.EqualTo(JsonValueKind.Null));
     }
 
     // ── 2. TunnelTicketService: Redis + MemoryCache, Single-Use, Expiry, Binding ──

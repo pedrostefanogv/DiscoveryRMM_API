@@ -6,12 +6,12 @@ namespace Discovery.Tests;
 public class RemoteConsentPolicyTests
 {
     [Test]
-    public void AppliesTo_desktop_rdp_and_proxy_kinds()
+    public void AppliesTo_apenas_screen_rdp_e_all()
     {
         Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.Screen), Is.True);
         Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.Rdp), Is.True);
-        Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.Proxy), Is.True);
         Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.All), Is.True);
+        Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.Proxy), Is.False);
         Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.Terminal), Is.False);
         Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.Files), Is.False);
         Assert.That(RemoteConsentPolicy.AppliesTo(RemoteSessionKind.Processes), Is.False);
