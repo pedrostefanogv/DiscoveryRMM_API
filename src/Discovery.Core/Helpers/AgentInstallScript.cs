@@ -71,6 +71,8 @@ param(
     [string]$ServerUrl = '{{SERVER_URL}}'
 )
 
+$script:InstallScriptUrl = '{{SCRIPT_URL}}'
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -113,6 +115,63 @@ function Test-IsAdministrator {
         return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     } catch {
         return $false
+    }
+}
+
+function Restart-InstallElevated {
+    # O script pode ter sido chamado por irm|iex (sem arquivo em disco). Para
+    # elevar sem colocar o token no argv do processo elevado, gravamos os
+    # parametros num JSON temporario e elevamos apenas um runner que baixa o
+    # script publico e o executa com esses parametros.
+    $state = [ordered]@{
+        Enrollment = [string]$Enrollment
+        Channel = [string]$Channel
+        InstallDir = [string]$InstallDir
+        DownloadTimeoutSec = [int]$DownloadTimeoutSec
+        InstallTimeoutSec = [int]$InstallTimeoutSec
+        RetryCount = [int]$RetryCount
+        RetryIntervalSec = [int]$RetryIntervalSec
+        VerboseLog = [bool]$VerboseLog
+        UseDefaults = [bool]$UseDefaults
+        ServerUrl = [string]$ServerUrl
+    }
+    $suffix = [Guid]::NewGuid().ToString('N')
+    $argsPath = Join-Path $env:TEMP ('discovery-install-' + $suffix + '.json')
+    $runnerPath = Join-Path $env:TEMP ('discovery-install-' + $suffix + '.ps1')
+    $runner = @'
+$ErrorActionPreference = 'Stop'
+$data = Get-Content -LiteralPath '__ARGS__' -Raw | ConvertFrom-Json
+$params = @{
+    Enrollment = [string]$data.Enrollment
+    Channel = [string]$data.Channel
+    InstallDir = [string]$data.InstallDir
+    DownloadTimeoutSec = [int]$data.DownloadTimeoutSec
+    InstallTimeoutSec = [int]$data.InstallTimeoutSec
+    RetryCount = [int]$data.RetryCount
+    RetryIntervalSec = [int]$data.RetryIntervalSec
+    ServerUrl = [string]$data.ServerUrl
+}
+if ([bool]$data.VerboseLog) { $params.VerboseLog = $true }
+if ([bool]$data.UseDefaults) { $params.UseDefaults = $true }
+$content = (Invoke-WebRequest -UseBasicParsing '__SCRIPT_URL__').Content
+& ([scriptblock]::Create($content)) @params
+exit $LASTEXITCODE
+'@
+    $runner = $runner.Replace('__ARGS__', $argsPath.Replace("'", "''")).Replace('__SCRIPT_URL__', $script:InstallScriptUrl.Replace("'", "''"))
+    try {
+        $state | ConvertTo-Json -Compress | Set-Content -LiteralPath $argsPath -Encoding UTF8
+        Set-Content -LiteralPath $runnerPath -Value $runner -Encoding UTF8
+        try {
+            $argumentLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $runnerPath + '"'
+            $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argumentLine -Wait -PassThru -ErrorAction Stop
+            return [int]$process.ExitCode
+        } catch {
+            Write-Host ('[ERRO] Nao foi possivel obter a elevacao UAC: ' + $_.Exception.Message)
+            return 1
+        }
+    } finally {
+        Remove-Item -LiteralPath $runnerPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $argsPath -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -340,7 +399,8 @@ try {
     Write-DetailLog -Message ('Settings: Channel={0}; InstallDir={1}; DownloadTimeoutSec={2}; InstallTimeoutSec={3}; RetryCount={4}; RetryIntervalSec={5}; VerboseLog={6}' -f $selectedChannel, $selectedInstallDir, $selectedDownloadTimeoutSec, $selectedInstallTimeoutSec, $selectedRetryCount, $selectedRetryIntervalSec, $selectedVerboseLog)
 
     if (-not (Test-IsAdministrator)) {
-        throw 'Este script precisa ser executado em um PowerShell como Administrador.'
+        $elevationExitCode = Restart-InstallElevated
+        exit $elevationExitCode
     }
 
     if ($hasEnrollment) {
@@ -359,7 +419,9 @@ try {
 
     $installerArguments = '/S'
     if (-not $hasEnrollment) {
-        $installerArguments += ' /AP=1'
+        # O instalador generico nao tem URL embutida; sem /URL ele nao sabe a
+        # qual servidor se provisionar. /D continua sendo o ultimo argumento.
+        $installerArguments += ' /AP=1 /URL="' + $targetServerUrl + '"'
     }
     if ($selectedInstallDir.Length -gt 0) {
         $installerArguments += ' /D=' + $selectedInstallDir
@@ -399,6 +461,7 @@ exit $exitCode
             ["RETRY_INTERVAL_SEC"] = settings.RetryIntervalSec.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["VERBOSE_DEFAULT"] = settings.VerboseLog ? "$true" : "$false",
             ["SERVER_URL"] = EscapeSingleQuotes(normalizedServerUrl),
+            ["SCRIPT_URL"] = EscapeSingleQuotes(normalizedServerUrl + InstallScriptPath),
         };
 
         return PlaceholderPattern.Replace(Template, match =>

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 using Discovery.Core.DTOs;
 using Discovery.Core.Helpers;
@@ -8,6 +10,51 @@ public class AgentInstallScriptTests
 {
     private const string ServerUrl = "https://rmm.example.com:8443";
     private const string Enrollment = "mdz_deploy_abc@https://rmm.example.com:8443";
+
+    [Test]
+    public void BuildPublic_IsValidWindowsPowerShell51Syntax()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Ignore("Windows PowerShell 5.1 indisponivel neste SO.");
+
+        var script = AgentInstallScript.BuildPublic(ServerUrl);
+        var id = Guid.NewGuid().ToString("N");
+        var scriptPath = Path.Combine(Path.GetTempPath(), "discovery-install-" + id + ".ps1");
+        var checkPath = Path.Combine(Path.GetTempPath(), "discovery-install-check-" + id + ".ps1");
+        try
+        {
+            File.WriteAllText(scriptPath, script, new UTF8Encoding(false));
+            var escapedPath = scriptPath.Replace("'", "''");
+            File.WriteAllText(checkPath,
+                "$ErrorActionPreference = 'Stop'; $null = [scriptblock]::Create([IO.File]::ReadAllText('" + escapedPath + "'))",
+                new UTF8Encoding(true));
+
+            var psi = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(checkPath);
+
+            using var process = Process.Start(psi) ?? throw new InvalidOperationException("powershell.exe nao iniciou");
+            var stderr = process.StandardError.ReadToEnd();
+            process.WaitForExit(30000);
+            Assert.That(process.HasExited, Is.True, "validacao PowerShell 5.1 excedeu 30s");
+            Assert.That(process.ExitCode, Is.Zero, stderr);
+        }
+        finally
+        {
+            File.Delete(scriptPath);
+            File.Delete(checkPath);
+        }
+    }
 
     [Test]
     public void BuildPublic_IsGeneric_AndHasCanonicalDefaults()
@@ -30,11 +77,15 @@ public class AgentInstallScriptTests
             Assert.That(script, Does.Contain($"[string]$ServerUrl = '{ServerUrl}'"));
             Assert.That(script, Does.Contain("/api/v1/deploy-tokens/download-installer"));
             Assert.That(script, Does.Contain("/api/v1/download/agent/generic"));
-            Assert.That(script, Does.Contain("' /AP=1'"));
+            Assert.That(script, Does.Contain("/AP=1 /URL=\""));
             Assert.That(script, Does.Contain("$script:VerboseDefault = $false"));
             // PS 5.1 precisa de TLS 1.2 explicito e nao deve repetir 4xx definitivo.
             Assert.That(script, Does.Contain("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12"));
             Assert.That(script, Does.Contain("$permanentFailure"));
+            // Sem admin o script se eleva via runner temporario, sem reenviar o token em argv.
+            Assert.That(script, Does.Contain("function Restart-InstallElevated"));
+            Assert.That(script, Does.Contain("-Verb RunAs"));
+            Assert.That(script, Does.Contain($"$script:InstallScriptUrl = '{ServerUrl}/api/v1/agent-install/install.ps1'"));
         });
     }
 
