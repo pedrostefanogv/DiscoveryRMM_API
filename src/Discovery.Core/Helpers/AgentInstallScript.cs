@@ -196,6 +196,12 @@ function Resolve-ServerOrigin {
         throw 'URL do servidor nao informada.'
     }
 
+    # O convite compacto traz so host[:porta]; o HTTPS e implicito (e o HTTP
+    # continua explicito para nao perder o transporte inseguro consentido).
+    if ($text -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') {
+        $text = 'https://' + $text
+    }
+
     $uri = $null
     if (-not [Uri]::TryCreate($text, [UriKind]::Absolute, [ref]$uri)) {
         throw ('URL do servidor invalida: {0}' -f $text)
@@ -471,7 +477,17 @@ exit $exitCode
     /// <summary>Script público genérico servido em GET /api/v1/agent-install/install.ps1 (sem segredo).</summary>
     public static string BuildPublic(string serverUrl) => Build(serverUrl, null, DeployScriptPolicy.Defaults);
 
-    public static string BuildEnrollmentCode(string rawToken, string serverUrl) => $"{rawToken}@{serverUrl}";
+    public static string BuildEnrollmentCode(string rawToken, string serverUrl)
+    {
+        var normalized = NormalizeServerUrl(serverUrl);
+        // HTTPS e o padrao do parser do agente e do instalador. Omitir o esquema
+        // deixa o convite mais curto; HTTP permanece explicito para nao trocar
+        // silenciosamente o transporte de uma instalacao em rede local.
+        var address = normalized.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? normalized["https://".Length..]
+            : normalized;
+        return $"{rawToken}@{address}";
+    }
 
     /// <summary>Deep link registrado pelo agente: discovery-agent://enroll?v=1&amp;code= (valor urlencoded do enrollmentCode).</summary>
     public static string BuildDeepLink(string enrollmentCode)

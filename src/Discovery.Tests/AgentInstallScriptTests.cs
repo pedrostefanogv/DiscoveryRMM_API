@@ -9,7 +9,7 @@ namespace Discovery.Tests;
 public class AgentInstallScriptTests
 {
     private const string ServerUrl = "https://rmm.example.com:8443";
-    private const string Enrollment = "mdz_deploy_abc@https://rmm.example.com:8443";
+    private const string Enrollment = "mdz_deploy_abc@rmm.example.com:8443";
 
     [Test]
     public void BuildPublic_IsValidWindowsPowerShell51Syntax()
@@ -194,12 +194,20 @@ public class AgentInstallScriptTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(code, Is.EqualTo("mdz_deploy_abc@https://rmm.example.com:8443"));
+            Assert.That(code, Is.EqualTo("mdz_deploy_abc@rmm.example.com:8443"));
             Assert.That(code.IndexOf('@'), Is.EqualTo(rawToken.Length));
             Assert.That(AgentInstallScript.BuildDeepLink(code),
-                Is.EqualTo("discovery-agent://enroll?v=1&code=mdz_deploy_abc%40https%3A%2F%2Frmm.example.com%3A8443"));
+                Is.EqualTo("discovery-agent://enroll?v=1&code=mdz_deploy_abc%40rmm.example.com%3A8443"));
             Assert.That(AgentInstallScript.DotAgentFileName, Is.EqualTo("discovery-agent.dagent"));
         });
+    }
+
+    [Test]
+    public void EnrollmentCode_KeepsExplicitHttpSchemeForLocalNetwork()
+    {
+        var code = AgentInstallScript.BuildEnrollmentCode("mdz_deploy_abc", "http://10.0.0.5:8080");
+
+        Assert.That(code, Is.EqualTo("mdz_deploy_abc@http://10.0.0.5:8080"));
     }
 
     [Test]

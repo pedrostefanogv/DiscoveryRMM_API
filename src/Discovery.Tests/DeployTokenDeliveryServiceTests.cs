@@ -43,7 +43,7 @@ public class DeployTokenDeliveryServiceTests
         Assert.That(result.IsSuccess, Is.True, string.Join(" | ", result.Errors.Select(e => e.Message)));
 
         var dto = result.Value!;
-        var expectedCode = $"{RawToken}@https://rmm.example.com:8443";
+        var expectedCode = $"{RawToken}@rmm.example.com:8443";
         Assert.Multiple(() =>
         {
             Assert.That(dto.TokenId, Is.EqualTo(TokenId));
