@@ -425,7 +425,7 @@ opera em cada escopo. NÃ£o Ã© uma regra: Ã© a configuraÃ§Ã£o de ativa�
 1. **PermissÃµes e controllers**: `KnowledgeBase` e `Sites` possuem controllers dedicados (`KnowledgeController` e `SitesController`); `RemoteDebug` continua integrado aos fluxos de agente/sessÃ£o remota (`RemoteSessionsController` e `AgentsController`).
 2. **Sites & Escopo explÃ­cito**: Sites sÃ£o gerenciados nativamente por `SitesController` (`/api/v1/clients/{clientId}/sites` e `/api/v1/sites`); todos os 571 atributos `[RequirePermission]` declaram `ScopeSource` explicitamente (`171 Global`, `369 AccessList`, `31 FromRoute`).
 3. **AppStore scoped**: Endpoints de approvals/diffs usam escopo dinÃ¢mico resolvido por `AppApprovalScopeType` (Global/Client/Site/Agent).
-4. **Automation scoped**: Scripts e tasks resolvem escopo por `clientId` ou `scopeType/scopeId`.
+4. **Automation scoped**: Scripts e tasks resolvem escopo por `clientId` ou `scopeType/scopeId`. A listagem e os GETs de tasks e scripts aplicam recorte row-level por `Automation.View` (Global → Cliente → Site → Agente) antes da paginação; o `AccessList` sozinho só garante a permissão em algum escopo. Operações run-now e pré-carga P2P também validam que o objeto pertence ao cliente do alvo.
 
 ### Patches (Windows Update)
 

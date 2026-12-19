@@ -149,6 +149,8 @@ internal static class P2pPreloadPayloadBuilder
 public sealed class RequestP2pPreloadCommandHandler(
     IAgentRepository agentRepo,
     IAgentCommandDispatcher dispatcher,
+    ISiteRepository siteRepo,
+    IScopeContext scopeContext,
     IAppPackageRepository? appPackageRepo = null
 ) : IRequestHandler<RequestP2pPreloadCommand, Result<VoidResult>>
 {
@@ -156,6 +158,11 @@ public sealed class RequestP2pPreloadCommandHandler(
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
+
+        var site = await siteRepo.GetByIdAsync(agent.SiteId);
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.Execute);
+        if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, agent.SiteId))
+            return Result<VoidResult>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
 
         var (payload, error) = await P2pPreloadPayloadBuilder.BuildAsync(cmd.Packages, cmd.Action, appPackageRepo, ct);
         if (error is not null) return Result<VoidResult>.Failure(error);
@@ -271,7 +278,18 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
         {
             var now = DateTime.UtcNow;
             var threshold = Math.Clamp(cmd.ReadinessThresholdPercent <= 0 ? 80 : cmd.ReadinessThresholdPercent, 1, 100);
-            var agentIdsJson = cmd.AgentIds is { Count: > 0 } ? JsonSerializer.Serialize(cmd.AgentIds) : null;
+            // Persiste somente os alvos já filtrados pelo escopo: cmd.AgentIds cru
+            // poderia incluir agentes de outro tenant e ficaria gravado para o
+            // policy-sync. Para escopo global de usuário restrito, fixa os IDs
+            // permitidos; para admin global mantém a campanha global aberta.
+            var restrictedGlobal = scopeName == "global" && scopeContext is not null
+                && !(await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.Execute)).HasGlobalAccess;
+            var explicitOrRestricted = scopeName == "agents" || restrictedGlobal;
+            var agentIdsJson = explicitOrRestricted
+                ? JsonSerializer.Serialize(filtered.Select(a => a.Id).ToList())
+                : null;
+            var campaignClientId = scopeName == "client" ? cmd.ClientId : null;
+            var campaignSiteId = scopeName == "site" ? cmd.SiteId : null;
             var incJson = cmd.IncludeTags is { Count: > 0 } ? JsonSerializer.Serialize(cmd.IncludeTags) : null;
             var excJson = cmd.ExcludeTags is { Count: > 0 } ? JsonSerializer.Serialize(cmd.ExcludeTags) : null;
 
@@ -311,8 +329,8 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
                     RespectMaintenanceWindow = pkg.RespectMaintenanceWindow || cmd.RespectMaintenanceWindow,
                     ReadinessThresholdPercent = threshold,
                     ScopeType = scopeName,
-                    ClientId = cmd.ClientId,
-                    SiteId = cmd.SiteId,
+                    ClientId = campaignClientId,
+                    SiteId = campaignSiteId,
                     AgentIdsJson = agentIdsJson,
                     IncludeTagsJson = incJson,
                     ExcludeTagsJson = excJson,
@@ -379,6 +397,13 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
             if (ownershipError is not null)
                 return ("site", cmd.SiteId.Value, [], ownershipError);
 
+            if (scopeContext is not null)
+            {
+                var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.Execute);
+                if (!TenantScopePolicy.Allows(access, site!.ClientId, site.Id))
+                    return ("site", cmd.SiteId.Value, [], Error.Forbidden("Você não tem acesso a este site."));
+            }
+
             var siteAgents = (await agentRepo.GetBySiteIdAsync(cmd.SiteId.Value))
                 .Where(a => a.DeletedAt is null)
                 .ToList();
@@ -392,6 +417,13 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
             var client = await clientRepo.GetByIdAsync(cmd.ClientId.Value);
             if (client is null)
                 return ("client", cmd.ClientId.Value, [], Error.NotFound("Client not found."));
+
+            if (scopeContext is not null)
+            {
+                var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.Execute);
+                if (!TenantScopePolicy.Allows(access, cmd.ClientId.Value, Guid.Empty))
+                    return ("client", cmd.ClientId.Value, [], Error.Forbidden("Você não tem acesso a este cliente."));
+            }
 
             var clientAgents = (await agentRepo.GetByClientIdAsync(cmd.ClientId.Value))
                 .Where(a => a.DeletedAt is null)

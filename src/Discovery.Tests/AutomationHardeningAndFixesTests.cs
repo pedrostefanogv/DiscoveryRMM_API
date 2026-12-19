@@ -79,7 +79,14 @@ public class AutomationHardeningAndFixesTests
                 Content = "Write-Output 1"
             })
         };
-        var controller = new AutomationScriptsController(mediator)
+        var controller = new AutomationScriptsController(
+            mediator,
+            new StubScopeContext(UserId, hasGlobal: true, allowedClients: []),
+            new StubScriptService(),
+            new StubSiteRepository(new Discovery.Core.Entities.Site
+            {
+                Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+            }))
         {
             ControllerContext = new ControllerContext { HttpContext = BuildHttpContext("corr-123") }
         };
@@ -98,7 +105,14 @@ public class AutomationHardeningAndFixesTests
         {
             Handler = _ => Result<AutomationTaskDetailDto>.Success(new AutomationTaskDetailDto { Id = TaskId, Name = "Task" })
         };
-        var controller = new AutomationTasksController(mediator)
+        var controller = new AutomationTasksController(
+            mediator,
+            new StubScopeContext(UserId, hasGlobal: true, allowedClients: []),
+            new StubTaskService(),
+            new StubSiteRepository(new Discovery.Core.Entities.Site
+            {
+                Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+            }))
         {
             ControllerContext = new ControllerContext { HttpContext = BuildHttpContext("corr-restore") }
         };
@@ -115,7 +129,8 @@ public class AutomationHardeningAndFixesTests
     public async Task ListAutomationScriptsQueryHandler_ForwardsActiveOnlySearchAndScriptType()
     {
         var svc = new StubScriptService();
-        var handler = new ListAutomationScriptsQueryHandler(svc);
+        var scope = new StubScopeContext(UserId, hasGlobal: false, allowedClients: [ClientA]);
+        var handler = new ListAutomationScriptsQueryHandler(svc, scope);
 
         await handler.Handle(
             new ListAutomationScriptsQuery(ClientA, null, 25, ActiveOnly: false, Search: "dns", ScriptType: AutomationScriptType.Python),
@@ -124,6 +139,8 @@ public class AutomationHardeningAndFixesTests
         Assert.That(svc.LastActiveOnly, Is.False);
         Assert.That(svc.LastSearch, Is.EqualTo("dns"));
         Assert.That(svc.LastScriptType, Is.EqualTo(AutomationScriptType.Python));
+        Assert.That(svc.LastScriptScopeAccess, Is.Not.Null);
+        Assert.That(svc.LastScriptScopeAccess!.AllowedClientIds, Is.EquivalentTo(new[] { ClientA }));
     }
 
     [Test]
@@ -210,12 +227,66 @@ public class AutomationHardeningAndFixesTests
     public async Task PreviewAutomationTaskTargetsQueryHandler_ReturnsPreview()
     {
         var svc = new StubTaskService();
-        var handler = new PreviewAutomationTaskTargetsQueryHandler(svc);
+        var scope = new StubScopeContext(UserId, hasGlobal: true, allowedClients: []);
+        var siteRepo = new StubSiteRepository(new Discovery.Core.Entities.Site
+        {
+            Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+        });
+        var handler = new PreviewAutomationTaskTargetsQueryHandler(svc, scope, siteRepo);
 
         var res = await handler.Handle(new PreviewAutomationTaskTargetsQuery(TaskId, 20, 0), CancellationToken.None);
 
         Assert.That(res.IsSuccess, Is.True);
         Assert.That(res.Value!.Total, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Preview_ScopedUser_GlobalTask_ForwardsViewScopeToService()
+    {
+        var svc = new StubTaskService
+        {
+            ExistingTask = new AutomationTaskDetailDto
+            {
+                Id = TaskId, Name = "Global", ActionType = AutomationTaskActionType.RunScript,
+                ScopeType = AppApprovalScopeType.Global, IsActive = true,
+            }
+        };
+        var scope = new StubScopeContext(UserId, hasGlobal: false, allowedClients: [ClientA]);
+        var siteRepo = new StubSiteRepository(new Discovery.Core.Entities.Site
+        {
+            Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+        });
+        var handler = new PreviewAutomationTaskTargetsQueryHandler(svc, scope, siteRepo);
+
+        var res = await handler.Handle(new PreviewAutomationTaskTargetsQuery(TaskId, 20, 0), CancellationToken.None);
+
+        Assert.That(res.IsSuccess, Is.True);
+        Assert.That(svc.LastPreviewViewAccess, Is.Not.Null);
+        Assert.That(svc.LastPreviewViewAccess!.AllowedClientIds, Is.EquivalentTo(new[] { ClientA }));
+    }
+
+    [Test]
+    public async Task Preview_ScopedUser_CannotPreviewOtherClientsTask()
+    {
+        var svc = new StubTaskService
+        {
+            ExistingTask = new AutomationTaskDetailDto
+            {
+                Id = TaskId, Name = "Task B", ActionType = AutomationTaskActionType.RunScript,
+                ScopeType = AppApprovalScopeType.Client, ScopeId = ClientB, ScopeClientId = ClientB, IsActive = true,
+            }
+        };
+        var scope = new StubScopeContext(UserId, hasGlobal: false, allowedClients: [ClientA]);
+        var siteRepo = new StubSiteRepository(new Discovery.Core.Entities.Site
+        {
+            Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+        });
+        var handler = new PreviewAutomationTaskTargetsQueryHandler(svc, scope, siteRepo);
+
+        var res = await handler.Handle(new PreviewAutomationTaskTargetsQuery(TaskId, 20, 0), CancellationToken.None);
+
+        Assert.That(res.IsFailure, Is.True);
+        Assert.That(svc.LastPreviewViewAccess, Is.Null);
     }
 
     [Test]
@@ -268,6 +339,111 @@ public class AutomationHardeningAndFixesTests
 
         Assert.That(res.IsFailure, Is.True);
         Assert.That(res.Errors[0].Code, Is.EqualTo("Forbidden"));
+    }
+
+    [Test]
+    public async Task ListTasks_ScopedUser_PassesResolvedViewScopeToService()
+    {
+        var svc = new StubTaskService();
+        var scope = new StubScopeContext(UserId, hasGlobal: false, allowedClients: [ClientA]);
+        var handler = new ListAutomationTasksQueryHandler(svc, scope);
+
+        var res = await handler.Handle(new ListAutomationTasksQuery(), CancellationToken.None);
+
+        Assert.That(res.IsSuccess, Is.True);
+        Assert.That(svc.LastScopeAccess, Is.Not.Null);
+        Assert.That(svc.LastScopeAccess!.HasGlobalAccess, Is.False);
+        Assert.That(svc.LastScopeAccess.AllowedClientIds, Is.EquivalentTo(new[] { ClientA }));
+    }
+
+    [Test]
+    public async Task GetTaskById_ScopedUser_CannotReadOtherClientsTask()
+    {
+        var svc = new StubTaskService
+        {
+            ExistingTask = new AutomationTaskDetailDto
+            {
+                Id = TaskId,
+                Name = "Outro cliente",
+                ActionType = AutomationTaskActionType.RunScript,
+                ScopeType = AppApprovalScopeType.Client,
+                ScopeId = ClientB,
+                ScopeClientId = ClientB,
+                IsActive = true,
+            }
+        };
+        var scope = new StubScopeContext(UserId, hasGlobal: false, allowedClients: [ClientA]);
+        var siteRepo = new StubSiteRepository(new Discovery.Core.Entities.Site
+        {
+            Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+        });
+        var handler = new GetAutomationTaskByIdQueryHandler(svc, scope, siteRepo);
+
+        var res = await handler.Handle(new GetAutomationTaskByIdQuery(TaskId), CancellationToken.None);
+
+        Assert.That(res.IsFailure, Is.True);
+        Assert.That(res.Errors[0].Code, Is.EqualTo("NotFound"));
+    }
+
+    [Test]
+    public async Task GetTaskById_GlobalUser_CanReadAnyTask()
+    {
+        var svc = new StubTaskService
+        {
+            ExistingTask = new AutomationTaskDetailDto
+            {
+                Id = TaskId,
+                Name = "Outro cliente",
+                ActionType = AutomationTaskActionType.RunScript,
+                ScopeType = AppApprovalScopeType.Client,
+                ScopeId = ClientB,
+                ScopeClientId = ClientB,
+                IsActive = true,
+            }
+        };
+        var scope = new StubScopeContext(UserId, hasGlobal: true, allowedClients: []);
+        var siteRepo = new StubSiteRepository(new Discovery.Core.Entities.Site
+        {
+            Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+        });
+        var handler = new GetAutomationTaskByIdQueryHandler(svc, scope, siteRepo);
+
+        var res = await handler.Handle(new GetAutomationTaskByIdQuery(TaskId), CancellationToken.None);
+
+        Assert.That(res.IsSuccess, Is.True);
+    }
+
+    [Test]
+    public async Task GetCustomFields_ScopedUser_CannotReadBindingsFromOtherClientsTask()
+    {
+        var svc = new StubTaskService
+        {
+            ExistingTask = new AutomationTaskDetailDto
+            {
+                Id = TaskId,
+                Name = "Task B",
+                ActionType = AutomationTaskActionType.RunScript,
+                ScopeType = AppApprovalScopeType.Client,
+                ScopeId = ClientB,
+                ScopeClientId = ClientB,
+                IsActive = true,
+            }
+        };
+        var scope = new StubScopeContext(UserId, hasGlobal: false, allowedClients: [ClientA]);
+        var siteRepo = new StubSiteRepository(new Discovery.Core.Entities.Site
+        {
+            Id = Guid.NewGuid(), ClientId = ClientA, Name = "Matriz"
+        });
+        var mediator = new RecordingMediator
+        {
+            Handler = _ => Result<IReadOnlyList<Discovery.Core.Cqrs.CustomFields.Commands.CustomFieldDto>>.Success([]),
+        };
+        var controller = new AutomationTasksController(mediator, scope, svc, siteRepo);
+
+        var result = await controller.GetCustomFields(TaskId);
+
+        Assert.That(result, Is.InstanceOf<NotFoundResult>());
+        Assert.That(mediator.LastRequest, Is.Null);
     }
 
     private sealed class StubSiteRepository(Discovery.Core.Entities.Site site) : ISiteRepository
@@ -337,15 +513,17 @@ public class AutomationHardeningAndFixesTests
         public bool? LastActiveOnly { get; private set; }
         public string? LastSearch { get; private set; }
         public AutomationScriptType? LastScriptType { get; private set; }
+        public UserScopeAccess? LastScriptScopeAccess { get; private set; }
 
         public Task<CursorPageDto<AutomationScriptSummaryDto>> GetListPageAsync(Guid? clientId, bool activeOnly, string? cursor, int limit, CancellationToken cancellationToken = default)
-            => GetListPageAsync(clientId, activeOnly, cursor, limit, cancellationToken, null, null);
+            => GetListPageAsync(clientId, activeOnly, cursor, limit, cancellationToken, null, null, null);
 
-        public Task<CursorPageDto<AutomationScriptSummaryDto>> GetListPageAsync(Guid? clientId, bool activeOnly, string? cursor, int limit, CancellationToken cancellationToken, string? search, AutomationScriptType? scriptType)
+        public Task<CursorPageDto<AutomationScriptSummaryDto>> GetListPageAsync(Guid? clientId, bool activeOnly, string? cursor, int limit, CancellationToken cancellationToken, string? search, AutomationScriptType? scriptType, UserScopeAccess? scopeAccess = null)
         {
             LastActiveOnly = activeOnly;
             LastSearch = search;
             LastScriptType = scriptType;
+            LastScriptScopeAccess = scopeAccess;
             return Task.FromResult(new CursorPageDto<AutomationScriptSummaryDto>([], 0, null, null, false, limit));
         }
 
@@ -362,9 +540,14 @@ public class AutomationHardeningAndFixesTests
         public AutomationTaskDetailDto? ExistingTask { get; set; }
         public CreateAutomationTaskRequest? LastCreateRequest { get; private set; }
         public UpdateAutomationTaskRequest? LastUpdateRequest { get; private set; }
+        public UserScopeAccess? LastScopeAccess { get; private set; }
+        public UserScopeAccess? LastPreviewViewAccess { get; private set; }
 
-        public Task<CursorPageDto<AutomationTaskSummaryDto>> GetListPageAsync(AppApprovalScopeType? scopeType, Guid? scopeId, bool activeOnly, bool deletedOnly, bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId, IReadOnlyList<AppApprovalScopeType>? scopeTypes, IReadOnlyList<AutomationTaskActionType>? actionTypes, IReadOnlyList<string>? labels, IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit, CancellationToken cancellationToken = default, bool includeInherited = false)
-            => throw new NotSupportedException();
+        public Task<CursorPageDto<AutomationTaskSummaryDto>> GetListPageAsync(AppApprovalScopeType? scopeType, Guid? scopeId, bool activeOnly, bool deletedOnly, bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId, IReadOnlyList<AppApprovalScopeType>? scopeTypes, IReadOnlyList<AutomationTaskActionType>? actionTypes, IReadOnlyList<string>? labels, IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit, CancellationToken cancellationToken = default, bool includeInherited = false, UserScopeAccess? scopeAccess = null)
+        {
+            LastScopeAccess = scopeAccess;
+            return Task.FromResult(new CursorPageDto<AutomationTaskSummaryDto>([], 0, null, null, false, limit));
+        }
 
         public Task<AutomationTaskDetailDto?> GetByIdAsync(Guid id, bool includeInactive = false, CancellationToken cancellationToken = default)
             => Task.FromResult(ExistingTask);
@@ -384,8 +567,11 @@ public class AutomationHardeningAndFixesTests
         public Task<bool> DeleteAsync(Guid id, string? changedBy, string? ipAddress, string correlationId, string? reason, CancellationToken cancellationToken = default) => Task.FromResult(true);
         public Task<AutomationTaskDetailDto?> RestoreAsync(Guid id, string? changedBy, string? ipAddress, string correlationId, string? reason, CancellationToken cancellationToken = default) => Task.FromResult<AutomationTaskDetailDto?>(null);
         public Task<IReadOnlyList<AutomationTaskAuditDto>> GetAuditAsync(Guid id, int limit = 100, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AutomationTaskAuditDto>>([]);
-        public Task<AutomationTaskTargetPreviewPageDto?> PreviewTargetAgentsAsync(Guid taskId, int limit = 50, int offset = 0, CancellationToken cancellationToken = default)
-            => Task.FromResult<AutomationTaskTargetPreviewPageDto?>(new AutomationTaskTargetPreviewPageDto { TaskName = "Preview", Total = 1, Count = 1 });
+        public Task<AutomationTaskTargetPreviewPageDto?> PreviewTargetAgentsAsync(Guid taskId, int limit = 50, int offset = 0, CancellationToken cancellationToken = default, UserScopeAccess? viewAccess = null)
+        {
+            LastPreviewViewAccess = viewAccess;
+            return Task.FromResult<AutomationTaskTargetPreviewPageDto?>(new AutomationTaskTargetPreviewPageDto { TaskName = "Preview", Total = 1, Count = 1 });
+        }
         public Task<string> GetPolicyFingerprintForAgentAsync(Guid agentId, CancellationToken cancellationToken = default) => Task.FromResult("fp");
         public Task<AgentAutomationPolicyPreviewDto> GetApplicablePoliciesForAgentAsync(Guid agentId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AgentAutomationPolicySyncResponse> SyncPolicyForAgentAsync(Guid agentId, AgentAutomationPolicySyncRequest request, string? changedBy, string? ipAddress, string correlationId, CancellationToken cancellationToken = default) => throw new NotSupportedException();

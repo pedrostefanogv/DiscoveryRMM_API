@@ -1,5 +1,6 @@
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
+using Discovery.Core.Interfaces.Auth;
 
 namespace Discovery.Core.Interfaces;
 
@@ -19,7 +20,8 @@ public interface IAutomationScriptService
         int limit,
         CancellationToken cancellationToken,
         string? search,
-        AutomationScriptType? scriptType)
+        AutomationScriptType? scriptType,
+        UserScopeAccess? scopeAccess = null)
         => GetListPageAsync(clientId, activeOnly, cursor, limit, cancellationToken);
     Task<AutomationScriptDetailDto?> GetByIdAsync(Guid id, bool includeInactive = false, CancellationToken cancellationToken = default);
     Task<AutomationScriptDetailDto> CreateAsync(CreateAutomationScriptRequest request, string? changedBy, string? ipAddress, string correlationId, CancellationToken cancellationToken = default);

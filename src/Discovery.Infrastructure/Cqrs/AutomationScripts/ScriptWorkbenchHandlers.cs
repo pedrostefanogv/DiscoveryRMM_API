@@ -9,6 +9,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
+using Discovery.Infrastructure.Cqrs.AutomationTasks;
 using Discovery.Infrastructure.Data;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -17,12 +18,26 @@ namespace Discovery.Infrastructure.Cqrs.AutomationScripts;
 
 public sealed class GetAvailableScriptCustomFieldsQueryHandler(
     ICustomFieldService customFieldService,
-    DiscoveryDbContext db) : IRequestHandler<GetAvailableScriptCustomFieldsQuery, Result<CursorPageDto<AvailableScriptCustomFieldDto>>>
+    DiscoveryDbContext db,
+    IAutomationScriptService scriptService,
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo) : IRequestHandler<GetAvailableScriptCustomFieldsQuery, Result<CursorPageDto<AvailableScriptCustomFieldDto>>>
 {
     public async Task<Result<CursorPageDto<AvailableScriptCustomFieldDto>>> Handle(
         GetAvailableScriptCustomFieldsQuery q,
         CancellationToken ct)
     {
+        if (q.ScriptId.HasValue)
+        {
+            var script = await scriptService.GetByIdAsync(q.ScriptId.Value, includeInactive: true, ct);
+            if (script is null)
+                return Result<CursorPageDto<AvailableScriptCustomFieldDto>>.Failure(Error.NotFound($"Script {q.ScriptId} not found"));
+
+            var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+            if (!await AutomationScriptReadAccess.AllowsAsync(access, script.ClientId, siteRepo, ct))
+                return Result<CursorPageDto<AvailableScriptCustomFieldDto>>.Failure(Error.NotFound($"Script {q.ScriptId} not found"));
+        }
+
         var safeLimit = Math.Clamp(q.Limit, 1, 200);
         var defs = await customFieldService.GetDefinitionsAsync(null, includeInactive: false, ct);
         var scriptEligible = defs
@@ -106,10 +121,9 @@ public sealed class GetAvailableScriptCustomFieldsQueryHandler(
 public sealed class GetScriptExecutionHistoryQueryHandler(
     IAutomationScriptService scriptService,
     IAutomationExecutionReportRepository reportRepo,
-    IAgentRepository agentRepo,
     ISiteRepository siteRepo,
-    IScopeContext? scopeContext = null,
-    DiscoveryDbContext? db = null) : IRequestHandler<GetScriptExecutionHistoryQuery, Result<CursorPageDto<ScriptExecutionHistoryItemDto>>>
+    IScopeContext scopeContext,
+    DiscoveryDbContext db) : IRequestHandler<GetScriptExecutionHistoryQuery, Result<CursorPageDto<ScriptExecutionHistoryItemDto>>>
 {
     public async Task<Result<CursorPageDto<ScriptExecutionHistoryItemDto>>> Handle(
         GetScriptExecutionHistoryQuery q,
@@ -119,8 +133,18 @@ public sealed class GetScriptExecutionHistoryQueryHandler(
         if (script is null)
             return Result<CursorPageDto<ScriptExecutionHistoryItemDto>>.Failure(Error.NotFound($"Script {q.ScriptId} not found"));
 
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!await AutomationScriptReadAccess.AllowsAsync(access, script.ClientId, siteRepo, ct))
+            return Result<CursorPageDto<ScriptExecutionHistoryItemDto>>.Failure(Error.NotFound($"Script {q.ScriptId} not found"));
+
+        // Filtra os agentes acessíveis no banco, antes do cursor/Take. O recorte
+        // pós-paginação anterior esvaziava páginas, quebrava hasMore/nextCursor e
+        // deixava passar relatórios de agentes na lixeira quando o lookup vinha vazio.
+        var allowedAgentIds = await AutomationTaskReadAccess.GetAllowedAgentIdsAsync(db, access, ct);
+
         var safeLimit = Math.Clamp(q.Limit, 1, 200);
-        var reports = await reportRepo.GetPageByScriptIdAsync(q.ScriptId, q.Cursor, safeLimit, q.Status, q.Search, ct);
+        var reports = await reportRepo.GetPageByScriptIdAsync(
+            q.ScriptId, q.Cursor, safeLimit, q.Status, q.Search, ct, allowedAgentIds);
         var slice = CursorPaginationHelper.SlicePage(reports, safeLimit);
 
         if (slice.Page.Count == 0)
@@ -129,59 +153,18 @@ public sealed class GetScriptExecutionHistoryQueryHandler(
                 new CursorPageDto<ScriptExecutionHistoryItemDto>([], 0, q.Cursor, null, false, safeLimit));
         }
 
-        UserScopeAccess? access = null;
-        if (scopeContext is not null && scopeContext.UserId.HasValue)
-            access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
-
         var agentIds = slice.Page.Select(r => r.AgentId).Distinct().ToList();
         var agentsById = new Dictionary<Guid, Agent>();
-        var sitesById = new Dictionary<Guid, Site>();
-
-        if (db is not null)
-        {
-            var agentRows = await db.Agents.AsNoTracking()
-                .Where(a => agentIds.Contains(a.Id))
-                .ToListAsync(ct);
-            foreach (var ag in agentRows)
-                agentsById[ag.Id] = ag;
-
-            var siteIds = agentRows.Select(a => a.SiteId).Distinct().ToList();
-            if (siteIds.Count > 0)
-            {
-                var siteRows = await db.Sites.AsNoTracking()
-                    .Where(s => siteIds.Contains(s.Id))
-                    .ToListAsync(ct);
-                foreach (var site in siteRows)
-                    sitesById[site.Id] = site;
-            }
-        }
-        else
-        {
-            foreach (var aid in agentIds)
-            {
-                var ag = await agentRepo.GetByIdAsync(aid);
-                if (ag is not null)
-                {
-                    agentsById[aid] = ag;
-                    if (!sitesById.ContainsKey(ag.SiteId))
-                    {
-                        var site = await siteRepo.GetByIdAsync(ag.SiteId);
-                        if (site is not null) sitesById[ag.SiteId] = site;
-                    }
-                }
-            }
-        }
+        var agentRows = await db.Agents.AsNoTracking()
+            .Where(a => agentIds.Contains(a.Id))
+            .ToListAsync(ct);
+        foreach (var ag in agentRows)
+            agentsById[ag.Id] = ag;
 
         var items = new List<ScriptExecutionHistoryItemDto>(slice.Page.Count);
         foreach (var r in slice.Page)
         {
             agentsById.TryGetValue(r.AgentId, out var ag);
-            if (access is not null && ag is not null)
-            {
-                sitesById.TryGetValue(ag.SiteId, out var site);
-                if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, ag.SiteId))
-                    continue;
-            }
 
             items.Add(new ScriptExecutionHistoryItemDto
             {
@@ -317,7 +300,10 @@ public sealed class GetScriptTestResultQueryHandler(
             return Result<TestAutomationScriptResultDto>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
 
         var (dryRun, payloadScriptId, paramNames) = ParsePayloadMeta(command.Payload);
-        var effectiveScriptId = q.ScriptId ?? payloadScriptId;
+        // O payload é a fonte de verdade (script usado no teste). O query param
+        // só serve de fallback para payloads antigos/sem scriptId, e não pode
+        // sobrescrever os bindings de campos restritos de outro script.
+        var effectiveScriptId = payloadScriptId ?? q.ScriptId;
         var isCompleted = command.Status is CommandStatus.Completed or CommandStatus.Failed or CommandStatus.Cancelled;
 
         var dto = new TestAutomationScriptResultDto

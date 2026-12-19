@@ -30,45 +30,86 @@ internal static class AutomationScriptScopeGuard
     }
 }
 
-public sealed class ListAutomationScriptsQueryHandler(IAutomationScriptService svc) : IRequestHandler<ListAutomationScriptsQuery, Result<CursorPageDto<AutomationScriptSummaryDto>>>
+public sealed class ListAutomationScriptsQueryHandler(IAutomationScriptService svc, IScopeContext scopeContext) : IRequestHandler<ListAutomationScriptsQuery, Result<CursorPageDto<AutomationScriptSummaryDto>>>
 {
     public async Task<Result<CursorPageDto<AutomationScriptSummaryDto>>> Handle(ListAutomationScriptsQuery q, CancellationToken ct)
     {
-        var page = await svc.GetListPageAsync(q.ClientId, q.ActiveOnly, q.Cursor, q.Limit, ct, q.Search, q.ScriptType);
+        // AccessList só garante Automation.View em algum escopo. O recorte é
+        // aplicado no repositório (SQL), antes do cursor/Take.
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        var page = await svc.GetListPageAsync(q.ClientId, q.ActiveOnly, q.Cursor, q.Limit, ct, q.Search, q.ScriptType, access);
         return Result<CursorPageDto<AutomationScriptSummaryDto>>.Success(page);
     }
 }
 
 public sealed class GetAutomationScriptByIdQueryHandler(
     IAutomationScriptService svc,
-    IScopeContext? scopeContext = null) : IRequestHandler<GetAutomationScriptByIdQuery, Result<AutomationScriptDetailDto>>
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo) : IRequestHandler<GetAutomationScriptByIdQuery, Result<AutomationScriptDetailDto>>
 {
     public async Task<Result<AutomationScriptDetailDto>> Handle(GetAutomationScriptByIdQuery q, CancellationToken ct)
     {
         var s = await svc.GetByIdAsync(q.Id, includeInactive: true, ct);
         if (s is null) return Result<AutomationScriptDetailDto>.Failure(Error.NotFound($"Script {q.Id} not found"));
 
-        var denied = await AutomationScriptScopeGuard.CheckClientAccessAsync(scopeContext, ActionType.View, s.ClientId);
-        if (denied is not null && s.ClientId.HasValue)
-            return Result<AutomationScriptDetailDto>.Failure(denied);
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!await AutomationScriptReadAccess.AllowsAsync(access, s.ClientId, siteRepo, ct))
+            return Result<AutomationScriptDetailDto>.Failure(Error.NotFound($"Script {q.Id} not found"));
 
         return Result<AutomationScriptDetailDto>.Success(s);
     }
 }
 
-public sealed class GetAutomationScriptAuditQueryHandler(IAutomationScriptService svc) : IRequestHandler<GetAutomationScriptAuditQuery, Result<IReadOnlyList<AutomationScriptAuditDto>>>
+public sealed class GetAutomationScriptAuditQueryHandler(
+    IAutomationScriptService svc,
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo,
+    IAutomationScriptRepository? scriptRepo = null) : IRequestHandler<GetAutomationScriptAuditQuery, Result<IReadOnlyList<AutomationScriptAuditDto>>>
 {
     public async Task<Result<IReadOnlyList<AutomationScriptAuditDto>>> Handle(GetAutomationScriptAuditQuery q, CancellationToken ct)
     {
+        Guid? scriptClientId;
+        if (scriptRepo is null)
+        {
+            var detail = await svc.GetByIdAsync(q.Id, includeInactive: true, ct);
+            if (detail is null)
+                return Result<IReadOnlyList<AutomationScriptAuditDto>>.Failure(Error.NotFound($"Script {q.Id} not found"));
+            scriptClientId = detail.ClientId;
+        }
+        else
+        {
+            var script = await scriptRepo.GetByIdIncludingDeletedAsync(q.Id);
+            if (script is null)
+                return Result<IReadOnlyList<AutomationScriptAuditDto>>.Failure(Error.NotFound($"Script {q.Id} not found"));
+            scriptClientId = script.ClientId;
+        }
+
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!await AutomationScriptReadAccess.AllowsAsync(access, scriptClientId, siteRepo, ct))
+            return Result<IReadOnlyList<AutomationScriptAuditDto>>.Failure(Error.NotFound($"Script {q.Id} not found"));
+
         var audit = await svc.GetAuditAsync(q.Id, q.Limit, ct);
         return Result<IReadOnlyList<AutomationScriptAuditDto>>.Success(audit);
     }
 }
 
-public sealed class GetAutomationScriptConsumeQueryHandler(IAutomationScriptService svc) : IRequestHandler<GetAutomationScriptConsumeQuery, Result<AutomationScriptConsumeDto>>
+public sealed class GetAutomationScriptConsumeQueryHandler(
+    IAutomationScriptService svc,
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo) : IRequestHandler<GetAutomationScriptConsumeQuery, Result<AutomationScriptConsumeDto>>
 {
     public async Task<Result<AutomationScriptConsumeDto>> Handle(GetAutomationScriptConsumeQuery q, CancellationToken ct)
     {
+        // Verifica antes de consumir: GetConsumePayloadAsync registra um evento
+        // "Consumed" na auditoria e não pode ser chamado para script alheio.
+        var script = await svc.GetByIdAsync(q.Id, includeInactive: true, ct);
+        if (script is null)
+            return Result<AutomationScriptConsumeDto>.Failure(Error.NotFound($"Script {q.Id} not found"));
+
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!await AutomationScriptReadAccess.AllowsAsync(access, script.ClientId, siteRepo, ct))
+            return Result<AutomationScriptConsumeDto>.Failure(Error.NotFound($"Script {q.Id} not found"));
+
         var payload = await svc.GetConsumePayloadAsync(
             q.Id, q.ChangedBy, q.IpAddress, q.CorrelationId ?? "api", ct);
 

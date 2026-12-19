@@ -5,6 +5,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Entities.Identity;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Infrastructure.Cqrs.AutomationScripts;
 using Discovery.Infrastructure.Services;
@@ -238,16 +239,19 @@ public class AutomationAuditEnrichmentTests
         public Task<AutomationScriptDefinition?> GetByIdAsync(Guid id, bool includeInactive = false)
             => Task.FromResult(_items.TryGetValue(id, out var s) && (includeInactive || s.IsActive) ? s : null);
 
+        public Task<AutomationScriptDefinition?> GetByIdIncludingDeletedAsync(Guid id)
+            => Task.FromResult(_items.TryGetValue(id, out var s) ? s : null);
+
         public Task<IReadOnlyDictionary<Guid, string>> GetNamesByIdsAsync(IReadOnlyCollection<Guid> ids)
             => Task.FromResult<IReadOnlyDictionary<Guid, string>>(new Dictionary<Guid, string>());
 
         public Task<IReadOnlyDictionary<Guid, AutomationScriptDefinition>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, bool includeInactive = false)
             => Task.FromResult<IReadOnlyDictionary<Guid, AutomationScriptDefinition>>(new Dictionary<Guid, AutomationScriptDefinition>());
 
-        public Task<IReadOnlyList<AutomationScriptDefinition>> GetListPageAsync(Guid? clientId, bool activeOnly, string? cursor, int limit, string? search = null, AutomationScriptType? scriptType = null)
+        public Task<IReadOnlyList<AutomationScriptDefinition>> GetListPageAsync(Guid? clientId, bool activeOnly, string? cursor, int limit, string? search = null, AutomationScriptType? scriptType = null, UserScopeAccess? scopeAccess = null)
             => Task.FromResult<IReadOnlyList<AutomationScriptDefinition>>([]);
 
-        public Task<int> CountAsync(Guid? clientId, bool activeOnly, string? search = null, AutomationScriptType? scriptType = null)
+        public Task<int> CountAsync(Guid? clientId, bool activeOnly, string? search = null, AutomationScriptType? scriptType = null, UserScopeAccess? scopeAccess = null)
             => Task.FromResult(0);
 
         public Task UpdateAsync(AutomationScriptDefinition script)

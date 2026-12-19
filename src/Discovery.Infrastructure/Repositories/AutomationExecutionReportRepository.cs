@@ -194,7 +194,8 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
         string? cursor,
         int limit,
         AutomationExecutionStatus? status = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedAgentIds = null)
     {
         var safeLimit = Math.Clamp(limit, 1, 200);
         var query = _db.AutomationExecutionReports
@@ -203,6 +204,9 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
 
         if (status.HasValue)
             query = query.Where(x => x.Status == status.Value);
+
+        if (allowedAgentIds is not null)
+            query = query.Where(x => allowedAgentIds.Contains(x.AgentId));
 
         if (CursorPaginationHelper.TryDecodeCreatedAtCursor(cursor, out var cursorCreatedAt, out var cursorId))
         {
@@ -234,7 +238,8 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
         int limit,
         AutomationExecutionStatus? status = null,
         string? agentSearch = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedAgentIds = null)
     {
         var safeLimit = Math.Clamp(limit, 1, 200);
         var query = _db.AutomationExecutionReports
@@ -243,6 +248,9 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
 
         if (status.HasValue)
             query = query.Where(x => x.Status == status.Value);
+
+        if (allowedAgentIds is not null)
+            query = query.Where(x => allowedAgentIds.Contains(x.AgentId));
 
         if (!string.IsNullOrWhiteSpace(agentSearch))
         {

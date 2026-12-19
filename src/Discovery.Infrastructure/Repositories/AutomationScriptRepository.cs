@@ -2,6 +2,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -36,6 +37,10 @@ public class AutomationScriptRepository : IAutomationScriptRepository
 
         return await query.SingleOrDefaultAsync();
     }
+
+    /// <summary>Leitura crua para a auditoria: scripts excluídos mantêm sua trilha.</summary>
+    public async Task<AutomationScriptDefinition?> GetByIdIncludingDeletedAsync(Guid id)
+        => await _db.AutomationScriptDefinitions.AsNoTracking().SingleOrDefaultAsync(script => script.Id == id);
 
     public async Task<IReadOnlyDictionary<Guid, string>> GetNamesByIdsAsync(IReadOnlyCollection<Guid> ids)
     {
@@ -76,10 +81,11 @@ public class AutomationScriptRepository : IAutomationScriptRepository
         string? cursor,
         int limit,
         string? search = null,
-        AutomationScriptType? scriptType = null)
+        AutomationScriptType? scriptType = null,
+        UserScopeAccess? scopeAccess = null)
     {
         var safeLimit = Math.Clamp(limit, 1, 500);
-        var query = BuildScriptQuery(clientId, activeOnly, search, scriptType);
+        var query = await BuildScriptQueryAsync(clientId, activeOnly, search, scriptType, scopeAccess);
 
         if (CursorPaginationHelper.TryDecodeCreatedAtCursor(cursor, out var cursorUpdatedAtUtc, out var cursorId))
         {
@@ -95,11 +101,12 @@ public class AutomationScriptRepository : IAutomationScriptRepository
             .ToListAsync();
     }
 
-    private IQueryable<AutomationScriptDefinition> BuildScriptQuery(
+    private async Task<IQueryable<AutomationScriptDefinition>> BuildScriptQueryAsync(
         Guid? clientId,
         bool activeOnly,
         string? search = null,
-        AutomationScriptType? scriptType = null)
+        AutomationScriptType? scriptType = null,
+        UserScopeAccess? scopeAccess = null)
     {
         var query = _db.AutomationScriptDefinitions
             .AsNoTracking()
@@ -107,6 +114,33 @@ public class AutomationScriptRepository : IAutomationScriptRepository
 
         if (clientId.HasValue)
             query = query.Where(script => script.ClientId == clientId.Value || script.ClientId == null);
+
+        // AccessList só garante Automation.View em ALGUM escopo. O recorte é
+        // feito aqui, no SQL, antes do cursor/Take: scripts globais são
+        // compartilhados por todos os viewers; scripts de cliente são visíveis
+        // pelo próprio cliente ou por qualquer site permitido daquele cliente.
+        if (scopeAccess is not null && !scopeAccess.HasGlobalAccess)
+        {
+            var allowedClientIds = scopeAccess.AllowedClientIds.Distinct().ToArray();
+            var allowedSiteIds = scopeAccess.AllowedSiteIds.Distinct().ToArray();
+            if (allowedClientIds.Length == 0 && allowedSiteIds.Length == 0)
+            {
+                query = query.Where(_ => false);
+            }
+            else
+            {
+                var siteClientIds = allowedSiteIds.Length == 0
+                    ? Array.Empty<Guid>()
+                    : await _db.Sites.AsNoTracking()
+                        .Where(site => allowedSiteIds.Contains(site.Id))
+                        .Select(site => site.ClientId)
+                        .Distinct()
+                        .ToArrayAsync();
+                var effectiveClientIds = allowedClientIds.Concat(siteClientIds).Distinct().ToArray();
+                query = query.Where(script => script.ClientId == null
+                    || (script.ClientId.HasValue && effectiveClientIds.Contains(script.ClientId.Value)));
+            }
+        }
 
         if (activeOnly)
             query = query.Where(script => script.IsActive);
@@ -129,9 +163,10 @@ public class AutomationScriptRepository : IAutomationScriptRepository
         Guid? clientId,
         bool activeOnly,
         string? search = null,
-        AutomationScriptType? scriptType = null)
+        AutomationScriptType? scriptType = null,
+        UserScopeAccess? scopeAccess = null)
     {
-        return await BuildScriptQuery(clientId, activeOnly, search, scriptType).CountAsync();
+        return await (await BuildScriptQueryAsync(clientId, activeOnly, search, scriptType, scopeAccess)).CountAsync();
     }
 
     public async Task UpdateAsync(AutomationScriptDefinition script)

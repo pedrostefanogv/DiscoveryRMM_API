@@ -1,5 +1,6 @@
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Interfaces.Auth;
 
 namespace Discovery.Core.Interfaces;
 
@@ -31,7 +32,8 @@ public interface IAutomationTaskRepository
         bool? isActive,
         string? cursor,
         int limit,
-        bool includeInherited = false);
+        bool includeInherited = false,
+        UserScopeAccess? scopeAccess = null);
     Task<int> CountAsync(
         AppApprovalScopeType? scopeType,
         Guid? scopeId,

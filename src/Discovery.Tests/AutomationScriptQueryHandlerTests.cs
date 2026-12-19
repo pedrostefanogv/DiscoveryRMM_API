@@ -2,8 +2,11 @@ using System.Text.Json;
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AutomationScripts.Queries;
 using Discovery.Core.DTOs;
+using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Cqrs.AutomationScripts;
 using NUnit.Framework;
 
@@ -25,7 +28,7 @@ public class AutomationScriptQueryHandlerTests
     [Test]
     public async Task List_DeveExporCamposDoResumo_SemMetadadosRemovidos()
     {
-        var handler = new ListAutomationScriptsQueryHandler(new FakeAutomationScriptService());
+        var handler = new ListAutomationScriptsQueryHandler(new FakeAutomationScriptService(), new GlobalScopeContext());
 
         var result = await handler.Handle(new ListAutomationScriptsQuery(null, null, 50), CancellationToken.None);
 
@@ -52,7 +55,7 @@ public class AutomationScriptQueryHandlerTests
     public async Task GetById_DeveExporConteudo()
     {
         var service = new FakeAutomationScriptService();
-        var handler = new GetAutomationScriptByIdQueryHandler(service);
+        var handler = new GetAutomationScriptByIdQueryHandler(service, new GlobalScopeContext(), new NoSitesRepo());
 
         var result = await handler.Handle(new GetAutomationScriptByIdQuery(ScriptId), CancellationToken.None);
 
@@ -64,7 +67,7 @@ public class AutomationScriptQueryHandlerTests
     public async Task GetById_DeveAceitarScriptInativo()
     {
         var service = new FakeAutomationScriptService();
-        var handler = new GetAutomationScriptByIdQueryHandler(service);
+        var handler = new GetAutomationScriptByIdQueryHandler(service, new GlobalScopeContext(), new NoSitesRepo());
 
         await handler.Handle(new GetAutomationScriptByIdQuery(ScriptId), CancellationToken.None);
 
@@ -75,7 +78,7 @@ public class AutomationScriptQueryHandlerTests
     [Test]
     public async Task GetById_Desconhecido_DeveRetornarNotFound()
     {
-        var handler = new GetAutomationScriptByIdQueryHandler(new FakeAutomationScriptService());
+        var handler = new GetAutomationScriptByIdQueryHandler(new FakeAutomationScriptService(), new GlobalScopeContext(), new NoSitesRepo());
 
         var result = await handler.Handle(new GetAutomationScriptByIdQuery(Guid.NewGuid()), CancellationToken.None);
 
@@ -86,7 +89,7 @@ public class AutomationScriptQueryHandlerTests
     [Test]
     public async Task GetAudit_DeveRetornarEventos()
     {
-        var handler = new GetAutomationScriptAuditQueryHandler(new FakeAutomationScriptService());
+        var handler = new GetAutomationScriptAuditQueryHandler(new FakeAutomationScriptService(), new GlobalScopeContext(), new NoSitesRepo());
 
         var result = await handler.Handle(new GetAutomationScriptAuditQuery(ScriptId, 50), CancellationToken.None);
 
@@ -99,7 +102,7 @@ public class AutomationScriptQueryHandlerTests
     [Test]
     public async Task Consume_DeveRetornarPayloadComHash()
     {
-        var handler = new GetAutomationScriptConsumeQueryHandler(new FakeAutomationScriptService());
+        var handler = new GetAutomationScriptConsumeQueryHandler(new FakeAutomationScriptService(), new GlobalScopeContext(), new NoSitesRepo());
 
         var result = await handler.Handle(new GetAutomationScriptConsumeQuery(ScriptId), CancellationToken.None);
 
@@ -112,7 +115,7 @@ public class AutomationScriptQueryHandlerTests
     [Test]
     public async Task Consume_Desconhecido_DeveRetornarNotFound()
     {
-        var handler = new GetAutomationScriptConsumeQueryHandler(new FakeAutomationScriptService());
+        var handler = new GetAutomationScriptConsumeQueryHandler(new FakeAutomationScriptService(), new GlobalScopeContext(), new NoSitesRepo());
 
         var result = await handler.Handle(new GetAutomationScriptConsumeQuery(Guid.NewGuid()), CancellationToken.None);
 
@@ -120,13 +123,62 @@ public class AutomationScriptQueryHandlerTests
         Assert.That(result.Errors[0].Code, Is.EqualTo("NotFound"));
     }
 
+    [Test]
+    public async Task GetById_SiteScopedUser_InheritsParentClientScript()
+    {
+        var clientId = Guid.NewGuid(); var siteId = Guid.NewGuid();
+        var service = new FakeAutomationScriptService { DetailClientId = clientId };
+        var scope = new ScopedContext(new UserScopeAccess { AllowedSiteIds = [siteId] });
+        var sites = new NoSitesRepo(new Site { Id = siteId, ClientId = clientId, Name = "Site A" });
+        var handler = new GetAutomationScriptByIdQueryHandler(service, scope, sites);
+
+        var result = await handler.Handle(new GetAutomationScriptByIdQuery(ScriptId), CancellationToken.None);
+
+        Assert.That(result.IsSuccess, Is.True);
+    }
+
+    [Test]
+    public async Task GetById_OtherClientScript_IsNotFound()
+    {
+        var service = new FakeAutomationScriptService { DetailClientId = Guid.NewGuid() };
+        var scope = new ScopedContext(new UserScopeAccess { AllowedClientIds = [Guid.NewGuid()] });
+        var handler = new GetAutomationScriptByIdQueryHandler(service, scope, new NoSitesRepo());
+
+        var result = await handler.Handle(new GetAutomationScriptByIdQuery(ScriptId), CancellationToken.None);
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Errors[0].Code, Is.EqualTo("NotFound"));
+    }
+
+    [Test]
+    public async Task AuditAndConsume_OtherClientScript_AreNotFoundWithoutReadingOrWriting()
+    {
+        var service = new FakeAutomationScriptService { DetailClientId = Guid.NewGuid() };
+        var scope = new ScopedContext(new UserScopeAccess { AllowedClientIds = [Guid.NewGuid()] });
+        var sites = new NoSitesRepo();
+
+        var audit = await new GetAutomationScriptAuditQueryHandler(service, scope, sites)
+            .Handle(new GetAutomationScriptAuditQuery(ScriptId, 50), CancellationToken.None);
+        var consume = await new GetAutomationScriptConsumeQueryHandler(service, scope, sites)
+            .Handle(new GetAutomationScriptConsumeQuery(ScriptId), CancellationToken.None);
+
+        Assert.That(audit.Errors[0].Code, Is.EqualTo("NotFound"));
+        Assert.That(consume.Errors[0].Code, Is.EqualTo("NotFound"));
+        Assert.That(service.AuditCalls, Is.EqualTo(0));
+        Assert.That(service.ConsumeCalls, Is.EqualTo(0));
+    }
+
     private sealed class FakeAutomationScriptService : IAutomationScriptService
     {
         public bool LastIncludeInactive { get; private set; }
+        public Guid? DetailClientId { get; set; }
+        public int AuditCalls { get; private set; }
+        public int ConsumeCalls { get; private set; }
 
-        private static AutomationScriptDetailDto Detail() => new()
+        private AutomationScriptDetailDto Detail() => new()
         {
             Id = ScriptId,
+            ClientId = DetailClientId,
             Name = "Coletar ID do AnyDesk",
             Summary = "Coleta o ID do AnyDesk",
             ScriptType = AutomationScriptType.PowerShell,
@@ -168,6 +220,7 @@ public class AutomationScriptQueryHandlerTests
         public Task<IReadOnlyList<AutomationScriptAuditDto>> GetAuditAsync(
             Guid id, int limit = 100, CancellationToken cancellationToken = default)
         {
+            AuditCalls++;
             if (id != ScriptId)
                 return Task.FromResult<IReadOnlyList<AutomationScriptAuditDto>>([]);
 
@@ -189,6 +242,7 @@ public class AutomationScriptQueryHandlerTests
         public Task<AutomationScriptConsumeDto?> GetConsumePayloadAsync(
             Guid id, string? changedBy, string? ipAddress, string correlationId, CancellationToken cancellationToken = default)
         {
+            ConsumeCalls++;
             if (id != ScriptId)
                 return Task.FromResult<AutomationScriptConsumeDto?>(null);
 
@@ -205,5 +259,39 @@ public class AutomationScriptQueryHandlerTests
                 ContentHashSha256 = detail.ContentHashSha256
             });
         }
+    }
+
+    private sealed class GlobalScopeContext : IScopeContext
+    {
+        public Guid? UserId => ScriptId;
+        public Guid? ResolvedClientId { get; set; }
+        public Guid? ResolvedSiteId { get; set; }
+        public Task<UserScopeAccess> GetAccessAsync(ResourceType resource, ActionType action)
+            => Task.FromResult(new UserScopeAccess { HasGlobalAccess = true });
+        public Task<bool> HasGlobalAccessAsync(ResourceType resource, ActionType action) => Task.FromResult(true);
+        public void SetUserId(Guid id) { }
+    }
+
+    private sealed class ScopedContext(UserScopeAccess access) : IScopeContext
+    {
+        public Guid? UserId => ScriptId;
+        public Guid? ResolvedClientId { get; set; }
+        public Guid? ResolvedSiteId { get; set; }
+        public Task<UserScopeAccess> GetAccessAsync(ResourceType resource, ActionType action) => Task.FromResult(access);
+        public Task<bool> HasGlobalAccessAsync(ResourceType resource, ActionType action) => Task.FromResult(access.HasGlobalAccess);
+        public void SetUserId(Guid id) { }
+    }
+
+    private sealed class NoSitesRepo(params Site[] sites) : ISiteRepository
+    {
+        public Task<Discovery.Core.Entities.Site?> GetByIdAsync(Guid id) => Task.FromResult<Discovery.Core.Entities.Site?>(null);
+        public Task<IEnumerable<Discovery.Core.Entities.Site>> GetByIdsAsync(IEnumerable<Guid> siteIds, bool includeInactive = false)
+            => Task.FromResult<IEnumerable<Discovery.Core.Entities.Site>>(sites.Where(s => siteIds.Contains(s.Id)));
+        public Task<IEnumerable<Discovery.Core.Entities.Site>> GetByClientIdAsync(Guid clientId, bool includeInactive = false) => throw new NotSupportedException();
+        public Task<IEnumerable<Discovery.Core.Entities.Site>> GetByClientIdsAsync(IEnumerable<Guid> clientIds, bool includeInactive = false) => throw new NotSupportedException();
+        public Task<IEnumerable<Discovery.Core.Entities.Site>> GetAllAsync(bool includeInactive = false) => throw new NotSupportedException();
+        public Task<Discovery.Core.Entities.Site> CreateAsync(Discovery.Core.Entities.Site site) => throw new NotSupportedException();
+        public Task UpdateAsync(Discovery.Core.Entities.Site site) => throw new NotSupportedException();
+        public Task DeleteAsync(Guid id) => throw new NotSupportedException();
     }
 }

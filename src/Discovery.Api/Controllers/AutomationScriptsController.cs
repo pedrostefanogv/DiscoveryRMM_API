@@ -6,6 +6,9 @@ using Discovery.Core.Cqrs.AutomationScripts.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
+using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
+using Discovery.Infrastructure.Cqrs.AutomationScripts;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
 
@@ -15,7 +18,11 @@ namespace Discovery.Api.Controllers;
 
 [ApiController]
 [Route("api/v{version:apiVersion}/automation/scripts")]
-public class AutomationScriptsController(IMediator mediator) : ControllerBase
+public class AutomationScriptsController(
+    IMediator mediator,
+    IScopeContext scopeContext,
+    IAutomationScriptService scriptService,
+    ISiteRepository siteRepo) : ControllerBase
 {
     [HttpGet]
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
@@ -65,6 +72,11 @@ public class AutomationScriptsController(IMediator mediator) : ControllerBase
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetCustomFields(Guid id)
     {
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        var script = await scriptService.GetByIdAsync(id, includeInactive: true);
+        if (script is null || !await AutomationScriptReadAccess.AllowsAsync(access, script.ClientId, siteRepo))
+            return NotFound();
+
         var result = await mediator.Send(new ListCustomFieldsQuery(null, false, null, id));
         return result.ToActionResult();
     }

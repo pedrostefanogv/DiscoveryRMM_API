@@ -6,6 +6,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 
 namespace Discovery.Infrastructure.Services;
@@ -49,11 +50,12 @@ public class AutomationScriptService : IAutomationScriptService
         int limit,
         CancellationToken cancellationToken,
         string? search,
-        AutomationScriptType? scriptType)
+        AutomationScriptType? scriptType,
+        UserScopeAccess? scopeAccess = null)
     {
         _ = cancellationToken;
         var safeLimit = Math.Clamp(limit, 1, 200);
-        var items = await _scriptRepository.GetListPageAsync(clientId, activeOnly, cursor, safeLimit, search, scriptType);
+        var items = await _scriptRepository.GetListPageAsync(clientId, activeOnly, cursor, safeLimit, search, scriptType, scopeAccess);
         var slice = CursorPaginationHelper.SlicePage<AutomationScriptDefinition>(items, safeLimit);
         var pageItems = slice.Page.Select(ToSummaryDto).ToList();
         return new CursorPageDto<AutomationScriptSummaryDto>(

@@ -5,6 +5,9 @@ using Discovery.Core.Cqrs.CustomFields.Queries;
 using Discovery.Core.Cqrs.AutomationTasks.Queries;
 using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
+using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
+using Discovery.Infrastructure.Cqrs.AutomationTasks;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
 
@@ -14,7 +17,11 @@ namespace Discovery.Api.Controllers;
 
 [ApiController]
 [Route("api/v{version:apiVersion}/automation/tasks")]
-public class AutomationTasksController(IMediator mediator) : ControllerBase
+public class AutomationTasksController(
+    IMediator mediator,
+    IScopeContext scopeContext,
+    IAutomationTaskService taskService,
+    ISiteRepository siteRepo) : ControllerBase
 {
     [HttpGet]
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
@@ -106,6 +113,11 @@ public class AutomationTasksController(IMediator mediator) : ControllerBase
     [RequirePermission(ResourceType.Automation, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetCustomFields(Guid id)
     {
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        var task = await taskService.GetByIdAsync(id, includeInactive: true);
+        if (task is null || !await AutomationTaskReadAccess.AllowsAsync(access, task, siteRepo))
+            return NotFound();
+
         var result = await mediator.Send(new ListCustomFieldsQuery(null, false, id, null));
         return result.ToActionResult();
     }

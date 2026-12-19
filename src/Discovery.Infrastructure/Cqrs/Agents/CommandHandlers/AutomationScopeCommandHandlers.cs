@@ -48,7 +48,7 @@ internal static class AutomationScopeValidation
 }
 
 /// <summary>Escopo resolvido: nome ("client"/"site"), id e agentes candidatos.</summary>
-internal sealed record AutomationScopeTarget(string Name, Guid Id, IReadOnlyList<Agent> Agents);
+internal sealed record AutomationScopeTarget(string Name, Guid Id, Guid ClientId, IReadOnlyList<Agent> Agents);
 
 internal static class AutomationScopeResolver
 {
@@ -72,7 +72,7 @@ internal static class AutomationScopeResolver
                 return (null, ownershipError);
 
             var agents = await agentRepo.GetBySiteIdAsync(siteId.Value);
-            return (new AutomationScopeTarget("site", siteId.Value, agents.ToList()), null);
+            return (new AutomationScopeTarget("site", siteId.Value, site!.ClientId, agents.ToList()), null);
         }
 
         var client = await clientRepo.GetByIdAsync(clientId!.Value);
@@ -80,7 +80,7 @@ internal static class AutomationScopeResolver
             return (null, Error.NotFound("Client not found."));
 
         var clientAgents = await agentRepo.GetByClientIdAsync(clientId.Value);
-        return (new AutomationScopeTarget("client", clientId.Value, clientAgents.ToList()), null);
+        return (new AutomationScopeTarget("client", clientId.Value, clientId.Value, clientAgents.ToList()), null);
     }
 }
 
@@ -257,13 +257,16 @@ public sealed class RunAutomationTaskForScopeCommandHandler(
         if (task is null)
             return Result<AutomationScopeDispatchResultDto>.Failure(Error.NotFound("Automation task not found or inactive."));
 
+        if (!AutomationExecutionScopeGuard.TaskBelongsToClient(task, scope!.ClientId))
+            return Result<AutomationScopeDispatchResultDto>.Failure(Error.Forbidden("A tarefa não pertence ao cliente do escopo informado."));
+
         AgentCommand template;
         try
         {
             // O payload (conteúdo do script, switches silenciosos do winget/choco)
             // é independente do agente: resolve uma vez e reaproveita no lote.
             template = await RunAutomationTaskCommandHandler.BuildAgentCommandFromTaskAsync(
-                Guid.Empty, task, scriptService, appPackageRepo, ct);
+                Guid.Empty, task, scriptService, appPackageRepo, ct, scope.ClientId);
         }
         catch (InvalidOperationException ex)
         {
@@ -316,6 +319,9 @@ public sealed class RunAutomationScriptForScopeCommandHandler(
         var script = await scriptService.GetByIdAsync(cmd.ScriptId, includeInactive: false, ct);
         if (script is null)
             return Result<AutomationScopeDispatchResultDto>.Failure(Error.NotFound("Automation script not found or inactive."));
+
+        if (!AutomationExecutionScopeGuard.ScriptBelongsToClient(script, scope!.ClientId))
+            return Result<AutomationScopeDispatchResultDto>.Failure(Error.Forbidden("O script não pertence ao cliente do escopo informado."));
 
         ResolvedScriptParameters resolved;
         try

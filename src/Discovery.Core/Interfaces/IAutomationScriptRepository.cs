@@ -1,5 +1,6 @@
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Interfaces.Auth;
 
 namespace Discovery.Core.Interfaces;
 
@@ -7,6 +8,7 @@ public interface IAutomationScriptRepository
 {
     Task<AutomationScriptDefinition> CreateAsync(AutomationScriptDefinition script);
     Task<AutomationScriptDefinition?> GetByIdAsync(Guid id, bool includeInactive = false);
+    Task<AutomationScriptDefinition?> GetByIdIncludingDeletedAsync(Guid id);
 
     /// <summary>
     /// Nomes por id numa única consulta (projeção leve, inclui inativos).
@@ -27,12 +29,14 @@ public interface IAutomationScriptRepository
         string? cursor,
         int limit,
         string? search = null,
-        AutomationScriptType? scriptType = null);
+        AutomationScriptType? scriptType = null,
+        UserScopeAccess? scopeAccess = null);
     Task<int> CountAsync(
         Guid? clientId,
         bool activeOnly,
         string? search = null,
-        AutomationScriptType? scriptType = null);
+        AutomationScriptType? scriptType = null,
+        UserScopeAccess? scopeAccess = null);
     Task UpdateAsync(AutomationScriptDefinition script);
     Task DeleteAsync(Guid id);
 }

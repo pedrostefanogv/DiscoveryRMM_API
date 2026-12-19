@@ -2,6 +2,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -77,12 +78,13 @@ public class AutomationTaskRepository : IAutomationTaskRepository
         bool? isActive,
         string? cursor,
         int limit,
-        bool includeInherited = false)
+        bool includeInherited = false,
+        UserScopeAccess? scopeAccess = null)
     {
         var safeLimit = Math.Clamp(limit, 1, 500);
         var query = await BuildTaskQueryAsync(
             scopeType, scopeId, activeOnly, deletedOnly, includeDeleted,
-            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, includeInherited);
+            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, includeInherited, scopeAccess);
 
         if (CursorPaginationHelper.TryDecodeCreatedAtCursor(cursor, out var cursorUpdatedAtUtc, out var cursorId))
         {
@@ -112,7 +114,8 @@ public class AutomationTaskRepository : IAutomationTaskRepository
         IReadOnlyList<AutomationTaskActionType>? actionTypes,
         IReadOnlyList<string>? triggers,
         bool? isActive,
-        bool includeInherited)
+        bool includeInherited,
+        UserScopeAccess? scopeAccess = null)
     {
         var query = _db.AutomationTaskDefinitions.AsNoTracking().AsQueryable();
 
@@ -132,47 +135,51 @@ public class AutomationTaskRepository : IAutomationTaskRepository
             if (effectiveAgentId.HasValue)
             {
                 var targetAgentId = effectiveAgentId.Value;
-                var resolvedSiteId = effectiveSiteId;
-                if (!resolvedSiteId.HasValue)
-                {
-                    resolvedSiteId = await _db.Agents.AsNoTracking()
-                        .Where(a => a.Id == targetAgentId)
-                        .Select(a => (Guid?)a.SiteId)
-                        .FirstOrDefaultAsync();
-                }
+                // A hierarquia vem do banco (Agente → Site → Cliente). Nunca do
+                // clientId/siteId crus da query: um alvo divergente não pode
+                // acrescentar outro cliente ao includeInherited.
+                var resolved = await _db.Agents.AsNoTracking()
+                    .Where(a => a.Id == targetAgentId)
+                    .Join(
+                        _db.Sites.AsNoTracking(),
+                        a => a.SiteId,
+                        s => s.Id,
+                        (a, s) => new { SiteId = s.Id, s.ClientId })
+                    .FirstOrDefaultAsync();
 
-                var resolvedClientId = effectiveClientId;
-                if (!resolvedClientId.HasValue && resolvedSiteId.HasValue)
+                if (resolved is null)
                 {
-                    var sId = resolvedSiteId.Value;
-                    resolvedClientId = await _db.Sites.AsNoTracking()
-                        .Where(s => s.Id == sId)
-                        .Select(s => (Guid?)s.ClientId)
-                        .FirstOrDefaultAsync();
+                    query = query.Where(_ => false);
                 }
-
-                query = query.Where(t =>
-                    t.ScopeType == AppApprovalScopeType.Global
-                    || (resolvedClientId.HasValue && t.ScopeType == AppApprovalScopeType.Client && t.ClientId == resolvedClientId.Value)
-                    || (resolvedSiteId.HasValue && t.ScopeType == AppApprovalScopeType.Site && t.SiteId == resolvedSiteId.Value)
-                    || (t.ScopeType == AppApprovalScopeType.Agent && t.AgentId == targetAgentId));
+                else
+                {
+                    query = query.Where(t =>
+                        t.ScopeType == AppApprovalScopeType.Global
+                        || (t.ScopeType == AppApprovalScopeType.Client && t.ClientId == resolved.ClientId)
+                        || (t.ScopeType == AppApprovalScopeType.Site && t.SiteId == resolved.SiteId)
+                        || (t.ScopeType == AppApprovalScopeType.Agent && t.AgentId == targetAgentId));
+                }
             }
             else if (effectiveSiteId.HasValue)
             {
                 var targetSiteId = effectiveSiteId.Value;
-                var resolvedClientId = effectiveClientId;
+                var resolvedClientId = await _db.Sites.AsNoTracking()
+                    .Where(s => s.Id == targetSiteId)
+                    .Select(s => (Guid?)s.ClientId)
+                    .FirstOrDefaultAsync();
+
                 if (!resolvedClientId.HasValue)
                 {
-                    resolvedClientId = await _db.Sites.AsNoTracking()
-                        .Where(s => s.Id == targetSiteId)
-                        .Select(s => (Guid?)s.ClientId)
-                        .FirstOrDefaultAsync();
+                    query = query.Where(_ => false);
                 }
-
-                query = query.Where(t =>
-                    t.ScopeType == AppApprovalScopeType.Global
-                    || (resolvedClientId.HasValue && t.ScopeType == AppApprovalScopeType.Client && t.ClientId == resolvedClientId.Value)
-                    || (t.ScopeType == AppApprovalScopeType.Site && t.SiteId == targetSiteId));
+                else
+                {
+                    var resolvedClientForSite = resolvedClientId.Value;
+                    query = query.Where(t =>
+                        t.ScopeType == AppApprovalScopeType.Global
+                        || (t.ScopeType == AppApprovalScopeType.Client && t.ClientId == resolvedClientForSite)
+                        || (t.ScopeType == AppApprovalScopeType.Site && t.SiteId == targetSiteId));
+                }
             }
             else if (effectiveClientId.HasValue)
             {
@@ -250,6 +257,48 @@ public class AutomationTaskRepository : IAutomationTaskRepository
             {
                 var targetClientId = effectiveClientId.Value;
                 query = query.Where(t => t.ClientId == targetClientId);
+            }
+        }
+
+        // Recorte por Automation.View (AccessList): a checagem do controller só
+        // garante que o usuário tem a permissão em ALGUM escopo. O filtro entra
+        // antes de cursor/ordenação/Take para não vazar nem a contagem da página.
+        if (scopeAccess is not null && !scopeAccess.HasGlobalAccess)
+        {
+            var allowedClientIds = scopeAccess.AllowedClientIds.Distinct().ToArray();
+            var allowedSiteIds = scopeAccess.AllowedSiteIds.Distinct().ToArray();
+
+            if (allowedClientIds.Length == 0 && allowedSiteIds.Length == 0)
+            {
+                query = query.Where(_ => false);
+            }
+            else
+            {
+                // Um grant de site só pode revelar tasks de CLIENTE do cliente pai
+                // desse site; não pode liberar os outros sites do mesmo cliente.
+                var clientIdsFromAllowedSites = await _db.Sites.AsNoTracking()
+                    .Where(site => allowedSiteIds.Contains(site.Id))
+                    .Select(site => site.ClientId)
+                    .Distinct()
+                    .ToArrayAsync();
+                var allowedClientIdsForClientTasks = allowedClientIds
+                    .Concat(clientIdsFromAllowedSites)
+                    .Distinct()
+                    .ToArray();
+
+                query = query.Where(t =>
+                    t.ScopeType == AppApprovalScopeType.Global
+                    || (t.ScopeType == AppApprovalScopeType.Client && t.ClientId.HasValue
+                        && allowedClientIdsForClientTasks.Contains(t.ClientId.Value))
+                    || (t.ScopeType == AppApprovalScopeType.Site && t.SiteId.HasValue
+                        && (allowedSiteIds.Contains(t.SiteId.Value)
+                            || _db.Sites.Any(site => site.Id == t.SiteId.Value
+                                && allowedClientIds.Contains(site.ClientId))))
+                    || (t.ScopeType == AppApprovalScopeType.Agent && t.AgentId.HasValue
+                        && _db.Agents.IgnoreQueryFilters().Any(agent => agent.Id == t.AgentId.Value
+                            && (allowedSiteIds.Contains(agent.SiteId)
+                                || _db.Sites.Any(site => site.Id == agent.SiteId
+                                    && allowedClientIds.Contains(site.ClientId))))));
             }
         }
 

@@ -71,7 +71,8 @@ public class AppStoreUpdateIntentTests
             bool includeDeleted, string? search, Guid? clientId, Guid? siteId, Guid? agentId,
             IReadOnlyList<AppApprovalScopeType>? scopeTypes,
             IReadOnlyList<AutomationTaskActionType>? actionTypes,
-            IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit, bool includeInherited = false)
+            IReadOnlyList<string>? triggers, bool? isActive, string? cursor, int limit, bool includeInherited = false,
+            Discovery.Core.Interfaces.Auth.UserScopeAccess? scopeAccess = null)
         {
             // Respeita apenas os filtros que o serviço usa de verdade.
             var query = Tasks.AsEnumerable();

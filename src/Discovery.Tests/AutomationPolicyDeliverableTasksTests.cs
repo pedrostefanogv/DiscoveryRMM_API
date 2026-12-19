@@ -91,4 +91,30 @@ public class AutomationPolicyDeliverableTasksTests
 
         Assert.That(result, Has.Count.EqualTo(2));
     }
+
+    [Test]
+    public void RemoveRunScriptDeOutroClienteNaEntregaDaPolicy()
+    {
+        var scriptId = Guid.NewGuid(); var clientA = Guid.NewGuid(); var clientB = Guid.NewGuid();
+        var script = Script(scriptId); script.ClientId = clientB;
+        var scripts = new Dictionary<Guid, AutomationScriptDefinition> { [scriptId] = script };
+
+        var result = AutomationTaskService.FilterDeliverableTasks([ScriptTask(scriptId)], scripts, clientA);
+
+        Assert.That(result, Is.Empty);
+    }
+
+    [Test]
+    public void MantemScriptGlobalEDoMesmoClienteNaEntregaDaPolicy()
+    {
+        var globalId = Guid.NewGuid(); var ownId = Guid.NewGuid(); var clientA = Guid.NewGuid();
+        var global = Script(globalId);
+        var own = Script(ownId); own.ClientId = clientA;
+        var scripts = new Dictionary<Guid, AutomationScriptDefinition> { [globalId] = global, [ownId] = own };
+
+        var result = AutomationTaskService.FilterDeliverableTasks(
+            [ScriptTask(globalId), ScriptTask(ownId)], scripts, clientA);
+
+        Assert.That(result, Has.Count.EqualTo(2));
+    }
 }

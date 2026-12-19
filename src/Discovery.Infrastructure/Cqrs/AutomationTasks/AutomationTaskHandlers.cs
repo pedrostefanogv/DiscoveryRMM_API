@@ -82,10 +82,14 @@ internal static class AutomationTaskScopeGuard
         => ResolveAndCheckScopeAccessAsync(scopeContext, null, null, action, scopeType, scopeId, resolvedClientId, resolvedSiteId);
 }
 
-public sealed class ListAutomationTasksQueryHandler(IAutomationTaskService svc) : IRequestHandler<ListAutomationTasksQuery, Result<CursorPageDto<AutomationTaskSummaryDto>>>
+public sealed class ListAutomationTasksQueryHandler(IAutomationTaskService svc, IScopeContext scopeContext) : IRequestHandler<ListAutomationTasksQuery, Result<CursorPageDto<AutomationTaskSummaryDto>>>
 {
     public async Task<Result<CursorPageDto<AutomationTaskSummaryDto>>> Handle(ListAutomationTasksQuery q, CancellationToken ct)
     {
+        // AccessList só garante a permissão em algum escopo; o recorte efetivo
+        // (incluindo herança Global → Cliente → Site → Agente) é aplicado no SQL.
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+
         // Escopo livre: quando scopeType/scopeId não forem informados, clientId pode
         // refinar tanto por escopo Client quanto apenas como filtro de coluna.
         var page = await svc.GetListPageAsync(
@@ -96,26 +100,48 @@ public sealed class ListAutomationTasksQueryHandler(IAutomationTaskService svc) 
             siteId: q.SiteId, agentId: q.AgentId,
             scopeTypes: q.ScopeTypes, actionTypes: q.ActionTypes, labels: q.Labels,
             triggers: q.Triggers, isActive: q.IsActive,
-            q.Cursor, q.Limit, ct, q.IncludeInherited);
+            q.Cursor, q.Limit, ct, q.IncludeInherited, access);
 
         return Result<CursorPageDto<AutomationTaskSummaryDto>>.Success(page);
     }
 }
 
-public sealed class GetAutomationTaskByIdQueryHandler(IAutomationTaskService svc) : IRequestHandler<GetAutomationTaskByIdQuery, Result<AutomationTaskDetailDto>>
+public sealed class GetAutomationTaskByIdQueryHandler(
+    IAutomationTaskService svc,
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo) : IRequestHandler<GetAutomationTaskByIdQuery, Result<AutomationTaskDetailDto>>
 {
     public async Task<Result<AutomationTaskDetailDto>> Handle(GetAutomationTaskByIdQuery q, CancellationToken ct)
     {
         var t = await svc.GetByIdAsync(q.Id, false, ct);
         if (t is null) return Result<AutomationTaskDetailDto>.Failure(Error.NotFound($"Task {q.Id} not found"));
+
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!await AutomationTaskReadAccess.AllowsAsync(access, t, siteRepo, ct))
+            return Result<AutomationTaskDetailDto>.Failure(Error.NotFound($"Task {q.Id} not found"));
+
         return Result<AutomationTaskDetailDto>.Success(t);
     }
 }
 
-public sealed class GetAutomationTaskAuditQueryHandler(IAutomationTaskService svc) : IRequestHandler<GetAutomationTaskAuditQuery, Result<IReadOnlyList<AutomationTaskAuditDto>>>
+public sealed class GetAutomationTaskAuditQueryHandler(
+    IAutomationTaskService svc,
+    IAutomationTaskRepository taskRepo,
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo,
+    IAgentRepository agentRepo) : IRequestHandler<GetAutomationTaskAuditQuery, Result<IReadOnlyList<AutomationTaskAuditDto>>>
 {
     public async Task<Result<IReadOnlyList<AutomationTaskAuditDto>>> Handle(GetAutomationTaskAuditQuery q, CancellationToken ct)
     {
+        // Obtém também tasks soft-deleted (o menu de auditoria existe na lixeira).
+        var task = await taskRepo.GetByIdIncludingDeletedAsync(q.Id, includeInactive: true);
+        if (task is null)
+            return Result<IReadOnlyList<AutomationTaskAuditDto>>.Failure(Error.NotFound($"Task {q.Id} not found"));
+
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!await AutomationTaskReadAccess.AllowsAsync(access, task, siteRepo, agentRepo, ct))
+            return Result<IReadOnlyList<AutomationTaskAuditDto>>.Failure(Error.NotFound($"Task {q.Id} not found"));
+
         var audit = await svc.GetAuditAsync(q.Id, q.Limit, ct);
         return Result<IReadOnlyList<AutomationTaskAuditDto>>.Success(audit);
     }
@@ -124,7 +150,9 @@ public sealed class GetAutomationTaskAuditQueryHandler(IAutomationTaskService sv
 public sealed class GetAutomationTaskExecutionsQueryHandler(
     IAutomationTaskService taskService,
     IAutomationExecutionReportRepository reportRepo,
-    DiscoveryDbContext? db = null) : IRequestHandler<GetAutomationTaskExecutionsQuery, Result<CursorPageDto<AutomationTaskExecutionDto>>>
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo,
+    DiscoveryDbContext db) : IRequestHandler<GetAutomationTaskExecutionsQuery, Result<CursorPageDto<AutomationTaskExecutionDto>>>
 {
     public async Task<Result<CursorPageDto<AutomationTaskExecutionDto>>> Handle(GetAutomationTaskExecutionsQuery q, CancellationToken ct)
     {
@@ -132,12 +160,22 @@ public sealed class GetAutomationTaskExecutionsQueryHandler(
         if (task is null)
             return Result<CursorPageDto<AutomationTaskExecutionDto>>.Failure(Error.NotFound($"Task {q.Id} not found"));
 
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!await AutomationTaskReadAccess.AllowsAsync(access, task, siteRepo, ct))
+            return Result<CursorPageDto<AutomationTaskExecutionDto>>.Failure(Error.NotFound($"Task {q.Id} not found"));
+
+        // Uma task Global/Cliente pode ter executado em sites fora do recorte do
+        // usuário. O filtro entra no banco antes do cursor/Take para preservar a
+        // paginação e não expor hostnames de outros tenants.
+        var allowedAgentIds = await AutomationTaskReadAccess.GetAllowedAgentIdsAsync(db, access, ct);
+
         var safeLimit = Math.Clamp(q.Limit, 1, 200);
-        var items = await reportRepo.GetPageByTaskIdAsync(q.Id, q.Cursor, safeLimit, q.Status, ct);
+        var items = await reportRepo.GetPageByTaskIdAsync(
+            q.Id, q.Cursor, safeLimit, q.Status, ct, allowedAgentIds);
         var slice = CursorPaginationHelper.SlicePage(items, safeLimit);
 
         var hostnamesById = new Dictionary<Guid, string>();
-        if (db is not null && slice.Page.Count > 0)
+        if (slice.Page.Count > 0)
         {
             var agentIds = slice.Page.Select(e => e.AgentId).Distinct().ToList();
             var rows = await db.Agents.AsNoTracking()
@@ -226,11 +264,21 @@ public sealed class GetAutomationTaskExecutionsQueryHandler(
 }
 
 public sealed class PreviewAutomationTaskTargetsQueryHandler(
-    IAutomationTaskService svc) : IRequestHandler<PreviewAutomationTaskTargetsQuery, Result<AutomationTaskTargetPreviewPageDto>>
+    IAutomationTaskService svc,
+    IScopeContext scopeContext,
+    ISiteRepository siteRepo) : IRequestHandler<PreviewAutomationTaskTargetsQuery, Result<AutomationTaskTargetPreviewPageDto>>
 {
     public async Task<Result<AutomationTaskTargetPreviewPageDto>> Handle(PreviewAutomationTaskTargetsQuery q, CancellationToken ct)
     {
-        var page = await svc.PreviewTargetAgentsAsync(q.Id, q.Limit, q.Offset, ct);
+        var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
+        if (!access.HasGlobalAccess)
+        {
+            var task = await svc.GetByIdAsync(q.Id, includeInactive: true, ct);
+            if (task is null || !await AutomationTaskReadAccess.AllowsAsync(access, task, siteRepo, ct))
+                return Result<AutomationTaskTargetPreviewPageDto>.Failure(Error.NotFound($"Task {q.Id} not found"));
+        }
+
+        var page = await svc.PreviewTargetAgentsAsync(q.Id, q.Limit, q.Offset, ct, access);
         if (page is null)
             return Result<AutomationTaskTargetPreviewPageDto>.Failure(Error.NotFound($"Task {q.Id} not found"));
 

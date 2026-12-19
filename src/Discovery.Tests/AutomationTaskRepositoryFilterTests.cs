@@ -1,8 +1,11 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Interfaces.Auth;
+using Discovery.Infrastructure.Cqrs.AutomationTasks;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -36,7 +39,8 @@ public class AutomationTaskRepositoryFilterTests
             foreach (var entityType in typeof(AutomationTaskDefinition).Assembly.GetTypes()
                          .Where(type => type.IsClass && type.Namespace is not null
                              && type.Namespace.StartsWith("Discovery.Core.Entities", StringComparison.Ordinal))
-                         .Where(type => type != typeof(AutomationTaskDefinition) && type != typeof(Site) && type != typeof(Agent)))
+                             .Where(type => type != typeof(AutomationTaskDefinition) && type != typeof(Site)
+                                 && type != typeof(Agent) && type != typeof(AutomationExecutionReport)))
             {
                 modelBuilder.Ignore(entityType);
             }
@@ -44,6 +48,7 @@ public class AutomationTaskRepositoryFilterTests
             modelBuilder.Entity<AutomationTaskDefinition>(entity => entity.HasKey(t => t.Id));
             modelBuilder.Entity<Site>(entity => entity.HasKey(s => s.Id));
             modelBuilder.Entity<Agent>(entity => entity.HasKey(a => a.Id));
+            modelBuilder.Entity<AutomationExecutionReport>(entity => entity.HasKey(r => r.Id));
         }
     }
 
@@ -331,5 +336,243 @@ public class AutomationTaskRepositoryFilterTests
             cursor: null, limit: 50, includeInherited: false);
 
         Assert.That(result.Select(t => t.Name), Is.EquivalentTo(new[] { "SiteA1Task" }));
+    }
+
+    [Test]
+    public async Task ViewScope_ClientGrant_ReturnsGlobalOwnClientSitesAndAgentsOnly()
+    {
+        await using var db = NewDb();
+        var repo = new AutomationTaskRepository(db);
+        var clientA = Guid.NewGuid();
+        var clientB = Guid.NewGuid();
+        var siteA = Guid.NewGuid();
+        var siteB = Guid.NewGuid();
+        var agentA = Guid.NewGuid();
+        var agentB = Guid.NewGuid();
+        db.Sites.AddRange(
+            new Site { Id = siteA, ClientId = clientA, Name = "SiteA" },
+            new Site { Id = siteB, ClientId = clientB, Name = "SiteB" });
+        db.Agents.AddRange(
+            new Agent { Id = agentA, SiteId = siteA, Hostname = "A1" },
+            new Agent { Id = agentB, SiteId = siteB, Hostname = "B1" });
+        await db.SaveChangesAsync();
+
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "Global", ScopeType = AppApprovalScopeType.Global, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "ClientA", ScopeType = AppApprovalScopeType.Client, ClientId = clientA, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "ClientB", ScopeType = AppApprovalScopeType.Client, ClientId = clientB, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "SiteA", ScopeType = AppApprovalScopeType.Site, SiteId = siteA, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "SiteB", ScopeType = AppApprovalScopeType.Site, SiteId = siteB, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "AgentA", ScopeType = AppApprovalScopeType.Agent, AgentId = agentA, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "AgentB", ScopeType = AppApprovalScopeType.Agent, AgentId = agentB, IsActive = true });
+
+        var result = await repo.GetListPageAsync(
+            scopeType: null, scopeId: null, activeOnly: false, deletedOnly: false,
+            includeDeleted: false, search: null, clientId: null, siteId: null, agentId: null,
+            scopeTypes: null, actionTypes: null, triggers: null, isActive: null,
+            cursor: null, limit: 50, includeInherited: false,
+            scopeAccess: new UserScopeAccess { AllowedClientIds = [clientA] });
+
+        Assert.That(result.Select(t => t.Name), Is.EquivalentTo(new[]
+        {
+            "Global", "ClientA", "SiteA", "AgentA"
+        }));
+    }
+
+    [Test]
+    public async Task ViewScope_SiteGrant_IncludesParentClientTasksButNotSiblingSites()
+    {
+        await using var db = NewDb();
+        var repo = new AutomationTaskRepository(db);
+        var clientA = Guid.NewGuid();
+        var siteA1 = Guid.NewGuid();
+        var siteA2 = Guid.NewGuid();
+        var agentA1 = Guid.NewGuid();
+        var agentA2 = Guid.NewGuid();
+        db.Sites.AddRange(
+            new Site { Id = siteA1, ClientId = clientA, Name = "SiteA1" },
+            new Site { Id = siteA2, ClientId = clientA, Name = "SiteA2" });
+        db.Agents.AddRange(
+            new Agent { Id = agentA1, SiteId = siteA1, Hostname = "A1" },
+            new Agent { Id = agentA2, SiteId = siteA2, Hostname = "A2" });
+        await db.SaveChangesAsync();
+
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "Global", ScopeType = AppApprovalScopeType.Global, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "ClientA", ScopeType = AppApprovalScopeType.Client, ClientId = clientA, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "SiteA1", ScopeType = AppApprovalScopeType.Site, SiteId = siteA1, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "SiteA2", ScopeType = AppApprovalScopeType.Site, SiteId = siteA2, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "AgentA1", ScopeType = AppApprovalScopeType.Agent, AgentId = agentA1, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "AgentA2", ScopeType = AppApprovalScopeType.Agent, AgentId = agentA2, IsActive = true });
+
+        var result = await repo.GetListPageAsync(
+            scopeType: null, scopeId: null, activeOnly: false, deletedOnly: false,
+            includeDeleted: false, search: null, clientId: null, siteId: null, agentId: null,
+            scopeTypes: null, actionTypes: null, triggers: null, isActive: null,
+            cursor: null, limit: 50, includeInherited: false,
+            scopeAccess: new UserScopeAccess { AllowedSiteIds = [siteA1] });
+
+        Assert.That(result.Select(t => t.Name), Is.EquivalentTo(new[]
+        {
+            "Global", "ClientA", "SiteA1", "AgentA1"
+        }));
+    }
+
+    [Test]
+    public async Task ViewScope_GlobalAndEmptyAccess_AreRespectivelyUnrestrictedAndFailClosed()
+    {
+        await using var db = NewDb();
+        var repo = new AutomationTaskRepository(db);
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "Global", ScopeType = AppApprovalScopeType.Global, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "ClientOther", ScopeType = AppApprovalScopeType.Client, ClientId = Guid.NewGuid(), IsActive = true });
+
+        var global = await repo.GetListPageAsync(
+            null, null, false, false, false, null, null, null, null, null, null, null, null,
+            null, 50, scopeAccess: new UserScopeAccess { HasGlobalAccess = true });
+        var empty = await repo.GetListPageAsync(
+            null, null, false, false, false, null, null, null, null, null, null, null, null,
+            null, 50, scopeAccess: new UserScopeAccess());
+
+        Assert.That(global.Select(t => t.Name), Is.EquivalentTo(new[] { "Global", "ClientOther" }));
+        Assert.That(empty, Is.Empty);
+    }
+
+    [Test]
+    public async Task ViewScope_FiltersBeforeTakeSoDeniedRowsDoNotConsumeThePage()
+    {
+        await using var db = NewDb();
+        var repo = new AutomationTaskRepository(db);
+        var clientA = Guid.NewGuid();
+        var clientB = Guid.NewGuid();
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "Denied1", ScopeType = AppApprovalScopeType.Client, ClientId = clientB, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "Denied2", ScopeType = AppApprovalScopeType.Client, ClientId = clientB, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "Allowed", ScopeType = AppApprovalScopeType.Client, ClientId = clientA, IsActive = true });
+
+        var result = await repo.GetListPageAsync(
+            null, null, false, false, false, null, null, null, null, null, null, null, null,
+            null, 1, scopeAccess: new UserScopeAccess { AllowedClientIds = [clientA] });
+
+        Assert.That(result.Select(t => t.Name), Is.EquivalentTo(new[] { "Allowed" }));
+        Assert.That(result, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task ScopeFilter_SiteInherited_ResolvesClientFromSiteAndIgnoresSpoofedClientId()
+    {
+        await using var db = NewDb();
+        var repo = new AutomationTaskRepository(db);
+        var clientA = Guid.NewGuid();
+        var clientB = Guid.NewGuid();
+        var siteA = Guid.NewGuid();
+        var siteB = Guid.NewGuid();
+        db.Sites.AddRange(
+            new Site { Id = siteA, ClientId = clientA, Name = "SiteA" },
+            new Site { Id = siteB, ClientId = clientB, Name = "SiteB" });
+        await db.SaveChangesAsync();
+
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "Global", ScopeType = AppApprovalScopeType.Global, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "ClientA", ScopeType = AppApprovalScopeType.Client, ClientId = clientA, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "ClientB", ScopeType = AppApprovalScopeType.Client, ClientId = clientB, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "SiteA", ScopeType = AppApprovalScopeType.Site, SiteId = siteA, IsActive = true });
+        await repo.CreateAsync(new AutomationTaskDefinition { Name = "SiteB", ScopeType = AppApprovalScopeType.Site, SiteId = siteB, IsActive = true });
+
+        var result = await repo.GetListPageAsync(
+            scopeType: AppApprovalScopeType.Site, scopeId: siteA,
+            activeOnly: false, deletedOnly: false, includeDeleted: false,
+            search: null, clientId: clientB, siteId: siteA, agentId: null,
+            scopeTypes: null, actionTypes: null, triggers: null, isActive: null,
+            cursor: null, limit: 50, includeInherited: true);
+
+        Assert.That(result.Select(t => t.Name), Is.EquivalentTo(new[] { "Global", "ClientA", "SiteA" }));
+    }
+
+    [Test]
+    public async Task ReadAccess_SiteGrant_AllowsOwnSiteParentClientAndGlobalButNotSiblingSite()
+    {
+        await using var db = NewDb();
+        var clientA = Guid.NewGuid();
+        var clientB = Guid.NewGuid();
+        var siteA1 = Guid.NewGuid();
+        var siteA2 = Guid.NewGuid();
+        var siteB = Guid.NewGuid();
+        db.Sites.AddRange(
+            new Site { Id = siteA1, ClientId = clientA, Name = "SiteA1" },
+            new Site { Id = siteA2, ClientId = clientA, Name = "SiteA2" },
+            new Site { Id = siteB, ClientId = clientB, Name = "SiteB" });
+        await db.SaveChangesAsync();
+
+        var access = new UserScopeAccess { AllowedSiteIds = [siteA1] };
+        var siteRepo = new SiteRepository(db);
+        AutomationTaskSummaryDto Dto(AppApprovalScopeType type, Guid? clientId = null, Guid? siteId = null) => new()
+        {
+            ScopeType = type,
+            ScopeId = siteId ?? clientId,
+            ScopeClientId = clientId,
+            ScopeSiteId = siteId,
+        };
+
+        Assert.That(await AutomationTaskReadAccess.AllowsAsync(access, Dto(AppApprovalScopeType.Global), siteRepo), Is.True);
+        Assert.That(await AutomationTaskReadAccess.AllowsAsync(access, Dto(AppApprovalScopeType.Client, clientId: clientA), siteRepo), Is.True);
+        Assert.That(await AutomationTaskReadAccess.AllowsAsync(access, Dto(AppApprovalScopeType.Site, clientId: clientA, siteId: siteA1), siteRepo), Is.True);
+        Assert.That(await AutomationTaskReadAccess.AllowsAsync(access, Dto(AppApprovalScopeType.Agent, clientId: clientA, siteId: siteA1), siteRepo), Is.True);
+        Assert.That(await AutomationTaskReadAccess.AllowsAsync(access, Dto(AppApprovalScopeType.Site, clientId: clientA, siteId: siteA2), siteRepo), Is.False);
+        Assert.That(await AutomationTaskReadAccess.AllowsAsync(access, Dto(AppApprovalScopeType.Client, clientId: clientB), siteRepo), Is.False);
+    }
+
+    [Test]
+    public async Task AllowedAgentIds_ClientGrantCoversSitesOfClient_SiteGrantCoversOnlyItself()
+    {
+        await using var db = NewDb();
+        var clientA = Guid.NewGuid();
+        var clientB = Guid.NewGuid();
+        var siteA1 = Guid.NewGuid();
+        var siteA2 = Guid.NewGuid();
+        var siteB1 = Guid.NewGuid();
+        var agentA1 = Guid.NewGuid();
+        var agentA2 = Guid.NewGuid();
+        var agentB1 = Guid.NewGuid();
+        db.Sites.AddRange(
+            new Site { Id = siteA1, ClientId = clientA, Name = "SiteA1" },
+            new Site { Id = siteA2, ClientId = clientA, Name = "SiteA2" },
+            new Site { Id = siteB1, ClientId = clientB, Name = "SiteB1" });
+        db.Agents.AddRange(
+            new Agent { Id = agentA1, SiteId = siteA1, Hostname = "A1" },
+            new Agent { Id = agentA2, SiteId = siteA2, Hostname = "A2" },
+            new Agent { Id = agentB1, SiteId = siteB1, Hostname = "B1" });
+        await db.SaveChangesAsync();
+
+        var clientAccess = await AutomationTaskReadAccess.GetAllowedAgentIdsAsync(
+            db, new UserScopeAccess { AllowedClientIds = [clientA] });
+        var siteAccess = await AutomationTaskReadAccess.GetAllowedAgentIdsAsync(
+            db, new UserScopeAccess { AllowedSiteIds = [siteA1] });
+        var globalAccess = await AutomationTaskReadAccess.GetAllowedAgentIdsAsync(
+            db, new UserScopeAccess { HasGlobalAccess = true });
+        var emptyAccess = await AutomationTaskReadAccess.GetAllowedAgentIdsAsync(
+            db, new UserScopeAccess());
+
+        Assert.That(clientAccess, Is.EquivalentTo(new[] { agentA1, agentA2 }));
+        Assert.That(siteAccess, Is.EquivalentTo(new[] { agentA1 }));
+        Assert.That(globalAccess, Is.Null);
+        Assert.That(emptyAccess, Is.Empty);
+    }
+
+    [Test]
+    public async Task ExecutionReportPage_AllowedAgentsFilterRunsBeforeTake()
+    {
+        await using var db = NewDb();
+        var taskId = Guid.NewGuid();
+        var allowedAgent = Guid.NewGuid();
+        var deniedAgent = Guid.NewGuid();
+        db.AutomationExecutionReports.AddRange(
+            new AutomationExecutionReport { Id = Guid.NewGuid(), TaskId = taskId, AgentId = deniedAgent },
+            new AutomationExecutionReport { Id = Guid.NewGuid(), TaskId = taskId, AgentId = deniedAgent },
+            new AutomationExecutionReport { Id = Guid.NewGuid(), TaskId = taskId, AgentId = allowedAgent });
+        await db.SaveChangesAsync();
+        var repo = new AutomationExecutionReportRepository(db, null!, null!, null!);
+
+        var result = await repo.GetPageByTaskIdAsync(
+            taskId, cursor: null, limit: 1, status: null,
+            allowedAgentIds: [allowedAgent]);
+
+        Assert.That(result.Select(r => r.AgentId), Is.EquivalentTo(new[] { allowedAgent }));
+        Assert.That(result, Has.Count.EqualTo(1));
     }
 }

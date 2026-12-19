@@ -125,6 +125,7 @@ public class AutomationOperationsController(IMediator mediator) : ControllerBase
             {
                 "NotFound" => NotFound(new { error = errors[0].Message }),
                 "Conflict" => Conflict(new { error = errors[0].Message }),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
                 _ => BadRequest(new { error = errors[0].Message })
             });
     }

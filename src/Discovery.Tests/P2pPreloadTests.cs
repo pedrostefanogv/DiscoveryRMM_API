@@ -7,6 +7,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services;
@@ -70,13 +71,20 @@ public class P2pPreloadTests
     public async Task RequestP2pPreloadHandler_EnrichesCustomPackageMetadata()
     {
         var agentId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
         var dispatchedList = new List<AgentCommand>();
 
         var agentRepo = StubProxy<IAgentRepository>.Create(method => method.Name switch
         {
-            nameof(IAgentRepository.GetByIdAsync) => Task.FromResult<Agent?>(new Agent { Id = agentId, Hostname = "PC-01", SiteId = Guid.NewGuid() }),
+            nameof(IAgentRepository.GetByIdAsync) => Task.FromResult<Agent?>(new Agent { Id = agentId, Hostname = "PC-01", SiteId = siteId }),
             _ => throw new NotImplementedException(method.Name)
         });
+        var siteRepo = StubProxy<ISiteRepository>.Create(method => method.Name switch
+        {
+            nameof(ISiteRepository.GetByIdAsync) => Task.FromResult<Site?>(new Site { Id = siteId, ClientId = Guid.NewGuid(), Name = "Matriz" }),
+            _ => throw new NotImplementedException(method.Name)
+        });
+        var scope = new F02ScopeContextStub(new UserScopeAccess { HasGlobalAccess = true });
 
         var dispatcher = StubProxy<IAgentCommandDispatcher>.Create((method, args) =>
         {
@@ -105,7 +113,7 @@ public class P2pPreloadTests
             _ => throw new NotImplementedException(method.Name)
         });
 
-        var handler = new RequestP2pPreloadCommandHandler(agentRepo, dispatcher, appRepo);
+        var handler = new RequestP2pPreloadCommandHandler(agentRepo, dispatcher, siteRepo, scope, appRepo);
         var result = await handler.Handle(new RequestP2pPreloadCommand(
             agentId,
             [new PreloadPackageRequest("erp-setup", "UpdateOrInstallPackage", "custom", null, Force: true)],
@@ -531,6 +539,63 @@ public class P2pPreloadTests
         var delRes = await delHandler.Handle(new DeleteP2pPreloadCampaignCommand(campId), CancellationToken.None);
         Assert.That(delRes.IsSuccess, Is.True);
         Assert.That(db.P2pPreloadCampaigns.Any(c => c.Id == campId), Is.False);
+    }
+
+    [Test]
+    public async Task P2pSaveAsCampaign_AgentIds_OnlyPersistsAccessibleAgents()
+    {
+        var dbOpts = new DbContextOptionsBuilder<DiscoveryDbContext>()
+            .UseInMemoryDatabase($"p2p-campaign-scope-{Guid.NewGuid():N}").Options;
+        await using var db = new P2pTestDbContext(dbOpts);
+        var clientA = Guid.NewGuid(); var clientB = Guid.NewGuid();
+        var siteA = Guid.NewGuid(); var siteB = Guid.NewGuid();
+        var agentA = new Agent { Id = Guid.NewGuid(), SiteId = siteA, Hostname = "PC-A", Status = AgentStatus.Online };
+        var agentB = new Agent { Id = Guid.NewGuid(), SiteId = siteB, Hostname = "PC-B", Status = AgentStatus.Online };
+        var agentRepo = StubProxy<IAgentRepository>.Create(method => method.Name switch
+        {
+            nameof(IAgentRepository.GetByIdsAsync) => Task.FromResult<IReadOnlyList<Agent>>([agentA, agentB]),
+            _ => throw new NotImplementedException(method.Name)
+        });
+        var siteRepo = StubProxy<ISiteRepository>.Create((method, args) => method.Name switch
+        {
+            nameof(ISiteRepository.GetByIdAsync) => Task.FromResult<Site?>(
+                (Guid)args![0]! == siteA
+                    ? new Site { Id = siteA, ClientId = clientA, Name = "A" }
+                    : (Guid)args![0]! == siteB
+                        ? new Site { Id = siteB, ClientId = clientB, Name = "B" }
+                        : null),
+            _ => throw new NotImplementedException(method.Name)
+        });
+        var dispatched = new List<AgentCommand>();
+        var dispatcher = StubProxy<IAgentCommandDispatcher>.Create((method, args) =>
+        {
+            if (method.Name == nameof(IAgentCommandDispatcher.DispatchAsync))
+            {
+                var cmd = (AgentCommand)args![0]!;
+                dispatched.Add(cmd);
+                return Task.FromResult(cmd);
+            }
+            throw new NotImplementedException(method.Name);
+        });
+        var monitor = new StaticOptionsMonitor<NatsCommandRedeliveryOptions>(new NatsCommandRedeliveryOptions { Enabled = true });
+        var handler = new RequestP2pPreloadForScopeCommandHandler(
+            agentRepo, siteRepo, F02NullProxy<IClientRepository>.Create(),
+            F02NullProxy<IAgentLabelRepository>.Create(), dispatcher,
+            F02NullProxy<IAppPackageRepository>.Create(), monitor,
+            scopeContext: new F02ScopeContextStub(new UserScopeAccess { AllowedClientIds = [clientA] }),
+            db: db);
+
+        var result = await handler.Handle(new RequestP2pPreloadForScopeCommand(
+            null, null, [agentA.Id, agentB.Id], null, null,
+            [new PreloadPackageRequest("7zip.7zip", "InstallPackage", "winget")],
+            "preload", SaveAsCampaign: true, CampaignName: "Seleção A"), CancellationToken.None);
+
+        Assert.That(result.IsSuccess, Is.True, result.Errors.FirstOrDefault()?.Message);
+        Assert.That(dispatched.Select(c => c.AgentId), Is.EquivalentTo(new[] { agentA.Id }));
+        var campaign = db.P2pPreloadCampaigns.Single();
+        Assert.That(campaign.ClientId, Is.Null);
+        Assert.That(campaign.SiteId, Is.Null);
+        Assert.That(JsonSerializer.Deserialize<List<Guid>>(campaign.AgentIdsJson!), Is.EquivalentTo(new[] { agentA.Id }));
     }
 
     private sealed class P2pTestDbContext(DbContextOptions<DiscoveryDbContext> options) : DiscoveryDbContext(options)

@@ -36,8 +36,19 @@ public sealed class RunAutomationTaskCommandHandler(
 
         var task = await taskService.GetByIdAsync(cmd.TaskId, includeInactive: false, ct);
         if (task is null) return Result<AutomationExecutionDto>.Failure(Error.NotFound("Automation task not found or inactive."));
+        if (!AutomationExecutionScopeGuard.TaskBelongsToClient(task, site?.ClientId ?? Guid.Empty))
+            return Result<AutomationExecutionDto>.Failure(Error.Forbidden("A tarefa não pertence ao cliente deste agente."));
 
-        var command = await BuildAgentCommandFromTaskAsync(cmd.AgentId, task, scriptService, appPackageRepo, ct);
+        AgentCommand command;
+        try
+        {
+            command = await BuildAgentCommandFromTaskAsync(cmd.AgentId, task, scriptService, appPackageRepo, ct, site?.ClientId ?? Guid.Empty);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Result<AutomationExecutionDto>.Failure(Error.Validation("task", ex.Message));
+        }
+
         var created = await dispatcher.DispatchAsync(command, ct);
         await CreateReportAsync(reportRepo, created, task.Id, task.ScriptId, AutomationExecutionSourceType.RunNow,
             new { mode = "task-run-now", actionType = task.ActionType.ToString() }, cmd.CorrelationId);
@@ -45,11 +56,11 @@ public sealed class RunAutomationTaskCommandHandler(
         return Result<AutomationExecutionDto>.Success(new AutomationExecutionDto(created.Id, created.Status.ToString(), created.CreatedAt));
     }
 
-    internal static async Task<AgentCommand> BuildAgentCommandFromTaskAsync(Guid agentId, AutomationTaskDetailDto task, IAutomationScriptService scriptService, IAppPackageRepository appPackageRepo, CancellationToken ct)
+    internal static async Task<AgentCommand> BuildAgentCommandFromTaskAsync(Guid agentId, AutomationTaskDetailDto task, IAutomationScriptService scriptService, IAppPackageRepository appPackageRepo, CancellationToken ct, Guid? targetClientId = null)
     {
         return task.ActionType switch
         {
-            AutomationTaskActionType.RunScript => await BuildRunScriptCommandAsync(agentId, task, scriptService),
+            AutomationTaskActionType.RunScript => await BuildRunScriptCommandAsync(agentId, task, scriptService, targetClientId),
             AutomationTaskActionType.InstallPackage => await BuildPackageCommandAsync(agentId, task, appPackageRepo, "install", ct),
             AutomationTaskActionType.UpdatePackage => await BuildPackageCommandAsync(agentId, task, appPackageRepo, "update", ct),
             AutomationTaskActionType.RemovePackage => await BuildPackageCommandAsync(agentId, task, appPackageRepo, "remove", ct),
@@ -59,11 +70,16 @@ public sealed class RunAutomationTaskCommandHandler(
         };
     }
 
-    private static async Task<AgentCommand> BuildRunScriptCommandAsync(Guid agentId, AutomationTaskDetailDto task, IAutomationScriptService scriptService)
+    private static async Task<AgentCommand> BuildRunScriptCommandAsync(Guid agentId, AutomationTaskDetailDto task, IAutomationScriptService scriptService, Guid? targetClientId)
     {
         if (!task.ScriptId.HasValue) throw new InvalidOperationException("Automation task has no ScriptId.");
         var script = await scriptService.GetByIdAsync(task.ScriptId.Value, includeInactive: false);
         if (script is null) throw new InvalidOperationException("Referenced automation script not found or inactive.");
+        // Task legada pode apontar para script de outro cliente (o hardening de
+        // escrita bloqueia novos vínculos, mas dados antigos precisam ser barrados
+        // também no run-now). Script global é compartilhado.
+        if (targetClientId.HasValue && script.ClientId.HasValue && script.ClientId.Value != targetClientId.Value)
+            throw new InvalidOperationException("O script selecionado pertence a outro cliente.");
 
         var resolved = ScriptParameterValidator.ResolveExecutionParameters(
             script.Parameters.Where(p => !p.Required || !string.IsNullOrEmpty(p.DefaultValue)).ToList(),
@@ -248,6 +264,8 @@ public sealed class RunAutomationScriptCommandHandler(
 
         var script = await scriptService.GetByIdAsync(cmd.ScriptId, includeInactive: false, ct);
         if (script is null) return Result<AutomationExecutionDto>.Failure(Error.NotFound("Automation script not found or inactive."));
+        if (!AutomationExecutionScopeGuard.ScriptBelongsToClient(script, site?.ClientId ?? Guid.Empty))
+            return Result<AutomationExecutionDto>.Failure(Error.Forbidden("O script não pertence ao cliente deste agente."));
 
         ResolvedScriptParameters resolved;
         try

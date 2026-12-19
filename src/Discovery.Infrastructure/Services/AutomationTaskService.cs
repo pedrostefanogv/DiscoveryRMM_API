@@ -6,7 +6,9 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
+using Discovery.Infrastructure.Cqrs.AutomationTasks;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -87,7 +89,8 @@ public class AutomationTaskService : IAutomationTaskService
         string? cursor,
         int limit,
         CancellationToken cancellationToken = default,
-        bool includeInherited = false)
+        bool includeInherited = false,
+        UserScopeAccess? scopeAccess = null)
     {
         _ = cancellationToken;
         var safeLimit = Math.Clamp(limit, 1, 200);
@@ -101,7 +104,7 @@ public class AutomationTaskService : IAutomationTaskService
 
         var items = await _taskRepository.GetListPageAsync(
             scopeType, scopeId, activeOnly, deletedOnly, includeDeleted,
-            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, cursor, fetchLimit, includeInherited);
+            search, clientId, siteId, agentId, scopeTypes, actionTypes, triggers, isActive, cursor, fetchLimit, includeInherited, scopeAccess);
 
         var filteredItems = labels is { Count: > 0 }
             ? items.Where(task => MatchesTaskLabels(task, labels)).ToList()
@@ -196,6 +199,7 @@ public class AutomationTaskService : IAutomationTaskService
         await ValidateTaskKeyAsync(task);
         ValidateTask(task);
         await ValidateScopeTargetExistsAsync(task);
+        await ValidateScriptOwnershipAsync(task);
 
         var created = await _taskRepository.CreateAsync(task);
         var newSnapshot = BuildAuditSnapshot(created);
@@ -314,6 +318,7 @@ public class AutomationTaskService : IAutomationTaskService
         await ValidateTaskKeyAsync(existing);
         ValidateTask(existing);
         await ValidateScopeTargetExistsAsync(existing, previousScope);
+        await ValidateScriptOwnershipAsync(existing);
 
         await _taskRepository.UpdateAsync(existing);
 
@@ -481,7 +486,8 @@ public class AutomationTaskService : IAutomationTaskService
         Guid taskId,
         int limit = 50,
         int offset = 0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        UserScopeAccess? viewAccess = null)
     {
         _ = cancellationToken;
 
@@ -497,6 +503,25 @@ public class AutomationTaskService : IAutomationTaskService
             .Select(group => group.First())
             .OrderBy(agent => agent.Hostname)
             .ToList();
+
+        // Uma task Global/Cliente herda para vários escopos; o preview não pode
+        // enumerar agentes de sites fora do Automation.View do usuário.
+        if (viewAccess is not null && !viewAccess.HasGlobalAccess)
+        {
+            var allowedSiteIds = new HashSet<Guid>(viewAccess.AllowedSiteIds);
+            if (viewAccess.AllowedClientIds.Count > 0)
+            {
+                foreach (var site in await _siteRepository.GetByClientIdsAsync(
+                    viewAccess.AllowedClientIds, includeInactive: true))
+                {
+                    allowedSiteIds.Add(site.Id);
+                }
+            }
+
+            candidates = candidates
+                .Where(agent => allowedSiteIds.Contains(agent.SiteId))
+                .ToList();
+        }
 
         var includeTags = ParseTags(task.IncludeTagsJson);
         var excludeTags = ParseTags(task.ExcludeTagsJson);
@@ -565,7 +590,7 @@ public class AutomationTaskService : IAutomationTaskService
         // Tarefas RunScript sem script entregável (inativo/excluído) saem da policy,
         // e os scripts restantes são carregados uma única vez: entram no fingerprint
         // (versão + hash do conteúdo) e são reutilizados na montagem dos DTOs.
-        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks);
+        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId);
         var policyKey = BuildPolicyKey(applicable, scriptsById);
         var fingerprint = ComputeHash(policyKey);
         var policyUpToDate = !string.IsNullOrWhiteSpace(request.KnownPolicyFingerprint)
@@ -669,10 +694,10 @@ public class AutomationTaskService : IAutomationTaskService
     /// só não é entregue enquanto o script não voltar a ficar ativo.
     /// </summary>
     private async Task<(List<AutomationTaskDefinition> Tasks, IReadOnlyDictionary<Guid, AutomationScriptDefinition> Scripts)>
-        LoadDeliverablePolicyInputsAsync(IReadOnlyList<AutomationTaskDefinition> applicable)
+        LoadDeliverablePolicyInputsAsync(IReadOnlyList<AutomationTaskDefinition> applicable, Guid agentClientId)
     {
         var scriptsById = await LoadScriptsForTasksAsync(applicable);
-        return (FilterDeliverableTasks(applicable, scriptsById), scriptsById);
+        return (FilterDeliverableTasks(applicable, scriptsById, agentClientId), scriptsById);
     }
 
     /// <summary>
@@ -681,10 +706,21 @@ public class AutomationTaskService : IAutomationTaskService
     /// </summary>
     internal static List<AutomationTaskDefinition> FilterDeliverableTasks(
         IReadOnlyList<AutomationTaskDefinition> tasks,
-        IReadOnlyDictionary<Guid, AutomationScriptDefinition> scriptsById)
+        IReadOnlyDictionary<Guid, AutomationScriptDefinition> scriptsById,
+        Guid? agentClientId = null)
         => tasks
-            .Where(task => !(task.ActionType == AutomationTaskActionType.RunScript
-                && (!task.ScriptId.HasValue || !scriptsById.ContainsKey(task.ScriptId.Value))))
+            .Where(task =>
+            {
+                if (task.ActionType != AutomationTaskActionType.RunScript)
+                    return true;
+                if (!task.ScriptId.HasValue || !scriptsById.TryGetValue(task.ScriptId.Value, out var script))
+                    return false;
+                // Vínculo legado cross-tenant não pode ser entregue ao policy-sync.
+                // Script global continua compartilhado.
+                return !agentClientId.HasValue
+                    || !script.ClientId.HasValue
+                    || script.ClientId == agentClientId.Value;
+            })
             .ToList();
 
     private async Task<IReadOnlyDictionary<Guid, AutomationScriptDefinition>> LoadScriptsForTasksAsync(
@@ -792,7 +828,7 @@ public class AutomationTaskService : IAutomationTaskService
         // A prévia usa o MESMO fingerprint do sync (mesma lista de tarefas
         // entregáveis): para isso precisa dos scripts (versão + hash entram na
         // chave) — aqui sem trafegar conteúdo ao browser.
-        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks);
+        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId);
         var taskDtos = await BuildTaskPolicyDtosAsync(applicable, includeScriptContent: false, scriptsById);
         var fingerprint = ComputeHash(BuildPolicyKey(applicable, scriptsById));
 
@@ -961,23 +997,15 @@ public class AutomationTaskService : IAutomationTaskService
         HashSet<string> labelSet)
     {
         var agentIds = Cqrs.Agents.CommandHandlers.P2pCampaignHelper.DeserializeGuidList(c.AgentIdsJson);
-        bool scopeMatch;
-        if (agentIds.Count > 0)
-        {
-            scopeMatch = agentIds.Contains(agent.Id);
-        }
-        else if (c.SiteId.HasValue)
-        {
-            scopeMatch = c.SiteId.Value == site.Id;
-        }
-        else if (c.ClientId.HasValue)
-        {
+        // Todos os campos de escopo são restritivos (AND): uma campanha com
+        // ClientId/SiteId definidos não pode ser ampliada por AgentIds de outro
+        // tenant. Campanhas explícitas por agente (criadas pelo hardening) têm
+        // ClientId/SiteId nulos e passam a exigir apenas a lista de IDs.
+        bool scopeMatch = !c.SiteId.HasValue || c.SiteId.Value == site.Id;
+        if (scopeMatch && c.ClientId.HasValue)
             scopeMatch = c.ClientId.Value == site.ClientId;
-        }
-        else
-        {
-            scopeMatch = true; // Global
-        }
+        if (scopeMatch && agentIds.Count > 0)
+            scopeMatch = agentIds.Contains(agent.Id);
 
         if (!scopeMatch) return false;
 
@@ -1132,8 +1160,8 @@ public class AutomationTaskService : IAutomationTaskService
     public async Task<string> GetPolicyFingerprintForAgentAsync(Guid agentId, CancellationToken cancellationToken = default)
     {
         _ = cancellationToken;
-        var (_, _, applicableTasks) = await ResolveApplicablePolicyTasksAsync(agentId);
-        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks);
+        var (_, site, applicableTasks) = await ResolveApplicablePolicyTasksAsync(agentId);
+        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId);
         var policyKey = BuildPolicyKey(applicable, scriptsById);
         return ComputeHash(policyKey);
     }
@@ -1197,6 +1225,49 @@ public class AutomationTaskService : IAutomationTaskService
                     throw new InvalidOperationException("CommandPayload is required for CustomCommand action.");
                 break;
         }
+    }
+
+    /// <summary>
+    /// Task de cliente/site/agente só pode referenciar script global ou do mesmo
+    /// cliente. Sem isso o policy-sync entregava o conteúdo de scripts de outro
+    /// tenant aos agentes do cliente da task. Defesa de objeto, além do escopo
+    /// do ator que criou a task.
+    /// </summary>
+    private async Task ValidateScriptOwnershipAsync(AutomationTaskDefinition task)
+    {
+        if (task.ActionType != AutomationTaskActionType.RunScript || !task.ScriptId.HasValue)
+            return;
+
+        var script = await _scriptRepository.GetByIdAsync(task.ScriptId.Value, includeInactive: false);
+        if (script?.ClientId is null)
+            return; // script global é compartilhado (ou já será recusado por ValidateActionPayloadAsync)
+
+        if (task.ScopeType == AppApprovalScopeType.Global)
+            throw new InvalidOperationException("O script selecionado pertence a outro cliente.");
+
+        Guid? taskClientId = null;
+        switch (task.ScopeType)
+        {
+            case AppApprovalScopeType.Client:
+                taskClientId = task.ClientId;
+                break;
+            case AppApprovalScopeType.Site when task.SiteId.HasValue:
+                taskClientId = (await _siteRepository.GetByIdAsync(task.SiteId.Value))?.ClientId;
+                break;
+            case AppApprovalScopeType.Agent when task.AgentId.HasValue:
+                var agent = await _agentRepository.GetByIdAsync(task.AgentId.Value);
+                if (agent is not null)
+                    taskClientId = (await _siteRepository.GetByIdAsync(agent.SiteId))?.ClientId;
+                break;
+        }
+
+        // Alvo legado (site/agente na lixeira) pode não resolver mais o cliente;
+        // não bloqueia edição de uma task antiga nesse alvo já inacessível.
+        if (taskClientId is null)
+            return;
+
+        if (taskClientId != script.ClientId)
+            throw new InvalidOperationException("O script selecionado pertence a outro cliente.");
     }
 
     /// <summary>
@@ -1751,7 +1822,10 @@ public class AutomationTaskService : IAutomationTaskService
         var sites = new Dictionary<Guid, Site>();
         if (siteIds.Count > 0)
         {
-            foreach (var site in await _siteRepository.GetByIdsAsync(siteIds))
+            // includeInactive: os campos ScopeSiteId/ScopeClientId são usados como
+            // fonte de identidade de escopo na leitura e na execução; site inativo
+            // não pode apagar a visibilidade do escopo de uma task/agente ativo.
+            foreach (var site in await _siteRepository.GetByIdsAsync(siteIds, includeInactive: true))
                 sites[site.Id] = site;
         }
 

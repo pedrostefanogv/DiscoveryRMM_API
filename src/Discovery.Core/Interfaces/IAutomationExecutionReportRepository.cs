@@ -33,7 +33,8 @@ public interface IAutomationExecutionReportRepository
         string? cursor,
         int limit,
         AutomationExecutionStatus? status = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedAgentIds = null)
         => GetByTaskIdAsync(taskId, limit);
     Task<IReadOnlyList<AutomationExecutionReport>> GetByScriptIdAsync(Guid scriptId, int limit = 100)
         => Task.FromResult<IReadOnlyList<AutomationExecutionReport>>([]);
@@ -43,7 +44,8 @@ public interface IAutomationExecutionReportRepository
         int limit,
         AutomationExecutionStatus? status = null,
         string? agentSearch = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedAgentIds = null)
         => GetByScriptIdAsync(scriptId, limit);
     Task UpdateAckAsync(Guid commandId, Guid? taskId, Guid? scriptId, string? ackMetadataJson, DateTime acknowledgedAt, string? correlationId);
     Task UpdateResultAsync(Guid commandId, Guid? taskId, Guid? scriptId, bool success, int? exitCode, string? errorMessage, string? resultMetadataJson, DateTime resultReceivedAt, string? correlationId);
