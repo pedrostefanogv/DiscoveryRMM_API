@@ -86,6 +86,9 @@ public class AgentInstallScriptTests
             Assert.That(script, Does.Contain("function Restart-InstallElevated"));
             Assert.That(script, Does.Contain("-Verb RunAs"));
             Assert.That(script, Does.Contain($"$script:InstallScriptUrl = '{ServerUrl}/api/v1/agent-install/install.ps1'"));
+            Assert.That(script, Does.Contain("VerboseLog = [bool]$selectedVerboseLog"));
+            // O PowerShell elevado e um novo processo: precisa repetir TLS 1.2.
+            Assert.That(Regex.Matches(script, Regex.Escape("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12")).Count, Is.GreaterThanOrEqualTo(2));
         });
     }
 

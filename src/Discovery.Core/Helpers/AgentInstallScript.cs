@@ -131,7 +131,7 @@ function Restart-InstallElevated {
         InstallTimeoutSec = [int]$InstallTimeoutSec
         RetryCount = [int]$RetryCount
         RetryIntervalSec = [int]$RetryIntervalSec
-        VerboseLog = [bool]$VerboseLog
+        VerboseLog = [bool]$selectedVerboseLog
         UseDefaults = [bool]$UseDefaults
         ServerUrl = [string]$ServerUrl
     }
@@ -140,6 +140,8 @@ function Restart-InstallElevated {
     $runnerPath = Join-Path $env:TEMP ('discovery-install-' + $suffix + '.ps1')
     $runner = @'
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 $data = Get-Content -LiteralPath '__ARGS__' -Raw | ConvertFrom-Json
 $params = @{
     Enrollment = [string]$data.Enrollment
