@@ -1,0 +1,172 @@
+using System.Text.RegularExpressions;
+using Discovery.Core.DTOs;
+using Discovery.Core.Helpers;
+
+namespace Discovery.Tests;
+
+public class AgentInstallScriptTests
+{
+    private const string ServerUrl = "https://rmm.example.com:8443";
+    private const string Enrollment = "mdz_deploy_abc@https://rmm.example.com:8443";
+
+    [Test]
+    public void BuildPublic_IsGeneric_AndHasCanonicalDefaults()
+    {
+        var script = AgentInstallScript.BuildPublic(ServerUrl);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(script, Does.Not.Contain("mdz_deploy"));
+            Assert.That(script, Does.Not.Contain("{{"));
+            Assert.That(script, Does.Contain("[string]$Enrollment = ''"));
+            Assert.That(script, Does.Contain("[string]$Channel = 'online'"));
+            Assert.That(script, Does.Contain("[string]$InstallDir = ''"));
+            Assert.That(script, Does.Contain("[int]$DownloadTimeoutSec = 600"));
+            Assert.That(script, Does.Contain("[int]$InstallTimeoutSec = 1800"));
+            Assert.That(script, Does.Contain("[int]$RetryCount = 3"));
+            Assert.That(script, Does.Contain("[int]$RetryIntervalSec = 10"));
+            Assert.That(script, Does.Contain("[switch]$VerboseLog"));
+            Assert.That(script, Does.Contain("[switch]$UseDefaults"));
+            Assert.That(script, Does.Contain($"[string]$ServerUrl = '{ServerUrl}'"));
+            Assert.That(script, Does.Contain("/api/v1/deploy-tokens/download-installer"));
+            Assert.That(script, Does.Contain("/api/v1/download/agent/generic"));
+            Assert.That(script, Does.Contain("' /AP=1'"));
+            Assert.That(script, Does.Contain("$script:VerboseDefault = $false"));
+            // PS 5.1 precisa de TLS 1.2 explicito e nao deve repetir 4xx definitivo.
+            Assert.That(script, Does.Contain("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12"));
+            Assert.That(script, Does.Contain("$permanentFailure"));
+        });
+    }
+
+    [Test]
+    public void Build_Personalized_EmbedsEnrollmentAndSettingsAsDefaults()
+    {
+        var settings = new DeployScriptSettings("offline", @"D:\Apps\Discovery", 900, 3600, 5, 15, true);
+
+        var script = AgentInstallScript.Build(ServerUrl, Enrollment, settings);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(script, Does.Contain($"[string]$Enrollment = '{Enrollment}'"));
+            Assert.That(script, Does.Contain("[string]$Channel = 'offline'"));
+            Assert.That(script, Does.Contain(@"[string]$InstallDir = 'D:\Apps\Discovery'"));
+            Assert.That(script, Does.Contain("[int]$DownloadTimeoutSec = 900"));
+            Assert.That(script, Does.Contain("[int]$InstallTimeoutSec = 3600"));
+            Assert.That(script, Does.Contain("[int]$RetryCount = 5"));
+            Assert.That(script, Does.Contain("[int]$RetryIntervalSec = 15"));
+            Assert.That(script, Does.Contain("$script:VerboseDefault = $true"));
+            Assert.That(script, Does.Not.Contain("{{"));
+        });
+    }
+
+    [Test]
+    public void Build_Personalized_EscapesSingleQuotesInInstallDir()
+    {
+        var settings = new DeployScriptSettings("online", @"D:\Bob's\Discovery", 600, 1800, 3, 10, false);
+
+        var script = AgentInstallScript.Build(ServerUrl, Enrollment, settings);
+
+        Assert.That(script, Does.Contain(@"[string]$InstallDir = 'D:\Bob''s\Discovery'"));
+    }
+
+    [Test]
+    public void BuildInstallCommand_Defaults_UsesUseDefaults_AndKeepsSecretOutOfScriptUrl()
+    {
+        var command = AgentInstallScript.BuildInstallCommand(ServerUrl, Enrollment, DeployScriptPolicy.Defaults);
+
+        var match = Regex.Match(command, "UseBasicParsing '([^']+)'");
+        Assert.That(match.Success, Is.True, command);
+        var scriptUrl = match.Groups[1].Value;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(scriptUrl, Is.EqualTo($"{ServerUrl}/api/v1/agent-install/install.ps1"));
+            Assert.That(scriptUrl, Does.Not.Contain("mdz_deploy"));
+            Assert.That(scriptUrl, Does.Not.Contain("%40"));
+            Assert.That(command, Does.Contain($"-Enrollment '{Enrollment}'"));
+            Assert.That(command, Does.Contain("-UseDefaults"));
+            Assert.That(command, Does.Not.Contain("-Channel '"));
+            Assert.That(command, Does.StartWith("powershell -NoProfile -ExecutionPolicy Bypass -Command \""));
+            Assert.That(command, Does.EndWith("\""));
+        });
+    }
+
+    [Test]
+    public void BuildInstallCommand_CustomSettings_ReflectsEveryNonDefaultFlag()
+    {
+        var settings = new DeployScriptSettings("offline", @"D:\Apps\Discovery", 900, 3600, 5, 15, true);
+
+        var command = AgentInstallScript.BuildInstallCommand(ServerUrl, Enrollment, settings);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(command, Does.Contain($"-Enrollment '{Enrollment}'"));
+            Assert.That(command, Does.Contain("-Channel 'offline'"));
+            Assert.That(command, Does.Contain(@"-InstallDir 'D:\Apps\Discovery'"));
+            Assert.That(command, Does.Contain("-DownloadTimeoutSec 900"));
+            Assert.That(command, Does.Contain("-InstallTimeoutSec 3600"));
+            Assert.That(command, Does.Contain("-RetryCount 5"));
+            Assert.That(command, Does.Contain("-RetryIntervalSec 15"));
+            Assert.That(command, Does.Contain("-VerboseLog"));
+            Assert.That(command, Does.Not.Contain("-UseDefaults"));
+        });
+    }
+
+    [Test]
+    public void BuildInstallCommand_EscapesSingleQuotesInInstallDir()
+    {
+        var settings = new DeployScriptSettings("online", @"D:\Bob's\Discovery", 600, 1800, 3, 10, false);
+
+        var command = AgentInstallScript.BuildInstallCommand(ServerUrl, Enrollment, settings);
+
+        Assert.That(command, Does.Contain(@"-InstallDir 'D:\Bob''s\Discovery'"));
+    }
+
+    [Test]
+    public void ComputeSha256_MatchesUtf8Bytes()
+    {
+        // SHA-256 de "abc" (FIPS 180-4).
+        Assert.That(AgentInstallScript.ComputeSha256("abc"),
+            Is.EqualTo("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+
+        var script = AgentInstallScript.BuildPublic(ServerUrl);
+        var hash = AgentInstallScript.ComputeSha256(script);
+        Assert.That(hash, Has.Length.EqualTo(64));
+        Assert.That(hash, Is.EqualTo(hash.ToLowerInvariant()));
+    }
+
+    [Test]
+    public void EnrollmentCode_AndDeepLink_FollowTheAgentContract()
+    {
+        const string rawToken = "mdz_deploy_abc";
+        var code = AgentInstallScript.BuildEnrollmentCode(rawToken, ServerUrl);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(code, Is.EqualTo("mdz_deploy_abc@https://rmm.example.com:8443"));
+            Assert.That(code.IndexOf('@'), Is.EqualTo(rawToken.Length));
+            Assert.That(AgentInstallScript.BuildDeepLink(code),
+                Is.EqualTo("discovery-agent://enroll?v=1&code=mdz_deploy_abc%40https%3A%2F%2Frmm.example.com%3A8443"));
+            Assert.That(AgentInstallScript.DotAgentFileName, Is.EqualTo("discovery-agent.dagent"));
+        });
+    }
+
+    [Test]
+    public void DeepLink_UsesOnlyTheVersionedCodeQueryParameter()
+    {
+        var link = AgentInstallScript.BuildDeepLink("mdz_deploy_x@http://localhost:5288");
+
+        Assert.That(link, Does.StartWith("discovery-agent://enroll?v=1&code="));
+        Assert.That(Uri.UnescapeDataString(link.Substring(link.IndexOf("code=", StringComparison.Ordinal) + 5)),
+            Is.EqualTo("mdz_deploy_x@http://localhost:5288"));
+    }
+
+    [Test]
+    public void Build_NormalizesTrailingSlashOnServerUrl()
+    {
+        var script = AgentInstallScript.Build(ServerUrl + "/", Enrollment, DeployScriptPolicy.Defaults);
+
+        Assert.That(script, Does.Contain($"[string]$ServerUrl = '{ServerUrl}'"));
+        Assert.That(script, Does.Not.Contain($"{ServerUrl}//api"));
+    }
+}

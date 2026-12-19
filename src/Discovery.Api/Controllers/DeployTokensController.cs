@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.DeployTokens.Commands;
 using Discovery.Core.Cqrs.DeployTokens.Queries;
+using Discovery.Core.DTOs;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using MediatR;
@@ -18,17 +19,20 @@ public class DeployTokensController : ControllerBase
     private readonly IMediator _mediator;
     private readonly IDeployTokenService _deployTokenService;
     private readonly IAgentPackageService _agentPackageService;
+    private readonly IDeployTokenDeliveryService _deployTokenDeliveryService;
     private readonly ILogger<DeployTokensController> _logger;
 
     public DeployTokensController(
         IMediator mediator,
         IDeployTokenService deployTokenService,
         IAgentPackageService agentPackageService,
+        IDeployTokenDeliveryService deployTokenDeliveryService,
         ILogger<DeployTokensController> logger)
     {
         _mediator = mediator;
         _deployTokenService = deployTokenService;
         _agentPackageService = agentPackageService;
+        _deployTokenDeliveryService = deployTokenDeliveryService;
         _logger = logger;
     }
 
@@ -66,6 +70,30 @@ public class DeployTokensController : ControllerBase
             failure: errors => errors[0].Code == "Internal"
                 ? StatusCode(503, new { message = errors[0].Message })
                 : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
+    }
+
+    /// <summary>
+    /// Entrega autenticada do convite: devolve enrollmentCode (token@url), arquivo
+    /// .dagent, deep link, comando de uma linha e script PowerShell personalizado,
+    /// além dos defaults/limites do script. NÃO consome o token e não persiste o segredo.
+    /// </summary>
+    [HttpPost("{id:guid}/delivery")]
+    [RequirePermission(ResourceType.Deployment, ActionType.Create, ScopeSource.Global)]
+    public async Task<IActionResult> Deliver(Guid id, [FromBody] DeliverDeployTokenRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _deployTokenDeliveryService.DeliverAsync(id, request.RawToken, request.Settings, ct);
+            // A resposta contém segredo (convite/script): nunca deve ser cacheada.
+            Response.Headers.CacheControl = "no-store";
+            Response.Headers.Pragma = "no-cache";
+            return result.ToActionResult();
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogError(ex, "Failed to build deploy token delivery for tokenId={TokenId}", id);
+            return StatusCode(503, new { message = "Entrega do convite indisponível temporariamente. Tente novamente em instantes." });
+        }
     }
 
     [HttpDelete("{id:guid}")]
@@ -155,6 +183,16 @@ public class CreateDeployTokenRequest
     public string? Description { get; set; }
     public int? ExpiresInHours { get; set; }
     public bool MultiUse { get; set; }
+}
+
+/// <summary>
+/// Request body for POST /api/v1/deploy-tokens/{id}/delivery.
+/// rawToken é o segredo exibido uma única vez na criação; settings é opcional.
+/// </summary>
+public class DeliverDeployTokenRequest
+{
+    public string? RawToken { get; set; }
+    public DeployTokenDeliverySettings? Settings { get; set; }
 }
 
 /// <summary>
