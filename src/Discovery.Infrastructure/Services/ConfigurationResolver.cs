@@ -186,6 +186,16 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         return BuildResolved(server, client, null, clientId, null);
     }
 
+    /// <summary>
+    /// Resolve apenas o escopo global (servidor). Usado, por exemplo, pelo gate
+    /// de chamadas para validar a política antes de existir cliente/site.
+    /// </summary>
+    public async Task<ResolvedConfiguration> ResolveForServerAsync()
+    {
+        var server = await _serverRepo.GetOrCreateDefaultAsync();
+        return BuildResolved(server, null, null, null, null);
+    }
+
     private ResolvedConfiguration BuildResolved(
         ServerConfiguration server,
         ClientConfiguration? client,
@@ -207,6 +217,12 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         var tpmRecovery = ResolveValue("TpmRecoveryEnabled", blocked, site?.TpmRecoveryEnabled, client?.TpmRecoveryEnabled, server.TpmRecoveryEnabled);
         var cloudBootstrap = ResolveValue("CloudBootstrapEnabled", blocked, (bool?)null, client?.CloudBootstrapEnabled, server.CloudBootstrapEnabled);
         var support = ResolveValue("SupportEnabled", blocked, site?.SupportEnabled, client?.SupportEnabled, server.SupportEnabled);
+        // Ativação herdável das chamadas de voz/vídeo. O escopo filho pode
+        // ativar mesmo com o global desligado e desativar com o global ligado;
+        // null/ausente herda. A contenção emergencial é global e vence tudo.
+        var supportCallsEnabled = ResolveValue("SupportCallsEnabled", blocked, site?.SupportCallsEnabled, client?.SupportCallsEnabled, server.SupportCallsEnabled);
+        var supportCallsEmergencyDisabled = server.SupportCallsEmergencyDisabled;
+        var supportCallsAvailable = supportCallsEnabled.Value && !supportCallsEmergencyDisabled;
         var chatAi = ResolveValue("ChatAIEnabled", blocked, site?.ChatAIEnabled, client?.ChatAIEnabled, server.ChatAIEnabled);
         var knowledge = ResolveValue("KnowledgeBaseEnabled", blocked, site?.KnowledgeBaseEnabled, client?.KnowledgeBaseEnabled, server.KnowledgeBaseEnabled);
         var updatesTab = ResolveValue("UpdatesTabEnabled", blocked, site?.UpdatesTabEnabled, client?.UpdatesTabEnabled, server.UpdatesTabEnabled);
@@ -372,6 +388,9 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
             TpmRecoveryEnabled = tpmRecovery.Value,
             CloudBootstrapEnabled = cloudBootstrap.Value,
             SupportEnabled = support.Value,
+            SupportCallsEnabled = supportCallsEnabled.Value,
+            SupportCallsEmergencyDisabled = supportCallsEmergencyDisabled,
+            SupportCallsAvailable = supportCallsAvailable,
             ChatAIEnabled = chatAi.Value,
             KnowledgeBaseEnabled = knowledge.Value,
             UpdatesTabEnabled = updatesTab.Value,
@@ -420,6 +439,8 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         resolved.Inheritance["TpmRecoveryEnabled"] = (int)tpmRecovery.Source;
         resolved.Inheritance["CloudBootstrapEnabled"] = (int)cloudBootstrap.Source;
         resolved.Inheritance["SupportEnabled"] = (int)support.Source;
+        resolved.Inheritance["SupportCallsEnabled"] = (int)supportCallsEnabled.Source;
+        resolved.Inheritance["SupportCallsEmergencyDisabled"] = (int)ConfigurationPriorityType.Global;
         resolved.Inheritance["ChatAIEnabled"] = (int)chatAi.Source;
         resolved.Inheritance["KnowledgeBaseEnabled"] = (int)knowledge.Source;
         resolved.Inheritance["UpdatesTabEnabled"] = (int)updatesTab.Source;

@@ -71,6 +71,7 @@ public static class TicketChatMapper
 /// <summary>Inicia a sessão (somente suporte) e despacha o convite ao agent.</summary>
 public sealed class StartTicketChatSessionCommandHandler(
     ITicketChatRepository chatRepository,
+    ITicketChatParticipantRepository participantRepository,
     ITicketQueryService ticketQueryService,
     IAgentRepository agentRepository,
     IAgentCommandDispatcher commandDispatcher,
@@ -107,7 +108,16 @@ public sealed class StartTicketChatSessionCommandHandler(
         // GetCurrentForTicketAsync já filtra Pending/Active.
         var currentForTicket = await chatRepository.GetCurrentForTicketAsync(cmd.TicketId, ct);
         if (currentForTicket is not null)
-            return Result<TicketChatSessionDto>.Success(TicketChatMapper.MapSession(currentForTicket));
+        {
+            // Só quem já tem vínculo ativo recebe o snapshot da conversa em
+            // andamento. Outro atendente com acesso ao chamado precisa ser
+            // convidado pelo Owner; não entra silenciosamente pelo Start.
+            var member = cmd.StartedByUserId is { } callerId
+                && await participantRepository.GetAsync(currentForTicket.Id, callerId, ct) is { Status: TicketChatParticipantStatus.Active };
+            return member
+                ? Result<TicketChatSessionDto>.Success(TicketChatMapper.MapSession(currentForTicket))
+                : Result<TicketChatSessionDto>.Failure(Error.Conflict("session_exists"));
+        }
 
         // Uma sessão por máquina: evita duas janelas concorrentes no mesmo PC.
         var currentForAgent = await chatRepository.GetCurrentForAgentAsync(agent.Id, ct);
@@ -137,6 +147,14 @@ public sealed class StartTicketChatSessionCommandHandler(
         };
 
         await chatRepository.AddSessionAsync(session, ct);
+        if (cmd.StartedByUserId is { } ticketOwnerId)
+            await participantRepository.AddAsync(new TicketChatParticipant
+        {
+            Id = Guid.NewGuid(), SessionId = session.Id, UserId = ticketOwnerId,
+            Role = TicketChatParticipantRole.Owner, Status = TicketChatParticipantStatus.Active,
+            InvitedByUserId = cmd.StartedByUserId, InvitedByName = startedByName,
+            CreatedAt = now, UpdatedAt = now, AcceptedAt = now
+        }, ct);
 
         // Timeline do chamado: cada novo chat precisa aparecer na linha do tempo
         // para o atendente acompanhar a movimentação (quem iniciou e quando).
@@ -177,6 +195,7 @@ public sealed class StartTicketChatSessionCommandHandler(
 /// </summary>
 public sealed class StartAgentSupportChatSessionCommandHandler(
     ITicketChatRepository chatRepository,
+    ITicketChatParticipantRepository participantRepository,
     IAgentRepository agentRepository,
     ISiteRepository siteRepository,
     IAgentCommandDispatcher commandDispatcher,
@@ -211,7 +230,9 @@ public sealed class StartAgentSupportChatSessionCommandHandler(
             // invisíveis em GetCurrentForAgent (IsVisibleToSupportUser exige dono),
             // então reaproveitá-las devolveria "sucesso" para uma tela que nunca
             // carrega a conversa. Mesma regra de visibilidade, um só lugar.
-            if (!currentForAgent.IsVisibleToSupportUser(cmd.StartedByUserId))
+            var alreadyMember = cmd.StartedByUserId is { } existingUserId
+                && await participantRepository.GetAsync(currentForAgent.Id, existingUserId, ct) is { Status: TicketChatParticipantStatus.Active };
+            if (!alreadyMember)
                 return Result<TicketChatSessionDto>.Failure(Error.Conflict("agent_busy"));
 
             return Result<TicketChatSessionDto>.Success(TicketChatMapper.MapSession(currentForAgent));
@@ -242,6 +263,14 @@ public sealed class StartAgentSupportChatSessionCommandHandler(
         };
 
         await chatRepository.AddSessionAsync(session, ct);
+        if (cmd.StartedByUserId is { } adHocOwnerId)
+            await participantRepository.AddAsync(new TicketChatParticipant
+        {
+            Id = Guid.NewGuid(), SessionId = session.Id, UserId = adHocOwnerId,
+            Role = TicketChatParticipantRole.Owner, Status = TicketChatParticipantStatus.Active,
+            InvitedByUserId = cmd.StartedByUserId, InvitedByName = startedByName,
+            CreatedAt = now, UpdatedAt = now, AcceptedAt = now
+        }, ct);
 
         // Sem chamado não há linha do tempo para auditar: a conversa fica ligada
         // apenas à máquina/tenant. O convite é efeito externo irreversível e vai
@@ -487,7 +516,8 @@ public sealed class SendTicketChatMessageCommandHandler(
     ITicketChatPresenceService presenceService,
     IChatUserNameResolver userNameResolver,
     IOptions<TicketChatOptions> options,
-    ILogger<SendTicketChatMessageCommandHandler> logger)
+    ILogger<SendTicketChatMessageCommandHandler> logger,
+    ITicketChatParticipantRepository? participantRepository = null)
     : IRequestHandler<SendTicketChatMessageCommand, Result<TicketChatMessageDto>>
 {
     public async Task<Result<TicketChatMessageDto>> Handle(SendTicketChatMessageCommand cmd, CancellationToken ct)
@@ -564,47 +594,44 @@ public sealed class SendTicketChatMessageCommandHandler(
 
     private async Task NotifySupportAsync(TicketChatSession session, TicketChatMessage message, CancellationToken ct)
     {
-        if (!options.Value.NotifySupportOnMessage || session.StartedByUserId is null)
+        if (!options.Value.NotifySupportOnMessage)
             return;
 
-        // Se o atendente está com a JANELA DO CHAT aberta, visível e em foco, ele
-        // já está lendo a mensagem na hora: notificar (sino + Web Push do
-        // navegador) vira ruído e ainda por cima deixa a caixa cheia de itens que
-        // ele acabou de ler. Só avisa quando ele NÃO está vendo a conversa —
-        // janela fechada, aba oculta/minimizada ou a janela sem foco.
-        // A janela vinculada a chamado registra presença pelo ticket; a janela
-        // avulsa (aberta pela lista/detalhe do agent) registra presença pela
-        // sessão. Checar as duas cobre os dois fluxos.
-        var viewingByTicket = session.TicketId is { } viewingTicketId
-            && await presenceService.IsViewingAsync(session.StartedByUserId.Value, viewingTicketId, ct);
-        var viewingBySession = await presenceService.IsViewingSessionAsync(session.StartedByUserId.Value, session.Id, ct);
+        // Notificar TODOS os vínculos ativos (Owner + colaboradores), cada um
+        // respeitando sua própria presença. Sem repositório (testes legados) cai
+        // para o iniciador; em produção o DI sempre fornece o repositório.
+        var recipients = participantRepository is null
+            ? (session.StartedByUserId is { } ownerId ? [ownerId] : new List<Guid>())
+            : (await participantRepository.GetActiveForSessionAsync(session.Id, ct)).Select(p => p.UserId).Distinct().ToList();
+        if (recipients.Count == 0 && session.StartedByUserId is { } legacyOwnerId) recipients.Add(legacyOwnerId);
 
-        if (viewingByTicket || viewingBySession)
+        foreach (var recipientUserId in recipients)
         {
-            logger.LogDebug(
-                "Atendente {UserId} está vendo o chat (ticket={TicketId}, session={SessionId}); notificação suprimida",
-                session.StartedByUserId, session.TicketId, session.Id);
-            return;
-        }
+            // Janela aberta, visível e em foco já está lendo: o sino/Web Push
+            // vira ruído. O ticket cobre a janela do chamado; a sessão cobre a
+            // janela avulsa.
+            var viewingByTicket = session.TicketId is { } viewingTicketId
+                && await presenceService.IsViewingAsync(recipientUserId, viewingTicketId, ct);
+            var viewingBySession = await presenceService.IsViewingSessionAsync(recipientUserId, session.Id, ct);
+            if (viewingByTicket || viewingBySession) continue;
 
-        try
-        {
-            await notificationService.PublishAsync(new NotificationPublishRequest(
-                EventType: "ticket_chat_message",
-                Topic: "ticket-chat",
-                // Conversa avulsa não tem chamado: o título não pode mentir.
-                Title: session.TicketId is null
-                    ? "Nova mensagem no chat de suporte"
-                    : "Nova mensagem no chat do chamado",
-                Message: Truncate(message.Body, 240),
-                Severity: NotificationSeverity.Informational,
-                Payload: new { ticketId = session.TicketId, sessionId = session.Id, agentId = session.AgentId, tab = "chat" },
-                RecipientUserId: session.StartedByUserId), ct);
-        }
-        catch (Exception ex)
-        {
-            // Notificação é best-effort: nunca derruba a mensagem já persistida.
-            logger.LogWarning(ex, "Falha ao notificar o atendente sobre a mensagem {MessageId}", message.Id);
+            try
+            {
+                await notificationService.PublishAsync(new NotificationPublishRequest(
+                    EventType: "ticket_chat_message",
+                    Topic: "ticket-chat",
+                    Title: session.TicketId is null
+                        ? "Nova mensagem no chat de suporte"
+                        : "Nova mensagem no chat do chamado",
+                    Message: Truncate(message.Body, 240),
+                    Severity: NotificationSeverity.Informational,
+                    Payload: new { ticketId = session.TicketId, sessionId = session.Id, agentId = session.AgentId, tab = "chat" },
+                    RecipientUserId: recipientUserId), ct);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Falha ao notificar o atendente {UserId} sobre a mensagem {MessageId}", recipientUserId, message.Id);
+            }
         }
     }
 
@@ -633,7 +660,9 @@ public sealed class EndTicketChatSessionCommandHandler(
     ITicketChatEnvelopePublisher envelopePublisher,
     IActivityLogService activityLog,
     ILogger<EndTicketChatSessionCommandHandler> logger,
-    ISupportChatSummaryService? summaryService = null)
+    ISupportChatSummaryService? summaryService = null,
+    ITicketChatParticipantRepository? participantRepository = null,
+    ISupportCallService? supportCallService = null)
     : IRequestHandler<EndTicketChatSessionCommand, Result<TicketChatSessionDto>>
 {
     public async Task<Result<TicketChatSessionDto>> Handle(EndTicketChatSessionCommand cmd, CancellationToken ct)
@@ -651,6 +680,13 @@ public sealed class EndTicketChatSessionCommandHandler(
         session.EndReason = string.IsNullOrWhiteSpace(cmd.Reason) ? "closed" : cmd.Reason.Trim().ToLowerInvariant();
 
         await chatRepository.UpdateSessionAsync(session, ct);
+
+        // O Owner permanece para consulta do histórico encerrado; colaboradores
+        // e convites pendentes deixam de ter vínculo ativo imediatamente.
+        if (participantRepository is not null)
+            await participantRepository.RevokeCollaboratorsAsync(session.Id, DateTime.UtcNow, ct);
+        if (supportCallService is not null)
+            await supportCallService.EndForSessionAsync(session.Id, "chat_ended", ct);
 
         // Auditoria ANTES dos publishes: as escritas que podem falhar ficam antes
         // dos efeitos externos irreversíveis (o agent fechar a janela e o console
@@ -854,10 +890,12 @@ public sealed class LinkSupportChatToTicketCommandHandler(
 /// <summary>Transfere uma sessão de chat ativa/pendente para outro técnico.</summary>
 public sealed class TransferTicketChatSessionCommandHandler(
     ITicketChatRepository chatRepository,
+    ITicketChatParticipantRepository participantRepository,
     IChatUserNameResolver userNameResolver,
     ITicketChatEnvelopePublisher envelopePublisher,
     INotificationService notificationService,
-    ILogger<TransferTicketChatSessionCommandHandler> logger)
+    ILogger<TransferTicketChatSessionCommandHandler> logger,
+    ISupportCallService? supportCallService = null)
     : IRequestHandler<TransferTicketChatSessionCommand, Result<TicketChatSessionDto>>
 {
     public async Task<Result<TicketChatSessionDto>> Handle(TransferTicketChatSessionCommand cmd, CancellationToken ct)
@@ -872,12 +910,37 @@ public sealed class TransferTicketChatSessionCommandHandler(
         if (session.Status is not (TicketChatSessionStatus.Active or TicketChatSessionStatus.Pending))
             return Result<TicketChatSessionDto>.Failure(Error.Conflict("session_not_active"));
 
+        var currentOwner = cmd.RequestedByUserId is { } requesterId
+            ? await participantRepository.GetAsync(session.Id, requesterId, ct)
+            : null;
+        if (currentOwner is null || !currentOwner.IsActive || !currentOwner.IsOwner)
+            return Result<TicketChatSessionDto>.Failure(Error.Conflict("not_owner"));
+
+        var newOwner = await participantRepository.GetAsync(session.Id, cmd.TargetUserId, ct);
+        if (newOwner is null || !newOwner.IsActive || newOwner.IsOwner)
+            return Result<TicketChatSessionDto>.Failure(Error.Conflict("target_not_collaborator"));
+
         var fromName = await userNameResolver.ResolveAsync(cmd.RequestedByUserId, cmd.RequestedByName ?? "suporte", ct);
         var targetName = await userNameResolver.ResolveAsync(cmd.TargetUserId, "suporte", ct);
+
+        currentOwner.Role = TicketChatParticipantRole.Collaborator;
+        newOwner.Role = TicketChatParticipantRole.Owner;
+        currentOwner.UpdatedAt = DateTime.UtcNow;
+        newOwner.UpdatedAt = DateTime.UtcNow;
+        await participantRepository.UpdateAsync(currentOwner, ct);
+        await participantRepository.UpdateAsync(newOwner, ct);
 
         session.StartedByUserId = cmd.TargetUserId;
         session.StartedByName = string.IsNullOrWhiteSpace(targetName) ? session.StartedByName : targetName.Trim();
         await chatRepository.UpdateSessionAsync(session, ct);
+
+        // A chamada não cai na transferência: o novo responsável assume o papel
+        // de Host (ou entra como Host convidado, se ainda não estava na malha).
+        if (supportCallService is not null && cmd.RequestedByUserId is { } previousOwnerId)
+        {
+            try { await supportCallService.ReassignHostAsync(session.Id, previousOwnerId, cmd.TargetUserId, ct); }
+            catch (Exception ex) { logger.LogWarning(ex, "Falha ao transferir Host da chamada na sessão {SessionId}", session.Id); }
+        }
 
         var systemMessage = new TicketChatMessage
         {

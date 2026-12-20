@@ -38,6 +38,22 @@ public class ServerConfiguration
     /// <summary>Suporte habilitado (para todos os clientes)</summary>
     public bool SupportEnabled { get; set; } = false;
 
+    /// <summary>
+    /// Ativação herdável das chamadas de voz/vídeo do suporte (servidor →
+    /// cliente → site). Default global DESLIGADO: o recurso é opt-in. Cliente e
+    /// site podem sobrescrever explicitamente, inclusive ativando com o global
+    /// desligado; ausência do campo no escopo filho significa herdar.
+    /// </summary>
+    public bool SupportCallsEnabled { get; set; } = false;
+
+    /// <summary>
+    /// Contenção global de chamadas de suporte. Diferente de
+    /// <see cref="SupportCallsEnabled"/>, não é herdável nem sobrescrito por
+    /// cliente/site: quando true, torna as chamadas indisponíveis em todos os
+    /// escopos e vence qualquer override. Default false.
+    /// </summary>
+    public bool SupportCallsEmergencyDisabled { get; set; } = false;
+
     /// <summary>Chat de IA para suporte operacional</summary>
     public bool ChatAIEnabled { get; set; } = false;
 

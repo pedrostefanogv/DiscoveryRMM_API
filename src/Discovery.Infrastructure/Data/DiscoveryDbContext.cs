@@ -197,6 +197,9 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<TicketChatSession> TicketChatSessions => Set<TicketChatSession>();
     public DbSet<TicketChatMessage> TicketChatMessages => Set<TicketChatMessage>();
     public DbSet<TicketChatMessageAttachment> TicketChatMessageAttachments => Set<TicketChatMessageAttachment>();
+    public DbSet<TicketChatParticipant> TicketChatParticipants => Set<TicketChatParticipant>();
+    public DbSet<SupportCall> SupportCalls => Set<SupportCall>();
+    public DbSet<SupportCallParticipant> SupportCallParticipants => Set<SupportCallParticipant>();
 
     // Fila persistente / histórico de envio de e-mails
     public DbSet<EmailOutboxMessage> EmailOutboxMessages => Set<EmailOutboxMessage>();
@@ -241,6 +244,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
 
         // Chat de suporte vinculado ao chamado
         ConfigureTicketChat(modelBuilder);
+        ConfigureSupportCalls(modelBuilder);
 
         // Gerenciador de patches do Windows (WUA)
         ConfigurePatches(modelBuilder);
@@ -301,6 +305,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     static partial void ConfigureRemoteSessions(ModelBuilder modelBuilder);
     static partial void ConfigureRemoteConsent(ModelBuilder modelBuilder);
     static partial void ConfigureTicketChat(ModelBuilder modelBuilder);
+    static partial void ConfigureSupportCalls(ModelBuilder modelBuilder);
     static partial void ConfigurePatches(ModelBuilder modelBuilder);
     static partial void ConfigureSensors(ModelBuilder modelBuilder);
     static partial void ConfigureFiles(ModelBuilder modelBuilder);

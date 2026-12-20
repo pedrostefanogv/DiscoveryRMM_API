@@ -57,8 +57,14 @@ public class SupportChatEnhancementsTests
         var notifications = new RecordingNotificationService();
         var resolver = new FixedNameResolver("Técnico N2");
 
+        var participants = new InMemoryTicketChatParticipantRepository(
+            new TicketChatParticipant { Id = Guid.NewGuid(), SessionId = session.Id, UserId = session.StartedByUserId!.Value,
+                Role = TicketChatParticipantRole.Owner, Status = TicketChatParticipantStatus.Active },
+            new TicketChatParticipant { Id = Guid.NewGuid(), SessionId = session.Id, UserId = targetUserId,
+                Role = TicketChatParticipantRole.Collaborator, Status = TicketChatParticipantStatus.Active });
+
         var handler = new TransferTicketChatSessionCommandHandler(
-            repo, resolver, publisher, notifications,
+            repo, participants, resolver, publisher, notifications,
             NullLogger<TransferTicketChatSessionCommandHandler>.Instance);
 
         var result = await handler.Handle(new TransferTicketChatSessionCommand(session.Id, targetUserId, session.StartedByUserId, "N1"), CancellationToken.None);

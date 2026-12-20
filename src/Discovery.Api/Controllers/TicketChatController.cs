@@ -33,6 +33,8 @@ public class TicketChatController(
     IAttachmentRepository attachmentRepository,
     ITicketChatPresenceService presenceService,
     ITicketChatRepository chatRepository,
+    ITicketChatAccessGuard chatAccessGuard,
+    ITicketChatParticipantRepository participantRepository,
     ITicketChatEnvelopePublisher envelopePublisher,
     IChatUserNameResolver? userNameResolver = null) : ControllerBase
 {
@@ -54,6 +56,10 @@ public class TicketChatController(
         if (!await accessGuard.CanAccessTicketAsync(ticketId, ActionType.View, ct))
             return NotFound();
 
+        var current = await chatRepository.GetCurrentForTicketAsync(ticketId, ct);
+        if (current is not null && !await chatAccessGuard.HasActiveMembershipAsync(current.Id, CurrentUserId, ct))
+            return Ok(new TicketChatStateDto(false, null));
+
         var result = await mediator.Send(new GetTicketChatStateQuery(ticketId), ct);
         return result.ToActionResult();
     }
@@ -67,7 +73,15 @@ public class TicketChatController(
             return NotFound();
 
         var result = await mediator.Send(new GetTicketChatHistoryQuery(ticketId, skip, take), ct);
-        return result.ToActionResult();
+        if (result.IsFailure) return result.ToActionResult();
+
+        // Histórico é dado da conversa: só aparece para quem tem vínculo ativo
+        // nela. O Owner permanece ativo após o encerramento para leitura; os
+        // colaboradores são revogados no encerramento.
+        var visible = new List<TicketChatSessionDto>();
+        foreach (var item in result.Value ?? [])
+            if (await chatAccessGuard.HasActiveMembershipAsync(item.Id, CurrentUserId, ct)) visible.Add(item);
+        return Ok(visible);
     }
 
     /// <summary>Snapshot incremental das mensagens de uma sessão do chamado.</summary>
@@ -102,6 +116,10 @@ public class TicketChatController(
             return Unauthorized();
 
         if (!await accessGuard.CanAccessTicketAsync(ticketId, ActionType.View, ct))
+            return NotFound();
+
+        var current = await chatRepository.GetCurrentForTicketAsync(ticketId, ct);
+        if (current is not null && !await chatAccessGuard.HasActiveMembershipAsync(current.Id, CurrentUserId, ct))
             return NotFound();
 
         await presenceService.TouchAsync(userId, ticketId, clientId, ct);
@@ -153,6 +171,9 @@ public class TicketChatController(
         var (ownershipError, session) = await ResolveSessionAsync(ticketId, sessionId, ct);
         if (ownershipError is not null)
             return ownershipError;
+
+        if (!await chatAccessGuard.IsActiveOwnerAsync(sessionId, CurrentUserId, ct))
+            return NotFound();
 
         var result = await mediator.Send(new RetryTicketChatInviteCommand(sessionId), ct);
         if (result.IsFailure)
@@ -222,6 +243,9 @@ public class TicketChatController(
         if (session is null || session.TicketId != ticketId)
             return NotFound();
 
+        if (!await chatAccessGuard.HasActiveMembershipAsync(sessionId, CurrentUserId, ct))
+            return NotFound();
+
         if (session.Status != TicketChatSessionStatus.Active)
             return Conflict(new { code = "session_not_active", error = "A conversa não está ativa." });
 
@@ -267,6 +291,9 @@ public class TicketChatController(
         var (ownershipError, _) = await ResolveSessionAsync(ticketId, sessionId, ct);
         if (ownershipError is not null)
             return ownershipError;
+
+        if (!await chatAccessGuard.IsActiveOwnerAsync(sessionId, CurrentUserId, ct))
+            return NotFound();
 
         var result = await mediator.Send(new TransferTicketChatSessionCommand(
             sessionId,
@@ -395,6 +422,17 @@ public class TicketChatController(
         if (attachment is null || attachment.IsDeleted)
             return NotFound();
 
+        // Anexo do chat precisa provar vínculo com a sessão para além da ACL do
+        // chamado. O vínculo mensagem/anexo é o que identifica a sessão correta.
+        if (string.Equals(attachment.EntityType, ChatEntityType, StringComparison.OrdinalIgnoreCase))
+        {
+            var sessionId = await participantRepository.GetSessionIdForAttachmentAsync(attachmentId, ct);
+            if (sessionId is null || !await chatAccessGuard.HasActiveMembershipAsync(sessionId.Value, CurrentUserId, ct)
+                || await chatRepository.GetByIdAsync(sessionId.Value, ct) is not { TicketId: { } linkedTicketId }
+                || linkedTicketId != ticketId)
+                return NotFound();
+        }
+
         var matchesTicket =
             string.Equals(attachment.EntityType, ChatEntityType, StringComparison.OrdinalIgnoreCase)
             && attachment.EntityId == ticketId;
@@ -402,7 +440,8 @@ public class TicketChatController(
         if (!matchesTicket && string.Equals(attachment.EntityType, "SupportChat", StringComparison.OrdinalIgnoreCase))
         {
             var adHocSession = await chatRepository.GetByIdAsync(attachment.EntityId, ct);
-            matchesTicket = adHocSession?.TicketId == ticketId;
+            matchesTicket = adHocSession?.TicketId == ticketId
+                && await chatAccessGuard.HasActiveMembershipAsync(adHocSession.Id, CurrentUserId, ct);
         }
 
         if (!matchesTicket)
@@ -444,6 +483,9 @@ public class TicketChatController(
         var session = state.IsSuccess ? state.Value?.Session : null;
 
         if (session is null || session.TicketId != ticketId)
+            return (NotFound(), null);
+
+        if (!await chatAccessGuard.HasActiveMembershipAsync(sessionId, CurrentUserId, ct))
             return (NotFound(), null);
 
         return (null, session);

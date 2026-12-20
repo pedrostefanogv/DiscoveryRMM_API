@@ -167,7 +167,11 @@ builder.Services.AddHostedService<RecordingAssemblerService>();
 builder.Services.AddTerminalRecordingIngest();
 builder.Services.AddSingleton<Discovery.Infrastructure.Services.Remote.SessionMetricsStore>();
 builder.Services.AddHostedService<Discovery.Infrastructure.Services.Remote.AdaptiveQualityService>();
-builder.Services.Configure<RemoteAccessOptions>(builder.Configuration.GetSection("RemoteAccess"));
+    builder.Services.Configure<RemoteAccessOptions>(builder.Configuration.GetSection("RemoteAccess"));
+    builder.Services.AddOptions<Discovery.Core.Configuration.SupportCallMediaOptions>()
+        .Bind(builder.Configuration.GetSection(Discovery.Core.Configuration.SupportCallMediaOptions.SectionName))
+        .Validate(o => o.ValidateConfiguration().Count == 0, "Configuração inválida na seção SupportCalls.")
+        .ValidateOnStart();
 // Debug remoto: canal de controle unico + renovacao continua. O teto de
 // duracao vem da variavel de sistema REMOTE_SESSION_MAX_DURATION_HOURS
 // definida no instalador (padrao 1h).

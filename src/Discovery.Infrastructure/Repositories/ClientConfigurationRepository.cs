@@ -41,6 +41,7 @@ public class ClientConfigurationRepository : IClientConfigurationRepository
         existingConfig.TpmRecoveryEnabled = config.TpmRecoveryEnabled;
         existingConfig.CloudBootstrapEnabled = config.CloudBootstrapEnabled;
         existingConfig.SupportEnabled = config.SupportEnabled;
+        existingConfig.SupportCallsEnabled = config.SupportCallsEnabled;
         existingConfig.ChatAIEnabled = config.ChatAIEnabled;
         existingConfig.KnowledgeBaseEnabled = config.KnowledgeBaseEnabled;
         existingConfig.UpdatesTabEnabled = config.UpdatesTabEnabled;

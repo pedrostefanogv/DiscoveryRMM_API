@@ -13,6 +13,12 @@ public static class ConfigurationFieldCatalog
         "TpmRecoveryEnabled",
         "CloudBootstrapEnabled",
         "SupportEnabled",
+        // Ativação de chamadas de voz/vídeo do suporte: herda servidor →
+        // cliente → site e pode ser sobrescrita nos dois sentidos. A contenção
+        // emergencial é global e não herda; fica no catálogo para aparecer na
+        // UI/locks como os demais campos gerenciados.
+        "SupportCallsEnabled",
+        "SupportCallsEmergencyDisabled",
         "ChatAIEnabled",
         "KnowledgeBaseEnabled",
         "UpdatesTabEnabled",

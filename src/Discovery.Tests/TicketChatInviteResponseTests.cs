@@ -56,7 +56,8 @@ public class TicketChatInviteResponseTests
                 typeof(Site),
                 typeof(Agent),
                 typeof(Ticket),
-                typeof(TicketChatSession)
+                typeof(TicketChatSession),
+                typeof(TicketChatParticipant)
             };
 
             foreach (var entityType in typeof(Client).Assembly.GetTypes()
@@ -78,6 +79,13 @@ public class TicketChatInviteResponseTests
                 entity.Ignore(item => item.Messages);
                 entity.HasOne(item => item.Ticket).WithMany().HasForeignKey(item => item.TicketId).IsRequired(false);
                 entity.HasOne(item => item.Agent).WithMany().HasForeignKey(item => item.AgentId);
+            });
+            modelBuilder.Entity<TicketChatParticipant>(entity =>
+            {
+                entity.HasKey(p => p.Id);
+                entity.Property(p => p.Role).HasConversion<string>();
+                entity.Property(p => p.Status).HasConversion<string>();
+                entity.HasOne(p => p.Session).WithMany().HasForeignKey(p => p.SessionId);
             });
         }
     }
@@ -124,6 +132,13 @@ public class TicketChatInviteResponseTests
             CreatedAt = now,
             UpdatedAt = now
         });
+        if (startedByUserId is { } ownerId)
+            db.TicketChatParticipants.Add(new TicketChatParticipant
+            {
+                Id = Guid.NewGuid(), SessionId = db.TicketChatSessions.Local.Last().Id, UserId = ownerId,
+                Role = TicketChatParticipantRole.Owner, Status = TicketChatParticipantStatus.Active,
+                CreatedAt = now, UpdatedAt = now, AcceptedAt = now
+            });
         await db.SaveChangesAsync();
 
         return (db, agent);
@@ -273,6 +288,7 @@ public class TicketChatInviteResponseTests
 
             var result = await new StartAgentSupportChatSessionCommandHandler(
                     new TicketChatRepository(db),
+                    new TicketChatParticipantRepository(db),
                     new AgentRepository(db),
                     new SiteRepository(db),
                     dispatcher,
@@ -306,6 +322,7 @@ public class TicketChatInviteResponseTests
 
             var result = await new StartAgentSupportChatSessionCommandHandler(
                     new TicketChatRepository(db),
+                    new TicketChatParticipantRepository(db),
                     new AgentRepository(db),
                     new SiteRepository(db),
                     new CapturingDispatcher(),

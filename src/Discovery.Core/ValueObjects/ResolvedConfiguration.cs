@@ -28,6 +28,26 @@ public class ResolvedConfiguration
 
     public bool SupportEnabled { get; set; }
 
+    /// <summary>
+    /// Ativação efetiva de chamadas de voz/vídeo do suporte após a herança
+    /// servidor → cliente → site. É a escolha da política antes da contenção
+    /// emergencial; a disponibilidade final está em
+    /// <see cref="SupportCallsAvailable"/>.
+    /// </summary>
+    public bool SupportCallsEnabled { get; set; }
+
+    /// <summary>
+    /// Contenção global da política de chamadas. Não herda e vence qualquer
+    /// override de cliente/site.
+    /// </summary>
+    public bool SupportCallsEmergencyDisabled { get; set; }
+
+    /// <summary>
+    /// Gate final para iniciar/entrar em uma chamada de suporte:
+    /// <see cref="SupportCallsEnabled"/> e ausência de contenção emergencial.
+    /// </summary>
+    public bool SupportCallsAvailable { get; set; }
+
     public bool ChatAIEnabled { get; set; }
     public bool KnowledgeBaseEnabled { get; set; }
 

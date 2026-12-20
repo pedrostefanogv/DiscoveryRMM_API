@@ -112,6 +112,7 @@ public class SupportChatPrivacyTests
         var controller = new SupportChatController(
             mediator: null!,
             chatRepository: new StubChatRepository(session),
+            chatAccessGuard: new StubAccessGuard(session),
             agentRepository: null!,
             siteRepository: null!,
             accessGuard: null!,
@@ -128,6 +129,16 @@ public class SupportChatPrivacyTests
 
         controller.HttpContext.Items["UserId"] = requestingUserId;
         return controller;
+    }
+
+    /// <summary>Espelha o vínculo que o backfill criaria: o iniciador é o Owner ativo.</summary>
+    private sealed class StubAccessGuard(TicketChatSession session) : ITicketChatAccessGuard
+    {
+        public Task<bool> HasActiveMembershipAsync(Guid sessionId, Guid? userId, CancellationToken cancellationToken = default)
+            => Task.FromResult(sessionId == session.Id && userId is { } id && session.StartedByUserId == id);
+
+        public Task<bool> IsActiveOwnerAsync(Guid sessionId, Guid? userId, CancellationToken cancellationToken = default)
+            => HasActiveMembershipAsync(sessionId, userId, cancellationToken);
     }
 
     /// <summary>Repositório mínimo para os caminhos de acesso (sem banco).</summary>

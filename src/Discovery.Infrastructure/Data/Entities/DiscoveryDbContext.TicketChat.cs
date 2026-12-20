@@ -80,5 +80,34 @@ public partial class DiscoveryDbContext
             entity.Property(a => a.AttachmentId).HasColumnName("attachment_id");
             entity.Property(a => a.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         });
+
+        // Vínculo explícito dos usuários internos do suporte com a sessão. A
+        // autorização user-auth é derivada daqui, nunca de StartedByUserId.
+        modelBuilder.Entity<TicketChatParticipant>(entity =>
+        {
+            entity.ToTable("ticket_chat_participants");
+            entity.HasKey(p => p.Id);
+
+            entity.HasIndex(p => new { p.SessionId, p.UserId }).IsUnique().HasDatabaseName("ux_ticket_chat_participants_session_user");
+            entity.HasIndex(p => new { p.SessionId, p.Status }).HasDatabaseName("ix_ticket_chat_participants_session_status");
+            entity.HasIndex(p => new { p.UserId, p.Status }).HasDatabaseName("ix_ticket_chat_participants_user_status");
+            entity.HasIndex(p => new { p.Status, p.ExpiresAt }).HasDatabaseName("ix_ticket_chat_participants_status_expires");
+
+            entity.Property(p => p.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(p => p.SessionId).HasColumnName("session_id");
+            entity.Property(p => p.UserId).HasColumnName("user_id");
+            entity.Property(p => p.Role).HasColumnName("role").HasConversion<string>().HasMaxLength(16);
+            entity.Property(p => p.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(16);
+            entity.Property(p => p.InvitedByUserId).HasColumnName("invited_by_user_id");
+            entity.Property(p => p.InvitedByName).HasColumnName("invited_by_name").HasMaxLength(255);
+            entity.Property(p => p.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(p => p.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+            entity.Property(p => p.AcceptedAt).HasColumnName("accepted_at").HasColumnType("timestamptz");
+            entity.Property(p => p.DeclinedAt).HasColumnName("declined_at").HasColumnType("timestamptz");
+            entity.Property(p => p.RemovedAt).HasColumnName("removed_at").HasColumnType("timestamptz");
+            entity.Property(p => p.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamptz");
+
+            entity.HasOne(p => p.Session).WithMany().HasForeignKey(p => p.SessionId).OnDelete(DeleteBehavior.Cascade);
+        });
     }
 }

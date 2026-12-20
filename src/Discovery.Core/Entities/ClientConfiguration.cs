@@ -34,6 +34,12 @@ public class ClientConfiguration
     /// <summary>Suporte habilitado: permite abertura de chamados/tickets</summary>
     public bool? SupportEnabled { get; set; }
 
+    /// <summary>
+    /// Ativação das chamadas de voz/vídeo do suporte neste cliente.
+    /// null = herda do servidor; true/false = override explícito do cliente.
+    /// </summary>
+    public bool? SupportCallsEnabled { get; set; }
+
     /// <summary>Chat de IA para suporte (null = herda servidor)</summary>
     public bool? ChatAIEnabled { get; set; }
 

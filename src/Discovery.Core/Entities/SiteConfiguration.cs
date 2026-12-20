@@ -32,6 +32,13 @@ public class SiteConfiguration
     /// <summary>Suporte: null = herda cliente/servidor</summary>
     public bool? SupportEnabled { get; set; }
 
+    /// <summary>
+    /// Ativação das chamadas de voz/vídeo do suporte neste site.
+    /// null = herda do cliente e, na ausência dele, do servidor; true/false =
+    /// override explícito do site.
+    /// </summary>
+    public bool? SupportCallsEnabled { get; set; }
+
     /// <summary>Chat de IA para suporte (null = herda cliente/servidor)</summary>
     public bool? ChatAIEnabled { get; set; }
 

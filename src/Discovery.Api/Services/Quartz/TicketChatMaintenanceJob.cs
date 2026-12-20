@@ -32,6 +32,8 @@ public sealed class TicketChatMaintenanceJob : IJob
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var repository = scope.ServiceProvider.GetRequiredService<ITicketChatRepository>();
+        var participantRepository = scope.ServiceProvider.GetRequiredService<ITicketChatParticipantRepository>();
+        var supportCallService = scope.ServiceProvider.GetRequiredService<ISupportCallService>();
         var publisher = scope.ServiceProvider.GetRequiredService<ITicketChatEnvelopePublisher>();
         var activityLog = scope.ServiceProvider.GetRequiredService<IActivityLogService>();
         var options = scope.ServiceProvider.GetRequiredService<IOptions<TicketChatOptions>>().Value;
@@ -39,12 +41,23 @@ public sealed class TicketChatMaintenanceJob : IJob
 
         var now = DateTime.UtcNow;
 
-        var expiredCount = await ExpirePendingInvitesAsync(repository, publisher, activityLog, now, logger, ct);
+        // Contenção emergencial: encerra as chamadas ativas e invalida os leases
+        // antes de qualquer outra manutenção. O gate de heartbeat também recusa.
+        var emergencyEndedCalls = await supportCallService.EnforceEmergencyDisabledAsync(ct);
+
+        // Toque sem resposta e convite de chamada são efêmeros; encerrar a
+        // sessão de chat também precisa encerrar a chamada correspondente.
+        var expiredCalls = await supportCallService.ExpireStaleAsync(now, ct);
+
+        // Convite de colaborador tem TTL próprio e não depende do convite da máquina.
+        var expiredCollaboratorInvites = await participantRepository.ExpireInvitedAsync(now, ct);
+
+        var expiredCount = await ExpirePendingInvitesAsync(repository, participantRepository, supportCallService, publisher, activityLog, now, logger, ct);
 
         var inactivityCutoff = now.AddMinutes(-Math.Max(1, options.InactivityTimeoutMinutes));
-        var inactivityCount = await CloseInactiveSessionsAsync(repository, publisher, activityLog, inactivityCutoff, logger, ct);
+        var inactivityCount = await CloseInactiveSessionsAsync(repository, participantRepository, supportCallService, publisher, activityLog, inactivityCutoff, logger, ct);
 
-        var ticketClosedCount = await CloseSessionsOfClosedTicketsAsync(repository, publisher, activityLog, logger, ct);
+        var ticketClosedCount = await CloseSessionsOfClosedTicketsAsync(repository, participantRepository, supportCallService, publisher, activityLog, logger, ct);
 
         logger.LogInformation(
             "Ticket chat maintenance: expired invites={Expired}, inactive sessions={Inactive}, ticket-closed sessions={TicketClosed}",
@@ -53,6 +66,9 @@ public sealed class TicketChatMaintenanceJob : IJob
         context.Result = new
         {
             expiredInvites = expiredCount,
+            expiredCollaboratorInvites,
+            expiredCalls,
+            emergencyEndedCalls,
             inactiveSessions = inactivityCount,
             ticketClosedSessions = ticketClosedCount
         };
@@ -84,6 +100,8 @@ public sealed class TicketChatMaintenanceJob : IJob
 
     private static async Task<int> ExpirePendingInvitesAsync(
         ITicketChatRepository repository,
+        ITicketChatParticipantRepository participantRepository,
+        ISupportCallService supportCallService,
         ITicketChatEnvelopePublisher publisher,
         IActivityLogService activityLog,
         DateTime nowUtc,
@@ -103,6 +121,8 @@ public sealed class TicketChatMaintenanceJob : IJob
             session.EndReason = "invite_timeout";
 
             await repository.UpdateSessionAsync(session, ct);
+            await participantRepository.RevokeCollaboratorsAsync(session.Id, nowUtc, ct);
+            await supportCallService.EndForSessionAsync(session.Id, "chat_ended", ct);
 
             // O agent também precisa saber que o convite morreu: o sinal de
             // dashboard abaixo só chega ao CONSOLE. Sem o envelope durável o
@@ -134,6 +154,8 @@ public sealed class TicketChatMaintenanceJob : IJob
 
     private static async Task<int> CloseInactiveSessionsAsync(
         ITicketChatRepository repository,
+        ITicketChatParticipantRepository participantRepository,
+        ISupportCallService supportCallService,
         ITicketChatEnvelopePublisher publisher,
         IActivityLogService activityLog,
         DateTime cutoffUtc,
@@ -145,12 +167,19 @@ public sealed class TicketChatMaintenanceJob : IJob
 
         foreach (var session in sessions)
         {
+            // Uma chamada aberta é atividade de suporte: inatividade do TEXTO não
+            // pode derrubar mídia saudável. Fechamento do chamado continua
+            // encerrando a sessão normalmente no outro caminho do job.
+            if (await supportCallService.HasOpenCallAsync(session.Id, ct)) continue;
+
             session.Status = TicketChatSessionStatus.Ended;
             session.EndedAt = DateTime.UtcNow;
             session.EndedBy = TicketChatEndedBy.System;
             session.EndReason = "inactivity";
 
             await repository.UpdateSessionAsync(session, ct);
+            await participantRepository.RevokeCollaboratorsAsync(session.Id, session.EndedAt ?? DateTime.UtcNow, ct);
+            await supportCallService.EndForSessionAsync(session.Id, "chat_ended", ct);
             await AppendClosureMessageAsync(repository, publisher, session, ct);
             await publisher.PublishSessionEndedAsync(session, ct);
             await publisher.PublishSessionStatusSignalAsync(session, ct);
@@ -175,6 +204,8 @@ public sealed class TicketChatMaintenanceJob : IJob
 
     private static async Task<int> CloseSessionsOfClosedTicketsAsync(
         ITicketChatRepository repository,
+        ITicketChatParticipantRepository participantRepository,
+        ISupportCallService supportCallService,
         ITicketChatEnvelopePublisher publisher,
         IActivityLogService activityLog,
         ILogger logger,
@@ -191,6 +222,8 @@ public sealed class TicketChatMaintenanceJob : IJob
             session.EndReason = "ticket_closed";
 
             await repository.UpdateSessionAsync(session, ct);
+            await participantRepository.RevokeCollaboratorsAsync(session.Id, session.EndedAt ?? DateTime.UtcNow, ct);
+            await supportCallService.EndForSessionAsync(session.Id, "chat_ended", ct);
             await AppendClosureMessageAsync(repository, publisher, session, ct);
             await publisher.PublishSessionEndedAsync(session, ct);
             await publisher.PublishSessionStatusSignalAsync(session, ct);

@@ -31,6 +31,7 @@ namespace Discovery.Api.Controllers;
 public class SupportChatController(
     IMediator mediator,
     ITicketChatRepository chatRepository,
+    ITicketChatAccessGuard chatAccessGuard,
     IAgentRepository agentRepository,
     ISiteRepository siteRepository,
     ITicketAccessGuard accessGuard,
@@ -217,7 +218,7 @@ public class SupportChatController(
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> TransferSession(Guid sessionId, [FromBody] TransferTicketChatRequest request, CancellationToken ct = default)
     {
-        if (await ResolveSessionAsync(sessionId, ActionType.Edit, ct) is null)
+        if (await ResolveOwnedSessionAsync(sessionId, ActionType.Edit, ct) is null)
             return NotFound();
 
         var result = await mediator.Send(new TransferTicketChatSessionCommand(
@@ -267,7 +268,7 @@ public class SupportChatController(
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> RetryInvite(Guid sessionId, CancellationToken ct)
     {
-        if (await ResolveSessionAsync(sessionId, ActionType.Edit, ct) is null)
+        if (await ResolveOwnedSessionAsync(sessionId, ActionType.Edit, ct) is null)
             return NotFound();
 
         var result = await mediator.Send(new RetryTicketChatInviteCommand(sessionId), ct);
@@ -468,6 +469,14 @@ public class SupportChatController(
         return await CanAccessSessionAsync(session, action, ct) ? session : null;
     }
 
+    /// <summary>Operações de gestão (transferir/reenviar convite) exigem o Owner ativo.</summary>
+    private async Task<TicketChatSession?> ResolveOwnedSessionAsync(Guid sessionId, ActionType action, CancellationToken ct)
+    {
+        var session = await ResolveSessionAsync(sessionId, action, ct);
+        if (session is null) return null;
+        return await chatAccessGuard.IsActiveOwnerAsync(session.Id, CurrentUserId, ct) ? session : null;
+    }
+
     /// <summary>
     /// Acesso à sessão: vinculada a chamado usa a regra do chamado; avulsa usa o
     /// escopo do cliente dono da máquina (mesma regra das listagens de agentes)
@@ -479,13 +488,14 @@ public class SupportChatController(
     /// </summary>
     private async Task<bool> CanAccessSessionAsync(TicketChatSession session, ActionType action, CancellationToken ct)
     {
-        if (session.TicketId is { } ticketId)
-            return await accessGuard.CanAccessTicketAsync(ticketId, action, ct);
-
-        if (!session.IsVisibleToSupportUser(CurrentUserId))
+        // A membership ativa é a autoridade para leitura/escrita da conversa.
+        // Em sessão vinculada a chamado, a ACL do chamado continua sendo exigida
+        // em adição; o convite não contorna a política do chamado.
+        if (!await chatAccessGuard.HasActiveMembershipAsync(session.Id, CurrentUserId, ct))
             return false;
 
-        return await CanAccessAgentScopeAsync(session.ClientId, session.SiteId ?? Guid.Empty, ct);
+        return session.TicketId is not { } ticketId
+            || await accessGuard.CanAccessTicketAsync(ticketId, action, ct);
     }
 
     private async Task<(Guid ClientId, Guid SiteId)> ResolveAgentScopeAsync(Guid agentId, CancellationToken ct)

@@ -59,6 +59,14 @@ public interface IConfigurationResolver
         => throw new NotSupportedException("ResolveForClientAsync não implementado.");
 
     /// <summary>
+    /// Resolve a configuração efetiva do escopo servidor (sem cliente/site),
+    /// para gates que precisam validar a política global antes de conhecer um
+    /// cliente. Implementação padrão mantém compatibilidade com fakes de teste.
+    /// </summary>
+    Task<ResolvedConfiguration> ResolveForServerAsync()
+        => throw new NotSupportedException("ResolveForServerAsync não implementado.");
+
+    /// <summary>
     /// Configuração efetiva dos processamentos em segundo plano (métricas de
     /// atendente e triagem por IA) para um cliente: global + override do cliente
     /// (null/Empty = apenas o global). Ausentes no override herdam o global.

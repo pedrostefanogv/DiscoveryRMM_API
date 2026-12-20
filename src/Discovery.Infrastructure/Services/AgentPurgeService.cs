@@ -94,6 +94,11 @@ public class AgentPurgeService : IAgentPurgeService
         "agent_clusters",
         "agent_storage_pools",
         "agent_rds_sessions",
+        // Chamadas de suporte (M321): metadados operacionais ligados ao agent
+        // não sobrevivem à purga. Os participantes saem por cascata de support_calls,
+        // mas ficam listados para o guard de cobertura das tabelas com agent_id.
+        "support_call_participants",
+        "support_calls",
     ];
 
     /// <summary>
@@ -113,6 +118,10 @@ public class AgentPurgeService : IAgentPurgeService
         // Histórico do chat de suporte: sobrevive à exclusão do agente; a
         // sessão fica com agent_id = NULL (o registro do chamado permanece).
         "ticket_chat_sessions",
+        // Auditoria de downloads/upload de arquivos: sobrevive à exclusão do
+        // agent (a coluna agent_id é nullable) para não perder evidências de
+        // acesso; apenas desvincula.
+        "file_access_logs",
         // Trilha de auditoria de execuções MCP (M292): é evidência de
         // segurança/compliance — quem acionou qual tool, quando, com que status
         // e erro. Apagar junto com o agente destruiria a evidência; desvincular

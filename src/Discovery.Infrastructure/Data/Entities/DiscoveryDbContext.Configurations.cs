@@ -23,6 +23,8 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.TpmRecoveryEnabled).HasColumnName("tpm_recovery_enabled");
             entity.Property(config => config.CloudBootstrapEnabled).HasColumnName("cloud_bootstrap_enabled");
             entity.Property(config => config.SupportEnabled).HasColumnName("support_enabled");
+            entity.Property(config => config.SupportCallsEnabled).HasColumnName("support_calls_enabled");
+            entity.Property(config => config.SupportCallsEmergencyDisabled).HasColumnName("support_calls_emergency_disabled");
             entity.Property(config => config.ChatAIEnabled).HasColumnName("chat_ai_enabled");
             entity.Property(config => config.KnowledgeBaseEnabled).HasColumnName("knowledge_base_enabled");
             entity.Property(config => config.UpdatesTabEnabled).HasColumnName("updates_tab_enabled");
@@ -137,6 +139,7 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.TpmRecoveryEnabled).HasColumnName("tpm_recovery_enabled");
             entity.Property(config => config.CloudBootstrapEnabled).HasColumnName("cloud_bootstrap_enabled");
             entity.Property(config => config.SupportEnabled).HasColumnName("support_enabled");
+            entity.Property(config => config.SupportCallsEnabled).HasColumnName("support_calls_enabled");
             entity.Property(config => config.ChatAIEnabled).HasColumnName("chat_ai_enabled");
             entity.Property(config => config.KnowledgeBaseEnabled).HasColumnName("knowledge_base_enabled");
             entity.Property(config => config.UpdatesTabEnabled).HasColumnName("updates_tab_enabled");
@@ -214,6 +217,7 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.P2PFilesEnabled).HasColumnName("p2p_files_enabled");
             entity.Property(config => config.TpmRecoveryEnabled).HasColumnName("tpm_recovery_enabled");
             entity.Property(config => config.SupportEnabled).HasColumnName("support_enabled");
+            entity.Property(config => config.SupportCallsEnabled).HasColumnName("support_calls_enabled");
             entity.Property(config => config.ChatAIEnabled).HasColumnName("chat_ai_enabled");
             entity.Property(config => config.KnowledgeBaseEnabled).HasColumnName("knowledge_base_enabled");
             entity.Property(config => config.UpdatesTabEnabled).HasColumnName("updates_tab_enabled");
