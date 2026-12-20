@@ -41,5 +41,10 @@ public enum ResourceType
     Registry,
 
     // Central de Arquivos S3 (portal público /download, links temporários e aba Arquivos do agent).
-    Files
+    Files,
+
+    // Chat de suporte humano (atendente ↔ pessoa atendida e apoio interno).
+    // Separado de Tickets para permitir apoiar a conversa sem dar acesso ao
+    // chamado nem exigir Users.View para escolher um colaborador.
+    SupportChat
 }

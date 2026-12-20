@@ -35,7 +35,7 @@ Este é o contrato backend da chamada de voz/vídeo do chat. Ele complementa o c
 
 ## Rotas
 
-Atendente (JWT de usuário + `Tickets.View/Edit`; sessão vinculada a chamado também exige ACL do chamado):
+Atendente (JWT de usuário + `SupportChat.View/Edit`; sessão vinculada a chamado também exige ACL do chamado):
 
 - `POST /api/v1/support-chat/sessions/{sessionId}/calls` — inicia toque (Owner ativo).
 - `GET  /api/v1/support-chat/sessions/{sessionId}/calls/current`
@@ -81,7 +81,7 @@ Além de `call` (roster/status/version), `participantId`, `role`, `generation`, 
 
 ### Recusa de convite do Guest
 
-`POST /api/v1/support-chat/calls/{callId}/decline` usa a mesma autorização `Tickets.Edit` + ACL/estado de chamada das demais rotas do atendente. Só o usuário vinculado ao participante de papel `Guest` e status `Invited` pode recusar. Efeito: participante vira `Declined`, `declinedAt` é preenchido, `expiresAt`/lease são limpos, a versão da chamada sobe e o Host ativo recebe notificação best-effort `support_call_declined` (payload com `scope: "guest_invite"`). A chamada continua ativa e os demais participantes não são afetados; `leftAt` permanece nulo. Repetir a recusa com o participante já `Declined` é idempotente e não incrementa versão nem notifica de novo. Códigos de conflito: `not_guest_invite` (não é o convidado), `invite_not_pending` (já entrou/saiu/expirou), `invite_expired`, `call_ended`, `concurrent_update`.
+`POST /api/v1/support-chat/calls/{callId}/decline` usa a mesma autorização `SupportChat.Edit` + ACL/estado de chamada das demais rotas do atendente. Só o usuário vinculado ao participante de papel `Guest` e status `Invited` pode recusar. Efeito: participante vira `Declined`, `declinedAt` é preenchido, `expiresAt`/lease são limpos, a versão da chamada sobe e o Host ativo recebe notificação best-effort `support_call_declined` (payload com `scope: "guest_invite"`). A chamada continua ativa e os demais participantes não são afetados; `leftAt` permanece nulo. Repetir a recusa com o participante já `Declined` é idempotente e não incrementa versão nem notifica de novo. Códigos de conflito: `not_guest_invite` (não é o convidado), `invite_not_pending` (já entrou/saiu/expirou), `invite_expired`, `call_ended`, `concurrent_update`.
 
 Reconvidar um Guest anteriormente `Declined` limpa `declinedAt` (e o Join também limpa defensivamente), para que o participante reativado não carregue uma recusa antiga.
 

@@ -179,22 +179,24 @@
 
 #### Chat de suporte vinculado ao chamado
 
-O chat reusa as permissÃµes jÃ¡ existentes do chamado â€” **nÃ£o** hÃ¡ permissÃ£o nova.
-Todos os endpoints user-auth validam o escopo do chamado
+RBAC dedicada: `SupportChat.View/Edit` (migração M323). A migração concede a cada role que já tinha `Tickets.View/Edit` a permissão correspondente, preservando os mesmos escopos de grupo; os endpoints de chat não usam mais Tickets.
+Endpoints vinculados ao chamado continuam validando o escopo do chamado
 (`CanAccessTicketAsync`/`ITicketAccessGuard`) alÃ©m da permissÃ£o.
 
 | Endpoint                                                                        | PermissÃ£o       | Scope |
 | ------------------------------------------------------------------------------- | --------------- | ----- |
-| `GET  /api/v1/tickets/{id}/chat/sessions/current`                              | `Tickets.View`  | G     |
-| `GET  /api/v1/tickets/{id}/chat/sessions`                                      | `Tickets.View`  | G     |
-| `GET  /api/v1/tickets/{id}/chat/sessions/{sessionId}/messages`                 | `Tickets.View`  | G     |
-| `GET  /api/v1/tickets/{id}/chat/attachments/{attachmentId}`                    | `Tickets.View`  | G     |
-| `POST /api/v1/tickets/{id}/chat/sessions` (start â€” **sÃ³ o atendente**)         | `Tickets.Edit`  | G     |
-| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/invite/retry`             | `Tickets.Edit`  | G     |
-| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/messages`                 | `Tickets.Edit`  | G     |
-| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/end`                      | `Tickets.Edit`  | G     |
-| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/attachments/*`            | `Tickets.Edit`  | G     |
+| `GET  /api/v1/tickets/{id}/chat/sessions/current`                              | `SupportChat.View`  | G     |
+| `GET  /api/v1/tickets/{id}/chat/sessions`                                      | `SupportChat.View`  | G     |
+| `GET  /api/v1/tickets/{id}/chat/sessions/{sessionId}/messages`                 | `SupportChat.View`  | G     |
+| `GET  /api/v1/tickets/{id}/chat/attachments/{attachmentId}`                    | `SupportChat.View`  | G     |
+| `POST /api/v1/tickets/{id}/chat/sessions` (start â€” **sÃ³ o atendente**)         | `SupportChat.Edit`  | G     |
+| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/invite/retry`             | `SupportChat.Edit`  | G     |
+| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/messages`                 | `SupportChat.Edit`  | G     |
+| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/end`                      | `SupportChat.Edit`  | G     |
+| `POST /api/v1/tickets/{id}/chat/sessions/{sessionId}/attachments/*`            | `SupportChat.Edit`  | G     |
 
+
+Os controllers `SupportChatController`, `TicketChatController`, `SupportChatParticipantsController` e `SupportCallController` exigem `SupportChat.View/Edit` com `ScopeSource.AccessList`; membership/ownership e ACL do chamado continuam sendo checados. A concessão é preservada para papéis existentes; papéis novos podem receber só View ou Edit conforme o RBAC. `GET /api/v1/support-chat/sessions/{sessionId}/collaborator-candidates?query=&limit=` exige `SupportChat.Edit` + Owner ativo e retorna apenas usuários ativos com `SupportChat.Edit` no escopo do chat; não exige `Users.View` e não devolve segredos (ver `SUPPORT_CHAT_RBAC.md`).
 Lado do agent (`/api/v1/agent-auth/me/support-chat/*`): autenticaÃ§Ã£o por token
 `mdz_` + `X-Agent-ID`; **nenhum** endpoint cria sessÃ£o e toda rota valida que a
 sessÃ£o pertence ao agent autenticado (404 caso contrÃ¡rio).

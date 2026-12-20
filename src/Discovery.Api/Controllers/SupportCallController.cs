@@ -20,7 +20,7 @@ public sealed class SupportCallController(
     private Guid? CurrentUserId => HttpContext.Items["UserId"] as Guid?;
 
     [HttpPost("sessions/{sessionId:guid}/calls")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Start(Guid sessionId, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();
@@ -29,7 +29,7 @@ public sealed class SupportCallController(
     }
 
     [HttpGet("sessions/{sessionId:guid}/calls/current")]
-    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> Current(Guid sessionId, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();
@@ -38,7 +38,7 @@ public sealed class SupportCallController(
     }
 
     [HttpGet("calls/invites/pending")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Pending(CancellationToken ct)
     {
         if (CurrentUserId is not { } userId) return Unauthorized();
@@ -46,7 +46,7 @@ public sealed class SupportCallController(
     }
 
     [HttpPost("calls/{callId:guid}/participants")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Invite(Guid callId, [FromBody] InviteSupportCallGuestRequest request, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();
@@ -55,7 +55,7 @@ public sealed class SupportCallController(
     }
 
     [HttpPost("calls/{callId:guid}/join")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Join(Guid callId, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();
@@ -64,7 +64,7 @@ public sealed class SupportCallController(
     }
 
     [HttpPost("calls/{callId:guid}/heartbeat")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Heartbeat(Guid callId, [FromBody] SupportCallHeartbeatRequest request, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();
@@ -73,7 +73,7 @@ public sealed class SupportCallController(
     }
 
     [HttpPost("calls/{callId:guid}/leave")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Leave(Guid callId, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();
@@ -83,7 +83,7 @@ public sealed class SupportCallController(
 
     /// <summary>Recusa do convite de chamada (Guest). Não encerra a chamada dos demais.</summary>
     [HttpPost("calls/{callId:guid}/decline")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> DeclineInvite(Guid callId, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();
@@ -92,7 +92,7 @@ public sealed class SupportCallController(
     }
 
     [HttpPost("calls/{callId:guid}/end")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> End(Guid callId, CancellationToken ct)
     {
         if (CurrentUserId is null) return Unauthorized();

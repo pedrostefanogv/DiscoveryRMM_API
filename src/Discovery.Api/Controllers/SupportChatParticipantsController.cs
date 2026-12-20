@@ -23,13 +23,14 @@ public sealed class SupportChatParticipantsController(
     ITicketChatRepository chatRepository,
     ITicketChatParticipantRepository participantRepository,
     ITicketChatAccessGuard chatAccessGuard,
-    ITicketAccessGuard ticketAccessGuard) : ControllerBase
+    ITicketAccessGuard ticketAccessGuard,
+    ISupportChatCandidateDirectory candidateDirectory) : ControllerBase
 {
     private Guid? CurrentUserId => HttpContext.Items["UserId"] as Guid?;
     private string CurrentUserName => User?.Identity?.Name ?? (HttpContext.Items["Username"] as string) ?? "suporte";
 
     [HttpGet("sessions/{sessionId:guid}/participants")]
-    [RequirePermission(ResourceType.Tickets, ActionType.View, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> List(Guid sessionId, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(sessionId, ct);
@@ -37,8 +38,24 @@ public sealed class SupportChatParticipantsController(
         return (await mediator.Send(new GetTicketChatParticipantsQuery(sessionId), ct)).ToActionResult();
     }
 
+    /// <summary>
+    /// Candidatos a apoio: usuários ATIVOS com SupportChat.Edit efetivo no escopo
+    /// do chat. Não exige Users.View e devolve somente identidade mínima.
+    /// </summary>
+    [HttpGet("sessions/{sessionId:guid}/collaborator-candidates")]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> CollaboratorCandidates(Guid sessionId, [FromQuery] string? query, [FromQuery] int? limit, CancellationToken ct)
+    {
+        if (CurrentUserId is not { } requesterId) return Unauthorized();
+        var session = await chatRepository.GetByIdAsync(sessionId, ct);
+        if (session is null || !await CanManageAsync(session, ct)) return NotFound();
+        var candidates = await candidateDirectory.FindEligibleAsync(
+            session.ClientId, session.SiteId, query, limit ?? 20, requesterId, ct);
+        return Ok(candidates);
+    }
+
     [HttpPost("sessions/{sessionId:guid}/participants")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Invite(Guid sessionId, [FromBody] InviteTicketChatParticipantRequest request, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(sessionId, ct);
@@ -48,7 +65,7 @@ public sealed class SupportChatParticipantsController(
     }
 
     [HttpDelete("sessions/{sessionId:guid}/participants/{userId:guid}")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Remove(Guid sessionId, Guid userId, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(sessionId, ct);
@@ -58,7 +75,7 @@ public sealed class SupportChatParticipantsController(
     }
 
     [HttpGet("invites/pending")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Pending(CancellationToken ct)
     {
         if (CurrentUserId is not { } userId) return Unauthorized();
@@ -66,7 +83,7 @@ public sealed class SupportChatParticipantsController(
     }
 
     [HttpPost("invites/{participantId:guid}/accept")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Accept(Guid participantId, CancellationToken ct)
     {
         if (CurrentUserId is not { } userId) return Unauthorized();
@@ -84,7 +101,7 @@ public sealed class SupportChatParticipantsController(
     }
 
     [HttpPost("invites/{participantId:guid}/decline")]
-    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Decline(Guid participantId, CancellationToken ct)
     {
         if (CurrentUserId is not { } userId) return Unauthorized();
