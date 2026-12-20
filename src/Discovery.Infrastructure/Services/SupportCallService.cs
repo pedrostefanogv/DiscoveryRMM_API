@@ -91,10 +91,23 @@ public sealed class SupportCallService(
 
     public async Task<Result<SupportCallStateDto>> GetCurrentForAgentAsync(Guid agentId, CancellationToken ct = default)
     {
-        var agent = await agents.GetByIdAsync(agentId);
-        var site = agent is null ? null : await sites.GetByIdAsync(agent.SiteId);
         var call = await calls.GetCurrentForAgentAsync(agentId, ct);
-        var capabilities = await GetCapabilitiesDtoAsync(site?.ClientId, agent?.SiteId, ct);
+        Guid? capabilityClientId; Guid? capabilitySiteId;
+        if (call is not null)
+        {
+            // O join/heartbeat usam o escopo PERSISTIDO da chamada. Se o agent
+            // mudar de site durante uma chamada, a UI precisa ver o mesmo gate.
+            capabilityClientId = call.ClientId;
+            capabilitySiteId = call.SiteId;
+        }
+        else
+        {
+            var agent = await agents.GetByIdAsync(agentId);
+            var site = agent is null ? null : await sites.GetByIdAsync(agent.SiteId);
+            capabilityClientId = site?.ClientId;
+            capabilitySiteId = agent?.SiteId;
+        }
+        var capabilities = await GetCapabilitiesDtoAsync(capabilityClientId, capabilitySiteId, ct);
         return Result<SupportCallStateDto>.Success(new SupportCallStateDto(call is not null, call is null ? null : await MapAsync(call, ct), capabilities));
     }
 
@@ -132,7 +145,8 @@ public sealed class SupportCallService(
             {
                 already.Role = SupportCallParticipantRole.Guest; already.Status = SupportCallParticipantStatus.Invited;
                 already.InvitedByUserId = requesterUserId; already.ExpiresAt = now.AddMinutes(Math.Max(1, _options.InviteTtlMinutes));
-                already.AcceptedAt = null; already.JoinedAt = null; already.LeftAt = null; already.LeaseExpiresAt = null; already.UpdatedAt = now;
+                already.AcceptedAt = null; already.JoinedAt = null; already.LeftAt = null; already.DeclinedAt = null;
+                already.LeaseExpiresAt = null; already.UpdatedAt = now;
                 await calls.UpdateParticipantAsync(already, ct);
             }
             else
@@ -322,6 +336,7 @@ public sealed class SupportCallService(
 
         participant.Generation += 1; participant.Status = SupportCallParticipantStatus.Active;
         participant.AcceptedAt ??= now; participant.JoinedAt ??= now; participant.LeftAt = null; participant.ExpiresAt = null;
+        participant.DeclinedAt = null;
         participant.LeaseExpiresAt = now.AddSeconds(Math.Max(15, _options.JoinLeaseSeconds)); participant.UpdatedAt = now;
         call.Version++;
         try { await calls.UpdateAsync(call, ct); }

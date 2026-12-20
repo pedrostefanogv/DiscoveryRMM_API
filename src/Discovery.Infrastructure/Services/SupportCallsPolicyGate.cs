@@ -56,7 +56,13 @@ public sealed class SupportCallsPolicyGate(IConfigurationResolver resolver) : IS
             EmergencyDisabled: calls.EmergencyDisabled,
             CallAvailable: available,
             CallUnavailableReason: reason,
-            WebRtcSource: SourceOf(resolved, "RemoteAccessWebRtcEnabled"),
+            // Origem da decisão EFETIVA: se a policy blob está Enabled=false ela
+            // bloqueia mesmo com a flag ligada; a origem reportada deve ser a da
+            // policy, não a do flag. Com a policy ligada, a flag decide e sua
+            // origem é a relevante.
+            WebRtcSource: !resolved.RemoteAccessWebRtc.Enabled
+                ? SourceOf(resolved, "RemoteAccessWebRtcPolicyJson")
+                : SourceOf(resolved, "RemoteAccessWebRtcEnabled"),
             CallsSource: SourceOf(resolved, "SupportCallsEnabled"),
             WebRtcPolicy: resolved.RemoteAccessWebRtc);
     }

@@ -30,7 +30,8 @@ Este é o contrato backend da chamada de voz/vídeo do chat. Ele complementa o c
 
 - `callAvailable = callsEnabled && webRtcEnabled && !emergencyDisabled`. O frontend deve usar esse booleano para mostrar Ligar/Entrar.
 - `callUnavailableReason`: `available` | `calls_disabled` | `webrtc_disabled` | `emergency_disabled` (precedência: emergência > chamadas > WebRTC).
-- `webRtcSource` é a origem do flag `RemoteAccessWebRtcEnabled`; `callsSource`, a origem de `SupportCallsEnabled`. Valores: `Global`, `Client`, `Site`, `Block` (enum de prioridade de configuração).
+- `webRtcSource` é a origem da decisão **efetiva** do WebRTC: se a policy `RemoteAccessWebRtcPolicy.Enabled=false`, reporta a origem dessa policy (`RemoteAccessWebRtcPolicyJson`), mesmo que a flag `RemoteAccessWebRtcEnabled` esteja ligada em outro escopo; com a policy ligada, reporta a origem do flag. `callsSource` é a origem de `SupportCallsEnabled`. Valores: `Global`, `Client`, `Site`, `Block`.
+- No `current` do agent, quando existe chamada aberta, as capabilities são resolvidas pelo `clientId/siteId` **persistidos na chamada** (o mesmo escopo de Join/Heartbeat). Só sem chamada aberta usa o site atual do agent.
 
 ## Rotas
 
@@ -81,6 +82,8 @@ Além de `call` (roster/status/version), `participantId`, `role`, `generation`, 
 ### Recusa de convite do Guest
 
 `POST /api/v1/support-chat/calls/{callId}/decline` usa a mesma autorização `Tickets.Edit` + ACL/estado de chamada das demais rotas do atendente. Só o usuário vinculado ao participante de papel `Guest` e status `Invited` pode recusar. Efeito: participante vira `Declined`, `declinedAt` é preenchido, `expiresAt`/lease são limpos, a versão da chamada sobe e o Host ativo recebe notificação best-effort `support_call_declined` (payload com `scope: "guest_invite"`). A chamada continua ativa e os demais participantes não são afetados; `leftAt` permanece nulo. Repetir a recusa com o participante já `Declined` é idempotente e não incrementa versão nem notifica de novo. Códigos de conflito: `not_guest_invite` (não é o convidado), `invite_not_pending` (já entrou/saiu/expirou), `invite_expired`, `call_ended`, `concurrent_update`.
+
+Reconvidar um Guest anteriormente `Declined` limpa `declinedAt` (e o Join também limpa defensivamente), para que o participante reativado não carregue uma recusa antiga.
 
 ## Lease e heartbeat
 

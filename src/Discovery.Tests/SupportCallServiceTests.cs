@@ -204,6 +204,22 @@ public class SupportCallServiceTests
         Assert.That(again.IsSuccess, Is.True, "recusar duas vezes é idempotente");
         Assert.That(again.Value!.Version, Is.EqualTo(declined.Value.Version), "idempotência não incrementa versão nova");
 
+        // Regressão: recusar → reinvitar → entrar não pode deixar DeclinedAt antigo
+        // num participante ativo.
+        var reinvited = await svc.InviteGuestAsync(call.Id, guest, owner, CancellationToken.None);
+        Assert.That(reinvited.IsSuccess, Is.True);
+        var afterReinvite = await db.SupportCallParticipants.AsNoTracking().SingleAsync(p => p.CallId == call.Id && p.UserId == guest);
+        Assert.That(afterReinvite.Status, Is.EqualTo(SupportCallParticipantStatus.Invited));
+        Assert.That(afterReinvite.DeclinedAt, Is.Null, "reinvite precisa limpar o DeclinedAt anterior");
+        var rejoined = await svc.JoinAsync(call.Id, guest, null, CancellationToken.None);
+        Assert.That(rejoined.IsSuccess, Is.True, rejoined.IsFailure ? rejoined.Errors[0].Message : null);
+        var afterRejoin = await db.SupportCallParticipants.AsNoTracking().SingleAsync(p => p.CallId == call.Id && p.UserId == guest);
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterRejoin.Status, Is.EqualTo(SupportCallParticipantStatus.Active));
+            Assert.That(afterRejoin.DeclinedAt, Is.Null, "participante ativo não carrega recusa antiga");
+        });
+
         var hostAttempt = await svc.DeclineInviteAsync(call.Id, owner, CancellationToken.None);
         Assert.That(hostAttempt.IsFailure && hostAttempt.Errors[0].Message == "not_guest_invite", Is.True);
         var outsider = await svc.DeclineInviteAsync(call.Id, Guid.NewGuid(), CancellationToken.None);
@@ -235,6 +251,34 @@ public class SupportCallServiceTests
         Assert.That(failed.IsFailure && failed.Errors[0].Message == "webrtc_disabled", Is.True);
         Assert.That(after.Generation, Is.EqualTo(before.Generation), "WebRTC desligado não pode avançar a geração");
         Assert.That(after.LeaseExpiresAt, Is.Null, "WebRTC desligado não pode persistir lease");
+    }
+
+    [Test]
+    public async Task AgentCurrentCapabilities_UseCallScope_ThenFallbackToAgentSiteWithoutCall()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var gate = new PolicyGate(true);
+        var svc = Service(db, Parts(db), gate);
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+        await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
+
+        // O agent muda de site com a chamada ainda ativa. Join/heartbeat e a UI
+        // precisam continuar vendo o escopo persistido na chamada.
+        var agent = await db.Agents.SingleAsync(a => a.Id == agentId);
+        var newSite = new Site { Id = Guid.NewGuid(), ClientId = session.ClientId, Name = "Site novo", IsActive = true, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+        db.Sites.Add(newSite); agent.SiteId = newSite.Id; await db.SaveChangesAsync();
+
+        var currentWithCall = await svc.GetCurrentForAgentAsync(agentId, CancellationToken.None);
+        Assert.That(currentWithCall.IsSuccess && currentWithCall.Value!.HasCall, Is.True);
+        Assert.That(gate.LastSiteId, Is.EqualTo(session.SiteId), "capabilities da chamada usam o site persistido, não o site atual do agent");
+        Assert.That(gate.LastClientId, Is.EqualTo(session.ClientId));
+
+        await svc.EndAsync(call.Id, owner, null, CancellationToken.None);
+        var currentWithoutCall = await svc.GetCurrentForAgentAsync(agentId, CancellationToken.None);
+        Assert.That(currentWithoutCall.IsSuccess && currentWithoutCall.Value!.HasCall, Is.False);
+        Assert.That(gate.LastSiteId, Is.EqualTo(newSite.Id), "sem chamada, o fallback é o site atual do agent");
     }
 
     [Test]
@@ -330,6 +374,8 @@ public class SupportCallServiceTests
         RemoteAccessWebRtcPolicy? webRtcPolicy = null) : ISupportCallsPolicyGate
     {
         private readonly RemoteAccessWebRtcPolicy _webRtcPolicy = webRtcPolicy ?? TestWebRtcPolicy();
+        public Guid? LastClientId { get; private set; }
+        public Guid? LastSiteId { get; private set; }
 
         public Task<SupportCallsAvailability> GetAvailabilityAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
             => Task.FromResult(new SupportCallsAvailability(available && !emergencyDisabled, available, emergencyDisabled, ConfigurationPriorityType.Global,
@@ -339,6 +385,7 @@ public class SupportCallServiceTests
 
         public Task<SupportCallCapabilities> GetCapabilitiesAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
         {
+            LastClientId = clientId; LastSiteId = siteId;
             var callAvailable = available && !emergencyDisabled && webRtcEnabled;
             var reason = emergencyDisabled ? SupportCallsAvailability.EmergencyDisabledReason
                 : !available ? "calls_disabled"

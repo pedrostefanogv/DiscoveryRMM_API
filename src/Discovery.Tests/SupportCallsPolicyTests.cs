@@ -311,6 +311,22 @@ public class SupportCallsPolicyTests
         });
     }
 
+    [Test]
+    public async Task Capabilities_FlagWebRtcLigadaComPolicyDesligada_ReportaOrigemDaPolicy()
+    {
+        await using var db = CreateDb();
+        var siteId = await SeedAsync(db, serverEnabled: true, emergency: false, clientEnabled: null, siteEnabled: null,
+            serverWebRtcFlag: false, clientWebRtcFlag: true, serverWebRtcPolicyJson: new RemoteAccessWebRtcPolicy().ToJson());
+        var caps = await new SupportCallsPolicyGate(BuildResolver(db)).GetCapabilitiesAsync(null, siteId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(caps.WebRtcEnabled, Is.False, "flag ligada no cliente não vence a policy blob Enabled=false");
+            Assert.That(caps.CallUnavailableReason, Is.EqualTo("webrtc_disabled"));
+            Assert.That(caps.WebRtcSource, Is.EqualTo("Global"), "a origem efetiva é a da policy que bloqueou, não a do flag Client");
+        });
+    }
+
     private static string WebRtcPolicyJson()
         => new RemoteAccessWebRtcPolicy
         {
