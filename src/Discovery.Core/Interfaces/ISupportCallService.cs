@@ -13,6 +13,8 @@ public interface ISupportCallService
     Task<Result<SupportCallDto>> InviteGuestAsync(Guid callId, Guid targetUserId, Guid? requesterUserId, CancellationToken ct = default);
     Task<Result<SupportCallDto>> AcceptAsync(Guid callId, Guid agentId, CancellationToken ct = default);
     Task<Result<SupportCallDto>> DeclineAsync(Guid callId, Guid agentId, CancellationToken ct = default);
+    /// <summary>Recusa do convite de Guest (console); não encerra a chamada dos demais.</summary>
+    Task<Result<SupportCallDto>> DeclineInviteAsync(Guid callId, Guid? userId, CancellationToken ct = default);
     Task<Result<SupportCallJoinDto>> JoinAsync(Guid callId, Guid? userId, Guid? agentId, CancellationToken ct = default);
     Task<Result<SupportCallDto>> LeaveAsync(Guid callId, Guid? userId, Guid? agentId, CancellationToken ct = default);
     Task<Result<SupportCallDto>> EndAsync(Guid callId, Guid? userId, Guid? agentId, CancellationToken ct = default);

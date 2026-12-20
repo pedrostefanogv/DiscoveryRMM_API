@@ -81,6 +81,16 @@ public sealed class SupportCallController(
         return Map(await calls.LeaveAsync(callId, CurrentUserId, null, ct));
     }
 
+    /// <summary>Recusa do convite de chamada (Guest). Não encerra a chamada dos demais.</summary>
+    [HttpPost("calls/{callId:guid}/decline")]
+    [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> DeclineInvite(Guid callId, CancellationToken ct)
+    {
+        if (CurrentUserId is null) return Unauthorized();
+        if (!await CanAccessCallAsync(callId, ActionType.Edit, ct)) return NotFound();
+        return Map(await calls.DeclineInviteAsync(callId, CurrentUserId, ct));
+    }
+
     [HttpPost("calls/{callId:guid}/end")]
     [RequirePermission(ResourceType.Tickets, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> End(Guid callId, CancellationToken ct)
@@ -126,10 +136,12 @@ public sealed class SupportCallController(
         "already_in_call" => "Este usuário já está na chamada ou foi convidado.",
         "participant_limit" => "A chamada atingiu o limite de participantes.",
         "invite_expired" => "O convite para a chamada expirou.",
+        "not_guest_invite" => "Este usuário não é o convidado deste convite de chamada.",
+        "invite_not_pending" => "Este convite não está mais pendente.",
         "call_not_active" => "A chamada ainda não foi aceita.",
         "call_ended" => "A chamada já terminou.",
         "calls_disabled" => "As chamadas de suporte estão desativadas para este escopo.",
-        "turn_unavailable" => "As chamadas estão indisponíveis: não há um relay TURN próprio configurado.",
+        "webrtc_disabled" => "As chamadas de suporte estão desativadas porque o WebRTC está desligado neste escopo.",
         "call_not_found" => "Chamada não encontrada.",
         "signaling_unavailable" => "Não foi possível emitir a credencial de sinalização da chamada.",
         "stale_generation" => "Esta janela foi substituída por uma sessão mais recente da chamada.",
@@ -137,7 +149,6 @@ public sealed class SupportCallController(
         "emergency_disabled" => "As chamadas foram bloqueadas emergencialmente e esta chamada foi encerrada.",
         "call_concurrency" => "Outra chamada foi iniciada ao mesmo tempo. Atualize o estado da conversa.",
         "concurrent_update" => "A chamada foi alterada por outra janela. Atualize o estado e tente novamente.",
-        "turn_config_invalid" => "A configuração de TURN das chamadas é inválida.",
         _ => "Não foi possível concluir a operação."
     };
 }

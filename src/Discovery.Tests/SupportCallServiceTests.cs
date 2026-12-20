@@ -21,21 +21,26 @@ namespace Discovery.Tests;
 public class SupportCallServiceTests
 {
     [Test]
-    public async Task Start_IsBlockedByPolicy_AndWhenTurnIsMissing()
+    public async Task Start_IsBlockedByCallsPolicy_AndByWebRtcGate()
     {
         using var db = CreateDb();
         var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var session = await SeedAsync(db, owner, agentId);
         var baseParts = Parts(db);
-        var ice = Ice(configured: false);
-
-        var noPolicy = Service(db, baseParts, new PolicyGate(false), ice);
+        var noPolicy = Service(db, baseParts, new PolicyGate(false));
         var blocked = await noPolicy.StartAsync(session.Id, owner, CancellationToken.None);
         Assert.That(blocked.IsFailure && blocked.Errors[0].Message == "calls_disabled", Is.True);
 
-        var noTurn = Service(db, baseParts, new PolicyGate(true), ice);
-        var blockedTurn = await noTurn.StartAsync(session.Id, owner, CancellationToken.None);
-        Assert.That(blockedTurn.IsFailure && blockedTurn.Errors[0].Message == "turn_unavailable", Is.True);
+        var noWebRtc = Service(db, baseParts, new PolicyGate(true, webRtcEnabled: false));
+        var blockedWebRtc = await noWebRtc.StartAsync(session.Id, owner, CancellationToken.None);
+        Assert.That(blockedWebRtc.IsFailure && blockedWebRtc.Errors[0].Message == "webrtc_disabled", Is.True);
         Assert.That(db.SupportCalls.Count(), Is.Zero, "falha de gate não pode deixar chamada pendurada");
+
+        var started = await Service(db, baseParts, new PolicyGate(true)).StartAsync(session.Id, owner, CancellationToken.None);
+        Assert.That(started.IsSuccess, Is.True);
+        var rtcOff = Service(db, Parts(db), new PolicyGate(true, webRtcEnabled: false));
+        var acceptDenied = await rtcOff.AcceptAsync(started.Value!.Id, agentId, CancellationToken.None);
+        Assert.That(acceptDenied.IsFailure && acceptDenied.Errors[0].Message == "webrtc_disabled", Is.True);
+        Assert.That((await new SupportCallRepository(db).GetByIdAsync(started.Value.Id))!.Status, Is.EqualTo(SupportCallStatus.Ringing));
     }
 
     [Test]
@@ -44,15 +49,20 @@ public class SupportCallServiceTests
         using var db = CreateDb();
         var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var guest1 = Guid.NewGuid(); var guest2 = Guid.NewGuid(); var outsider = Guid.NewGuid();
         var session = await SeedAsync(db, owner, agentId, guest1, guest2);
-        var parts = Parts(db); var ice = Ice(configured: true);
+        var parts = Parts(db);
         var notifications = new CallNotificationRecorder(); var nats = new FakeNatsCredentials();
-        var svc = Service(db, parts, new PolicyGate(true), ice, notifications, nats);
+        var svc = Service(db, parts, new PolicyGate(true), notifications, nats);
 
         var start = await svc.StartAsync(session.Id, owner, CancellationToken.None);
         Assert.That(start.IsSuccess, Is.True, start.IsFailure ? start.Errors[0].Message : null);
         var call = start.Value!;
         Assert.That(call.Status, Is.EqualTo("Ringing"));
         Assert.That(call.Participants.Select(p => p.Role), Is.EquivalentTo(new[] { "Host", "EndUser" }));
+        var currentForSession = await svc.GetCurrentForSessionAsync(session.Id, owner, CancellationToken.None);
+        var currentForAgent = await svc.GetCurrentForAgentAsync(agentId, CancellationToken.None);
+        Assert.That(currentForSession.Value!.Capabilities?.CallAvailable, Is.True);
+        Assert.That(currentForAgent.Value!.Capabilities?.CallAvailable, Is.True);
+        Assert.That(currentForSession.Value.Capabilities!.WebRtcSource, Is.EqualTo("Global"));
         Assert.That((await svc.JoinAsync(call.Id, owner, null, CancellationToken.None)).IsFailure, Is.True, "host não recebe mídia antes do aceite");
 
         var accepted = await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
@@ -114,7 +124,7 @@ public class SupportCallServiceTests
         using var db = CreateDb();
         var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var guest = Guid.NewGuid();
         var session = await SeedAsync(db, owner, agentId, guest);
-        var svc = Service(db, Parts(db), new PolicyGate(true), Ice(true));
+        var svc = Service(db, Parts(db), new PolicyGate(true));
         var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
         await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
         var ownerJoin = await svc.JoinAsync(call.Id, owner, null, CancellationToken.None);
@@ -122,7 +132,7 @@ public class SupportCallServiceTests
         var guestJoin = await svc.JoinAsync(call.Id, guest, null, CancellationToken.None);
         Assert.That(ownerJoin.IsSuccess && guestJoin.IsSuccess, Is.True);
 
-        var emergency = Service(db, Parts(db), new PolicyGate(true, emergencyDisabled: true), Ice(true));
+        var emergency = Service(db, Parts(db), new PolicyGate(true, emergencyDisabled: true));
         var ended = await emergency.EnforceEmergencyDisabledAsync(CancellationToken.None);
         var after = await new SupportCallRepository(db).GetByIdAsync(call.Id);
 
@@ -142,82 +152,158 @@ public class SupportCallServiceTests
         using var db = CreateDb();
         var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var guest = Guid.NewGuid();
         var session = await SeedAsync(db, owner, agentId, guest);
-        var svc = Service(db, Parts(db), new PolicyGate(true), Ice(true));
+        var svc = Service(db, Parts(db), new PolicyGate(true));
         var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
         await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
 
         var notifications = new CallNotificationRecorder();
-        var deniedSvc = Service(db, Parts(db), new PolicyGate(false), Ice(true), notifications);
+        var deniedSvc = Service(db, Parts(db), new PolicyGate(false), notifications);
         var denied = await deniedSvc.InviteGuestAsync(call.Id, guest, owner, CancellationToken.None);
 
         Assert.That(denied.IsFailure && denied.Errors[0].Message == "calls_disabled", Is.True);
         Assert.That(db.SupportCallParticipants.AsNoTracking().Any(p => p.CallId == call.Id && p.UserId == guest), Is.False, "gate não pode deixar convite parcial");
         Assert.That(notifications.Requests.Any(n => n.EventType == "support_call_invite"), Is.False);
+
+        var rtcDenied = await Service(db, Parts(db), new PolicyGate(true, webRtcEnabled: false), notifications)
+            .InviteGuestAsync(call.Id, guest, owner, CancellationToken.None);
+        Assert.That(rtcDenied.IsFailure && rtcDenied.Errors[0].Message == "webrtc_disabled", Is.True);
+        Assert.That(db.SupportCallParticipants.AsNoTracking().Any(p => p.CallId == call.Id && p.UserId == guest), Is.False);
     }
 
     [Test]
-    public async Task Join_BuildsIceBeforePersistingLeaseAndGeneration()
+    public async Task GuestDeclineInvite_IsSemantic_Idempotent_DoesNotEndCall_AndNotifiesHost()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var guest = Guid.NewGuid(); var guest2 = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId, guest, guest2);
+        var notifications = new CallNotificationRecorder();
+        var svc = Service(db, Parts(db), new PolicyGate(true), notifications);
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+        await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
+        var invited = await svc.InviteGuestAsync(call.Id, guest, owner, CancellationToken.None);
+        var versionAfterInvite = invited.Value!.Version;
+
+        var declined = await svc.DeclineInviteAsync(call.Id, guest, CancellationToken.None);
+
+        Assert.That(declined.IsSuccess, Is.True, declined.IsFailure ? declined.Errors[0].Message : null);
+        Assert.That(declined.Value!.Status, Is.EqualTo("Active"), "recusar convite não encerra a chamada dos demais");
+        Assert.That(declined.Value.Version, Is.EqualTo(versionAfterInvite + 1));
+        var row = await db.SupportCallParticipants.AsNoTracking().SingleAsync(p => p.CallId == call.Id && p.UserId == guest);
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.Status, Is.EqualTo(SupportCallParticipantStatus.Declined));
+            Assert.That(row.DeclinedAt, Is.Not.Null);
+            Assert.That(row.LeftAt, Is.Null, "recusa de convite não pode reutilizar a semântica de /leave");
+            Assert.That(row.ExpiresAt, Is.Null);
+        });
+        Assert.That(notifications.Requests.Any(n => n.EventType == "support_call_declined" && n.RecipientUserId == owner
+            && n.Title == "Convite de chamada recusado"), Is.True, "Host deve receber a recusa do convite");
+        Assert.That((await svc.GetPendingInvitesAsync(guest, CancellationToken.None)).Value!, Is.Empty);
+
+        var again = await svc.DeclineInviteAsync(call.Id, guest, CancellationToken.None);
+        Assert.That(again.IsSuccess, Is.True, "recusar duas vezes é idempotente");
+        Assert.That(again.Value!.Version, Is.EqualTo(declined.Value.Version), "idempotência não incrementa versão nova");
+
+        var hostAttempt = await svc.DeclineInviteAsync(call.Id, owner, CancellationToken.None);
+        Assert.That(hostAttempt.IsFailure && hostAttempt.Errors[0].Message == "not_guest_invite", Is.True);
+        var outsider = await svc.DeclineInviteAsync(call.Id, Guid.NewGuid(), CancellationToken.None);
+        Assert.That(outsider.IsFailure && outsider.Errors[0].Message == "not_guest_invite", Is.True);
+
+        await svc.InviteGuestAsync(call.Id, guest2, owner, CancellationToken.None);
+        var acceptedInvite = await svc.JoinAsync(call.Id, guest2, null, CancellationToken.None);
+        Assert.That(acceptedInvite.IsSuccess, Is.True);
+        var tooLate = await svc.DeclineInviteAsync(call.Id, guest2, CancellationToken.None);
+        Assert.That(tooLate.IsFailure && tooLate.Errors[0].Message == "invite_not_pending", Is.True);
+        Assert.That((await new SupportCallRepository(db).GetByIdAsync(call.Id))!.Status, Is.EqualTo(SupportCallStatus.Active));
+    }
+
+    [Test]
+    public async Task Join_WhenWebRtcIsDisabled_ReturnsWebrtcDisabledWithoutChangingLease()
     {
         using var db = CreateDb();
         var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
         var session = await SeedAsync(db, owner, agentId);
-        var svc = Service(db, Parts(db), new PolicyGate(true), Ice(true));
+        var svc = Service(db, Parts(db), new PolicyGate(true));
         var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
         await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
         var before = await db.SupportCallParticipants.AsNoTracking().SingleAsync(p => p.CallId == call.Id && p.UserId == owner);
 
-        var broken = Service(db, Parts(db), new PolicyGate(true), new LateTurnFailureIce());
-        var failed = await broken.JoinAsync(call.Id, owner, null, CancellationToken.None);
+        var disabled = Service(db, Parts(db), new PolicyGate(true, webRtcEnabled: false));
+        var failed = await disabled.JoinAsync(call.Id, owner, null, CancellationToken.None);
         var after = await db.SupportCallParticipants.AsNoTracking().SingleAsync(p => p.CallId == call.Id && p.UserId == owner);
 
-        Assert.That(failed.IsFailure && failed.Errors[0].Message == "turn_unavailable", Is.True);
-        Assert.That(after.Generation, Is.EqualTo(before.Generation), "falha de ICE não pode avançar a geração");
-        Assert.That(after.LeaseExpiresAt, Is.Null, "falha de ICE não pode persistir lease");
+        Assert.That(failed.IsFailure && failed.Errors[0].Message == "webrtc_disabled", Is.True);
+        Assert.That(after.Generation, Is.EqualTo(before.Generation), "WebRTC desligado não pode avançar a geração");
+        Assert.That(after.LeaseExpiresAt, Is.Null, "WebRTC desligado não pode persistir lease");
     }
 
     [Test]
-    public void Configuration_AllowsAbsentTurn_ButRejectsTurnWithoutSecretOrWrongScheme()
+    public async Task Join_WithoutTurn_ReturnsStunOnly_AndStillAllowsPeerToPeerAttempt()
     {
-        Assert.That(new SupportCallMediaOptions().ValidateConfiguration(), Is.Empty, "TURN ausente é permitido; só bloqueia a chamada no gate");
-        Assert.That(new SupportCallMediaOptions { TurnUrls = ["turn:relay.exemplo.test:3478"] }.ValidateConfiguration(), Is.Not.Empty);
-        Assert.That(new SupportCallMediaOptions { TurnUrls = ["stun:nao-e-turn:3478"], TurnSharedSecret = "segredo-proprio-123" }.ValidateConfiguration(), Is.Not.Empty);
-        Assert.That(new SupportCallMediaOptions { TurnUrls = ["turns:relay.exemplo.test:5349"], TurnSharedSecret = "segredo-proprio-123" }.ValidateConfiguration(), Is.Empty);
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true, webRtcPolicy: TestWebRtcPolicy(includeTurn: false)));
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+        await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
+
+        var joined = await svc.JoinAsync(call.Id, owner, null, CancellationToken.None);
+
+        Assert.That(joined.IsSuccess, Is.True, joined.IsFailure ? joined.Errors[0].Message : null);
+        Assert.That(joined.Value!.IceServers, Has.All.Matches<Discovery.Core.Cqrs.Tickets.Chat.Dtos.SupportCallIceServerDto>(s => s.Username is null));
+        Assert.That(joined.Value.IceServers, Has.Some.Matches<Discovery.Core.Cqrs.Tickets.Chat.Dtos.SupportCallIceServerDto>(s => s.Urls.All(u => u.StartsWith("stun:"))));
     }
 
     [Test]
-    public void Ice_UsesDedicatedSecretAndShortLivedHmac()
+    public void SharedIceBuilder_HonorsStaticCredentials_OrHmacFromRemoteAccessSecret()
     {
-        var svc = Ice(configured: true);
-        var now = new DateTime(2026, 12, 19, 22, 0, 0, DateTimeKind.Utc);
-        var callId = Guid.NewGuid(); var participantId = Guid.NewGuid();
-        var turn = svc.CreateIceServers(callId, participantId, now).Single(s => s.Username is not null);
-        using var hmac = new HMACSHA1(Encoding.UTF8.GetBytes("segredo-de-teste-proprio-123"));
+        var builder = new WebRtcIceServerBuilder();
+        var now = new DateTimeOffset(2026, 12, 19, 22, 0, 0, TimeSpan.Zero);
+        var participantId = Guid.NewGuid();
+        var turn = builder.Build(TestWebRtcPolicy(), participantId, TestTurnSecret, now).Single(s => s.Username is not null);
+        using var hmac = new HMACSHA1(Encoding.UTF8.GetBytes(TestTurnSecret));
         var expected = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(turn.Username!)));
         Assert.Multiple(() =>
         {
             Assert.That(turn.Urls, Has.Some.EqualTo("turns:turn.exemplo.test:5349"));
             Assert.That(turn.Credential, Is.EqualTo(expected));
-            Assert.That(turn.Username, Does.EndWith($":{callId:N}.{participantId:N}"));
-            Assert.That(turn.Username, Does.StartWith(new DateTimeOffset(now).AddHours(1).ToUnixTimeSeconds() + ":"));
+            Assert.That(turn.Username, Does.EndWith($":{participantId:N}"));
+            Assert.That(turn.Username, Does.StartWith(now.AddHours(1).ToUnixTimeSeconds() + ":"));
         });
-        Assert.Throws<SupportCallMediaUnavailableException>(() => Ice(configured: false).CreateIceServers(callId, participantId, now));
+
+        var fixedTurn = builder.Build(TestWebRtcPolicy(staticTurn: true), Guid.NewGuid(), TestTurnSecret, now).Single(s => s.Username is not null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(fixedTurn.Username, Is.EqualTo("turn-user"));
+            Assert.That(fixedTurn.Credential, Is.EqualTo("turn-pass"));
+        });
+
+        var noTurn = builder.Build(TestWebRtcPolicy(includeTurn: false), participantId, TestTurnSecret, now);
+        Assert.That(noTurn, Has.All.Matches<WebRtcIceServerCredential>(s => s.Username is null));
     }
 
-    private static SupportCallService Service(DiscoveryDbContext db, (TicketChatRepository chats, TicketChatParticipantRepository parts) repos, ISupportCallsPolicyGate gate, ISupportCallIceService ice,
-        CallNotificationRecorder? notifications = null, FakeNatsCredentials? nats = null)
-        => new(new SupportCallRepository(db), repos.chats, new TicketChatAccessGuard(repos.parts), gate, ice, new NameResolver(), nats ?? new FakeNatsCredentials(), notifications ?? new CallNotificationRecorder(), NullLogger<SupportCallService>.Instance, Options.Create(new SupportCallMediaOptions
+    private const string TestTurnSecret = "segredo-compartilhado-webrtc-123";
+
+    private static RemoteAccessWebRtcPolicy TestWebRtcPolicy(bool includeTurn = true, bool staticTurn = false)
+    {
+        var ice = new WebRtcIceOptions
         {
-            TurnUrls = ["turns:turn.exemplo.test:5349"], TurnSharedSecret = "segredo-de-teste-proprio-123", TurnCredentialTtlMinutes = 60,
-            RingTimeoutSeconds = 30, InviteTtlMinutes = 30, JoinLeaseSeconds = 120, MaxParticipants = 4
-        }));
+            StunUrls = ["stun:stun.exemplo.test:3478"],
+            TurnUrls = includeTurn ? ["turns:turn.exemplo.test:5349"] : []
+        };
+        if (staticTurn) { ice.TurnUsername = "turn-user"; ice.TurnCredential = "turn-pass"; }
+        return new RemoteAccessWebRtcPolicy { Enabled = true, Ice = ice };
+    }
+
+    private static SupportCallService Service(DiscoveryDbContext db, (TicketChatRepository chats, TicketChatParticipantRepository parts) repos, ISupportCallsPolicyGate gate,
+        CallNotificationRecorder? notifications = null, FakeNatsCredentials? nats = null)
+        => new(new SupportCallRepository(db), repos.chats, new TicketChatAccessGuard(repos.parts), gate,
+            new WebRtcIceServerBuilder(), new AgentRepository(db), new SiteRepository(db), new NameResolver(),
+            nats ?? new FakeNatsCredentials(), notifications ?? new CallNotificationRecorder(), NullLogger<SupportCallService>.Instance,
+            Options.Create(new RemoteAccessOptions { Nats = new RemoteAccessNatsOptions { JwtSigningKey = TestTurnSecret } }),
+            Options.Create(new SupportCallMediaOptions { RingTimeoutSeconds = 30, InviteTtlMinutes = 30, JoinLeaseSeconds = 120, MaxParticipants = 4 }));
 
     private static (TicketChatRepository chats, TicketChatParticipantRepository parts) Parts(DiscoveryDbContext db) => (new TicketChatRepository(db), new TicketChatParticipantRepository(db));
-
-    private static SupportCallIceService Ice(bool configured) => new(Options.Create(new SupportCallMediaOptions
-    {
-        TurnUrls = configured ? ["turns:turn.exemplo.test:5349"] : [],
-        TurnSharedSecret = configured ? "segredo-de-teste-proprio-123" : string.Empty, TurnCredentialTtlMinutes = 60
-    }));
 
     private static async Task<TicketChatSession> SeedAsync(DiscoveryDbContext db, Guid owner, Guid agentId, params Guid[] collaborators)
     {
@@ -240,21 +326,26 @@ public class SupportCallServiceTests
         return new CallsTestDb(options);
     }
 
-    private sealed class PolicyGate(bool available, bool emergencyDisabled = false) : ISupportCallsPolicyGate
+    private sealed class PolicyGate(bool available, bool emergencyDisabled = false, bool webRtcEnabled = true,
+        RemoteAccessWebRtcPolicy? webRtcPolicy = null) : ISupportCallsPolicyGate
     {
+        private readonly RemoteAccessWebRtcPolicy _webRtcPolicy = webRtcPolicy ?? TestWebRtcPolicy();
+
         public Task<SupportCallsAvailability> GetAvailabilityAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
             => Task.FromResult(new SupportCallsAvailability(available && !emergencyDisabled, available, emergencyDisabled, ConfigurationPriorityType.Global,
                 emergencyDisabled ? SupportCallsAvailability.EmergencyDisabledReason : available ? SupportCallsAvailability.AvailableReason : SupportCallsAvailability.PolicyDisabledReason));
         public Task EnsureAvailableAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
             => available && !emergencyDisabled ? Task.CompletedTask : throw new SupportCallsUnavailableException(GetAvailabilityAsync(clientId, siteId, ct).Result);
-    }
 
-    /// <summary>Simula TURN presente no gate e quebrado na montagem do ICE (corrida de config).</summary>
-    private sealed class LateTurnFailureIce : ISupportCallIceService
-    {
-        public void EnsureTurnAvailable() { }
-        public IReadOnlyList<Discovery.Core.Cqrs.Tickets.Chat.Dtos.SupportCallIceServerDto> CreateIceServers(Guid callId, Guid participantId, DateTime nowUtc)
-            => throw new SupportCallMediaUnavailableException("turn_unavailable");
+        public Task<SupportCallCapabilities> GetCapabilitiesAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
+        {
+            var callAvailable = available && !emergencyDisabled && webRtcEnabled;
+            var reason = emergencyDisabled ? SupportCallsAvailability.EmergencyDisabledReason
+                : !available ? "calls_disabled"
+                : !webRtcEnabled ? "webrtc_disabled" : SupportCallsAvailability.AvailableReason;
+            return Task.FromResult(new SupportCallCapabilities(webRtcEnabled, available, emergencyDisabled, callAvailable, reason,
+                "Global", "Global", _webRtcPolicy));
+        }
     }
 
     private sealed class NameResolver : IChatUserNameResolver

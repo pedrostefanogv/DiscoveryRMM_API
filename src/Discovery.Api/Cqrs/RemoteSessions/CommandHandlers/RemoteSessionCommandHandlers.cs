@@ -14,6 +14,7 @@ using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.ValueObjects;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Infrastructure.Services.Remote;
+using Discovery.Infrastructure.Services;
 using MediatR;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -805,32 +806,14 @@ public sealed class StartRemoteSessionCommandHandler(
     /// </summary>
     private IReadOnlyList<RemoteSessionIceServerDto> BuildWebRtcIceServers(RemoteAccessWebRtcPolicy policy, Guid sessionId)
     {
-        var iceServers = new List<RemoteSessionIceServerDto>();
-
-        var stun = policy.Ice.StunUrls
-            .Where(u => !string.IsNullOrWhiteSpace(u) && u.Trim().StartsWith("stun:", StringComparison.OrdinalIgnoreCase))
-            .Select(u => u.Trim())
-            .Distinct()
-            .ToArray();
-
-        if (stun.Length > 0)
-            iceServers.Add(new RemoteSessionIceServerDto(stun));
-
-        var turn = policy.Ice.TurnUrls
-            .Where(u => !string.IsNullOrWhiteSpace(u)
-                        && (u.Trim().StartsWith("turn:", StringComparison.OrdinalIgnoreCase)
-                            || u.Trim().StartsWith("turns:", StringComparison.OrdinalIgnoreCase)))
-            .Select(u => u.Trim())
-            .Distinct()
-            .ToArray();
-
-        if (turn.Length > 0)
-        {
-            var (username, credential) = ResolveTurnCredential(policy.Ice, sessionId);
-            iceServers.Add(new RemoteSessionIceServerDto(turn, username, credential));
-        }
-
-        return iceServers;
+        var needsEphemeral = policy.Ice.TurnUrls.Any(u => !string.IsNullOrWhiteSpace(u))
+            && (string.IsNullOrWhiteSpace(policy.Ice.TurnUsername) || string.IsNullOrWhiteSpace(policy.Ice.TurnCredential));
+        if (needsEphemeral && string.IsNullOrWhiteSpace(options.Value.Nats.JwtSigningKey))
+            logger.LogWarning("[RemoteSession] TURN sem segredo de servidor e sem credencial fixa; relay não receberá credencial.");
+        return new WebRtcIceServerBuilder()
+            .Build(policy, sessionId, options.Value.Nats.JwtSigningKey)
+            .Select(s => new RemoteSessionIceServerDto(s.Urls.ToArray(), s.Username, s.Credential))
+            .ToList();
     }
 
     private static object BuildWebRtcPayload(RemoteAccessWebRtcPolicy policy, IReadOnlyList<RemoteSessionIceServerDto> iceServers)
@@ -859,49 +842,6 @@ public sealed class StartRemoteSessionCommandHandler(
         };
     }
 
-    /// <summary>
-    /// Credencial TURN da sessão.
-    ///
-    /// Com usuário e credencial fixos na política, usa-os. Sem eles, emite uma
-    /// credencial EFÊMERA no formato de longo prazo do coturn
-    /// (<c>username = "{expiry}:{sessionId}"</c>), válida pelo TTL configurado.
-    ///
-    /// O segredo do HMAC vem da configuração (RemoteAccess:Nats:JwtSigningKey já
-    /// existe como segredo de servidor); NÃO há segredo hardcoded — o código
-    /// antigo (WebrtcTurnCredentialIssuer, removido em b8bcc90) usava
-    /// "discovery-turn-secret" fixo no fonte, que é um defeito a não repetir.
-    /// </summary>
-    private (string Username, string Credential) ResolveTurnCredential(WebRtcIceOptions ice, Guid sessionId)
-    {
-        var configuredUser = ice.TurnUsername?.Trim();
-        var configuredCredential = ice.TurnCredential;
-
-        if (!string.IsNullOrWhiteSpace(configuredUser) && !string.IsNullOrWhiteSpace(configuredCredential))
-            return (configuredUser, configuredCredential);
-
-        var ttlMinutes = ice.TurnCredentialTtlMinutes > 0 ? ice.TurnCredentialTtlMinutes : 60;
-        var expiry = DateTimeOffset.UtcNow.AddMinutes(ttlMinutes).ToUnixTimeSeconds();
-        var username = $"{expiry}:{sessionId:N}";
-
-        var key = options.Value.Nats.JwtSigningKey;
-        if (string.IsNullOrWhiteSpace(key))
-        {
-            // Sem segredo NÃO inventamos um: devolvemos só o usuário e deixamos a
-            // credencial vazia, o que faz o TURN recusar. Um segredo hardcoded
-            // aqui daria a falsa impressão de TURN funcionando.
-            logger.LogWarning(
-                "[RemoteSession] TURN configurado sem usuário/credencial fixos e sem segredo de servidor; "
-                + "a credencial efêmera não pôde ser emitida. Configure RemoteAccess:Nats:JwtSigningKey ou "
-                + "informe usuário e credencial do TURN na política.");
-            return (username, string.Empty);
-        }
-
-        var hash = System.Security.Cryptography.HMACSHA1.HashData(
-            System.Text.Encoding.UTF8.GetBytes(key),
-            System.Text.Encoding.UTF8.GetBytes(username));
-
-        return (username, Convert.ToBase64String(hash));
-    }
 }
 
 public sealed class StopRemoteSessionCommandHandler(

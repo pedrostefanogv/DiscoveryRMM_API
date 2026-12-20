@@ -246,15 +246,90 @@ public class SupportCallsPolicyTests
         });
     }
 
-    private static async Task<Guid> SeedAsync(
-        DiscoveryDbContext db, bool serverEnabled, bool emergency, bool? clientEnabled, bool? siteEnabled)
+    [Test]
+    public async Task Capabilities_WebRtcGlobalDesligado_FicaIndisponivelComMotivoWebrtcDisabled()
     {
-        var (_, siteId) = await SeedWithClientAsync(db, serverEnabled, emergency, clientEnabled, siteEnabled);
+        await using var db = CreateDb();
+        var siteId = await SeedAsync(db, serverEnabled: true, emergency: false, clientEnabled: null, siteEnabled: null,
+            serverWebRtcFlag: false, serverWebRtcPolicyJson: WebRtcPolicyJson());
+        var caps = await new SupportCallsPolicyGate(BuildResolver(db)).GetCapabilitiesAsync(null, siteId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(caps.CallsEnabled, Is.True);
+            Assert.That(caps.WebRtcEnabled, Is.False);
+            Assert.That(caps.CallAvailable, Is.False);
+            Assert.That(caps.CallUnavailableReason, Is.EqualTo("webrtc_disabled"));
+            Assert.That(caps.CallsSource, Is.EqualTo("Global"));
+            Assert.That(caps.WebRtcSource, Is.EqualTo("Global"));
+        });
+    }
+
+    [Test]
+    public async Task Capabilities_ClienteLigaWebRtcSobrescrevendoGlobal_EBloqueiaGet_NoSite()
+    {
+        await using var db = CreateDb();
+        var siteId = await SeedAsync(db, serverEnabled: true, emergency: false, clientEnabled: null, siteEnabled: null,
+            serverWebRtcFlag: false, clientWebRtcFlag: true, serverWebRtcPolicyJson: WebRtcPolicyJson());
+        var caps = await new SupportCallsPolicyGate(BuildResolver(db)).GetCapabilitiesAsync(null, siteId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(caps.WebRtcEnabled, Is.True);
+            Assert.That(caps.CallAvailable, Is.True);
+            Assert.That(caps.CallUnavailableReason, Is.EqualTo(SupportCallsAvailability.AvailableReason));
+            Assert.That(caps.WebRtcSource, Is.EqualTo("Client"));
+            Assert.That(caps.WebRtcPolicy!.Ice.TurnUrls, Has.Some.Contains("turn.exemplo.test"));
+        });
+
+        await using var db2 = CreateDb();
+        var siteId2 = await SeedAsync(db2, serverEnabled: true, emergency: false, clientEnabled: null, siteEnabled: null,
+            serverWebRtcFlag: false, clientWebRtcFlag: true, siteWebRtcFlag: false, serverWebRtcPolicyJson: WebRtcPolicyJson());
+        var disabled = await new SupportCallsPolicyGate(BuildResolver(db2)).GetCapabilitiesAsync(null, siteId2);
+        Assert.Multiple(() =>
+        {
+            Assert.That(disabled.WebRtcEnabled, Is.False);
+            Assert.That(disabled.CallUnavailableReason, Is.EqualTo("webrtc_disabled"));
+            Assert.That(disabled.WebRtcSource, Is.EqualTo("Site"));
+        });
+    }
+
+    [Test]
+    public async Task Capabilities_PoliticaDeChamadasDesligada_TemPrecedenciaSobreWebRtc()
+    {
+        await using var db = CreateDb();
+        var siteId = await SeedAsync(db, serverEnabled: false, emergency: false, clientEnabled: null, siteEnabled: null,
+            serverWebRtcFlag: true, serverWebRtcPolicyJson: WebRtcPolicyJson());
+        var caps = await new SupportCallsPolicyGate(BuildResolver(db)).GetCapabilitiesAsync(null, siteId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(caps.WebRtcEnabled, Is.True);
+            Assert.That(caps.CallsEnabled, Is.False);
+            Assert.That(caps.CallAvailable, Is.False);
+            Assert.That(caps.CallUnavailableReason, Is.EqualTo("calls_disabled"));
+        });
+    }
+
+    private static string WebRtcPolicyJson()
+        => new RemoteAccessWebRtcPolicy
+        {
+            Enabled = true,
+            Ice = new WebRtcIceOptions { StunUrls = ["stun:stun.exemplo.test:3478"], TurnUrls = ["turn:turn.exemplo.test:3478"] }
+        }.ToJson();
+
+    private static async Task<Guid> SeedAsync(
+        DiscoveryDbContext db, bool serverEnabled, bool emergency, bool? clientEnabled, bool? siteEnabled,
+        bool serverWebRtcFlag = false, bool? clientWebRtcFlag = null, bool? siteWebRtcFlag = null, string? serverWebRtcPolicyJson = null)
+    {
+        var (_, siteId) = await SeedWithClientAsync(db, serverEnabled, emergency, clientEnabled, siteEnabled,
+            serverWebRtcFlag, clientWebRtcFlag, siteWebRtcFlag, serverWebRtcPolicyJson);
         return siteId;
     }
 
     private static async Task<(Guid ClientId, Guid SiteId)> SeedWithClientAsync(
-        DiscoveryDbContext db, bool serverEnabled, bool emergency, bool? clientEnabled, bool? siteEnabled)
+        DiscoveryDbContext db, bool serverEnabled, bool emergency, bool? clientEnabled, bool? siteEnabled,
+        bool serverWebRtcFlag = false, bool? clientWebRtcFlag = null, bool? siteWebRtcFlag = null, string? serverWebRtcPolicyJson = null)
     {
         var clientId = Guid.NewGuid();
         var siteId = Guid.NewGuid();
@@ -263,12 +338,15 @@ public class SupportCallsPolicyTests
             Id = IdGenerator.NewId(),
             SupportCallsEnabled = serverEnabled,
             SupportCallsEmergencyDisabled = emergency,
+            RemoteAccessWebRtcEnabled = serverWebRtcFlag,
+            RemoteAccessWebRtcPolicyJson = serverWebRtcPolicyJson ?? "{}",
         });
         db.ClientConfigurations.Add(new ClientConfiguration
         {
             Id = IdGenerator.NewId(),
             ClientId = clientId,
             SupportCallsEnabled = clientEnabled,
+            RemoteAccessWebRtcEnabled = clientWebRtcFlag,
         });
         db.Sites.Add(new Site { Id = siteId, ClientId = clientId, Name = "Site de teste" });
         db.SiteConfigurations.Add(new SiteConfiguration
@@ -277,6 +355,7 @@ public class SupportCallsPolicyTests
             SiteId = siteId,
             ClientId = clientId,
             SupportCallsEnabled = siteEnabled,
+            RemoteAccessWebRtcEnabled = siteWebRtcFlag,
         });
         await db.SaveChangesAsync();
         return (clientId, siteId);

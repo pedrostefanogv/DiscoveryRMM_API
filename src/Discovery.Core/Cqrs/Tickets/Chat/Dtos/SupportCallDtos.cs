@@ -24,7 +24,19 @@ public sealed record SupportCallDto(
     string? EndReason,
     IReadOnlyList<SupportCallParticipantDto> Participants);
 
-public sealed record SupportCallStateDto(bool HasCall, SupportCallDto? Call);
+public sealed record SupportCallCapabilitiesDto(
+    bool WebRtcEnabled,
+    bool CallsEnabled,
+    bool EmergencyDisabled,
+    bool CallAvailable,
+    string CallUnavailableReason,
+    string WebRtcSource,
+    string CallsSource);
+
+public sealed record SupportCallStateDto(
+    bool HasCall,
+    SupportCallDto? Call,
+    SupportCallCapabilitiesDto? Capabilities = null);
 
 public sealed record SupportCallIceServerDto(
     IReadOnlyList<string> Urls,

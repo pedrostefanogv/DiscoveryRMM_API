@@ -33,6 +33,42 @@ public sealed class SupportCallsPolicyGate(IConfigurationResolver resolver) : IS
             throw new SupportCallsUnavailableException(availability);
     }
 
+    public async Task<SupportCallCapabilities> GetCapabilitiesAsync(
+        Guid? clientId,
+        Guid? siteId,
+        CancellationToken ct = default)
+    {
+        var resolved = await ResolveAsync(clientId, siteId);
+        ct.ThrowIfCancellationRequested();
+
+        var calls = SupportCallsAvailability.FromResolved(resolved);
+        var webRtcEnabled = resolved.RemoteAccessWebRtcEnabled;
+        var callsEnabled = calls.PolicyEnabled && !calls.EmergencyDisabled;
+        var available = webRtcEnabled && callsEnabled;
+        var reason = calls.EmergencyDisabled ? SupportCallsAvailability.EmergencyDisabledReason
+            : !calls.PolicyEnabled ? "calls_disabled"
+            : !webRtcEnabled ? "webrtc_disabled"
+            : SupportCallsAvailability.AvailableReason;
+
+        return new SupportCallCapabilities(
+            WebRtcEnabled: webRtcEnabled,
+            CallsEnabled: calls.PolicyEnabled,
+            EmergencyDisabled: calls.EmergencyDisabled,
+            CallAvailable: available,
+            CallUnavailableReason: reason,
+            WebRtcSource: SourceOf(resolved, "RemoteAccessWebRtcEnabled"),
+            CallsSource: SourceOf(resolved, "SupportCallsEnabled"),
+            WebRtcPolicy: resolved.RemoteAccessWebRtc);
+    }
+
+    private static string SourceOf(Discovery.Core.ValueObjects.ResolvedConfiguration resolved, string key)
+    {
+        if (resolved.Inheritance.TryGetValue(key, out var raw)
+            && Enum.IsDefined(typeof(Discovery.Core.Enums.ConfigurationPriorityType), raw))
+            return ((Discovery.Core.Enums.ConfigurationPriorityType)raw).ToString();
+        return Discovery.Core.Enums.ConfigurationPriorityType.Global.ToString();
+    }
+
     private async Task<ResolvedConfiguration> ResolveAsync(Guid? clientId, Guid? siteId)
     {
         if (siteId.HasValue)

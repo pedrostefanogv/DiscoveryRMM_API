@@ -29,4 +29,15 @@ public interface ISupportCallsPolicyGate
         Guid? clientId,
         Guid? siteId,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Capacidades completas: política de chamadas + WebRTC efetivo do mesmo
+    /// escopo (policy blob e flag RemoteAccessWebRtcEnabled). É o gate que os
+    /// casos de uso de chamada devem consultar; os campos WebRTC/TURN vêm da
+    /// política RemoteAccessWebRtc, nunca de configuração duplicada.
+    /// </summary>
+    Task<SupportCallCapabilities> GetCapabilitiesAsync(
+        Guid? clientId,
+        Guid? siteId,
+        CancellationToken ct = default);
 }

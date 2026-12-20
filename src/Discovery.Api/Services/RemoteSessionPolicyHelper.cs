@@ -4,6 +4,7 @@ using Discovery.Core.Configuration;
 using Discovery.Core.Cqrs.RemoteSessions.Commands;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
+using Discovery.Infrastructure.Services;
 
 namespace Discovery.Api.Services;
 
@@ -122,63 +123,14 @@ public static class RemoteSessionPolicyHelper
         RemoteAccessOptions options,
         ILogger logger)
     {
-        var iceServers = new List<RemoteSessionIceServerDto>();
+        var needsEphemeral = policy.Ice.TurnUrls.Any(u => !string.IsNullOrWhiteSpace(u))
+            && (string.IsNullOrWhiteSpace(policy.Ice.TurnUsername) || string.IsNullOrWhiteSpace(policy.Ice.TurnCredential));
+        if (needsEphemeral && string.IsNullOrWhiteSpace(options.Nats.JwtSigningKey))
+            logger.LogWarning("[RemoteSession] TURN configurado sem usuário/credencial fixos e sem segredo de servidor; a credencial efêmera não pôde ser emitida.");
 
-        var stun = policy.Ice.StunUrls
-            .Where(u => !string.IsNullOrWhiteSpace(u) && u.Trim().StartsWith("stun:", StringComparison.OrdinalIgnoreCase))
-            .Select(u => u.Trim())
-            .Distinct()
-            .ToArray();
-
-        if (stun.Length > 0)
-            iceServers.Add(new RemoteSessionIceServerDto(stun));
-
-        var turn = policy.Ice.TurnUrls
-            .Where(u => !string.IsNullOrWhiteSpace(u)
-                        && (u.Trim().StartsWith("turn:", StringComparison.OrdinalIgnoreCase)
-                            || u.Trim().StartsWith("turns:", StringComparison.OrdinalIgnoreCase)))
-            .Select(u => u.Trim())
-            .Distinct()
-            .ToArray();
-
-        if (turn.Length > 0)
-        {
-            var (username, credential) = ResolveTurnCredential(policy.Ice, sessionId, options, logger);
-            iceServers.Add(new RemoteSessionIceServerDto(turn, username, credential));
-        }
-
-        return iceServers;
-    }
-
-    private static (string Username, string Credential) ResolveTurnCredential(
-        WebRtcIceOptions ice,
-        Guid sessionId,
-        RemoteAccessOptions options,
-        ILogger logger)
-    {
-        var configuredUser = ice.TurnUsername?.Trim();
-        var configuredCredential = ice.TurnCredential;
-
-        if (!string.IsNullOrWhiteSpace(configuredUser) && !string.IsNullOrWhiteSpace(configuredCredential))
-            return (configuredUser, configuredCredential);
-
-        var ttlMinutes = ice.TurnCredentialTtlMinutes > 0 ? ice.TurnCredentialTtlMinutes : 60;
-        var expiry = DateTimeOffset.UtcNow.AddMinutes(ttlMinutes).ToUnixTimeSeconds();
-        var username = $"{expiry}:{sessionId:N}";
-
-        var key = options.Nats.JwtSigningKey;
-        if (string.IsNullOrWhiteSpace(key))
-        {
-            logger.LogWarning(
-                "[RemoteSession] TURN configurado sem usuário/credencial fixos e sem segredo de servidor; "
-                + "a credencial efêmera não pôde ser emitida.");
-            return (username, string.Empty);
-        }
-
-        var hash = HMACSHA1.HashData(
-            Encoding.UTF8.GetBytes(key),
-            Encoding.UTF8.GetBytes(username));
-
-        return (username, Convert.ToBase64String(hash));
+        return new WebRtcIceServerBuilder()
+            .Build(policy, sessionId, options.Nats.JwtSigningKey)
+            .Select(s => new RemoteSessionIceServerDto(s.Urls.ToArray(), s.Username, s.Credential))
+            .ToList();
     }
 }

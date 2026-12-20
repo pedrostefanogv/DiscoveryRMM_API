@@ -53,6 +53,7 @@ public partial class DiscoveryDbContext
             entity.Property(p => p.AcceptedAt).HasColumnName("accepted_at").HasColumnType("timestamptz");
             entity.Property(p => p.JoinedAt).HasColumnName("joined_at").HasColumnType("timestamptz");
             entity.Property(p => p.LeftAt).HasColumnName("left_at").HasColumnType("timestamptz");
+            entity.Property(p => p.DeclinedAt).HasColumnName("declined_at").HasColumnType("timestamptz");
             entity.Property(p => p.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamptz");
             entity.Property(p => p.LeaseExpiresAt).HasColumnName("lease_expires_at").HasColumnType("timestamptz");
             entity.Property(p => p.Generation).HasColumnName("generation").HasDefaultValue(0);

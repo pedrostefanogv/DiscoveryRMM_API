@@ -69,13 +69,12 @@ public sealed class AgentSupportCallController(ISupportCallService calls) : Cont
         "call_ended" => "A chamada já terminou.",
         "session_not_active" => "A conversa de suporte não está ativa.",
         "calls_disabled" => "As chamadas de suporte estão desativadas para este escopo.",
-        "turn_unavailable" => "As chamadas estão indisponíveis: não há relay TURN próprio configurado.",
+        "webrtc_disabled" => "As chamadas de suporte estão desativadas porque o WebRTC está desligado neste escopo.",
         "signaling_unavailable" => "Não foi possível emitir a credencial de sinalização da chamada.",
         "stale_generation" => "Esta sessão da chamada foi substituída por outra mais recente.",
         "lease_expired" => "O lease da chamada expirou; entre novamente.",
         "emergency_disabled" => "As chamadas foram bloqueadas emergencialmente e esta chamada foi encerrada.",
         "concurrent_update" => "A chamada foi alterada por outra janela. Atualize o estado e tente novamente.",
-        "turn_config_invalid" => "A configuração de TURN das chamadas é inválida.",
         _ => "Não foi possível concluir a operação."
     };
 }

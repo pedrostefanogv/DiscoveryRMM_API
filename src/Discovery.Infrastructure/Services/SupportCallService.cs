@@ -17,14 +17,18 @@ public sealed class SupportCallService(
     ITicketChatRepository chats,
     ITicketChatAccessGuard chatAccess,
     ISupportCallsPolicyGate policyGate,
-    ISupportCallIceService ice,
+    IWebRtcIceServerBuilder iceBuilder,
+    IAgentRepository agents,
+    ISiteRepository sites,
     IChatUserNameResolver nameResolver,
     INatsCredentialsService natsCredentials,
     INotificationService notifications,
     ILogger<SupportCallService> logger,
+    IOptions<RemoteAccessOptions> remoteAccessOptions,
     IOptions<SupportCallMediaOptions> options) : ISupportCallService
 {
     private readonly SupportCallMediaOptions _options = options.Value;
+    private readonly RemoteAccessOptions _remoteAccess = remoteAccessOptions.Value;
 
     public async Task<Result<SupportCallDto>> StartAsync(Guid sessionId, Guid? requesterUserId, CancellationToken ct = default)
     {
@@ -77,15 +81,21 @@ public sealed class SupportCallService(
     public async Task<Result<SupportCallStateDto>> GetCurrentForSessionAsync(Guid sessionId, Guid? requesterUserId, CancellationToken ct = default)
     {
         if (requesterUserId is null) return Fail<SupportCallStateDto>("unauthenticated");
+        var session = await chats.GetByIdAsync(sessionId, ct);
+        if (session is null) return Fail<SupportCallStateDto>("session_not_found", notFound: true);
         if (!await chatAccess.HasActiveMembershipAsync(sessionId, requesterUserId, ct)) return Fail<SupportCallStateDto>("not_participant", forbidden: true);
         var call = await calls.GetLatestForSessionAsync(sessionId, ct);
-        return Result<SupportCallStateDto>.Success(new SupportCallStateDto(call is not null, call is null ? null : await MapAsync(call, ct)));
+        var capabilities = await GetCapabilitiesDtoAsync(session.ClientId, session.SiteId, ct);
+        return Result<SupportCallStateDto>.Success(new SupportCallStateDto(call is not null, call is null ? null : await MapAsync(call, ct), capabilities));
     }
 
     public async Task<Result<SupportCallStateDto>> GetCurrentForAgentAsync(Guid agentId, CancellationToken ct = default)
     {
+        var agent = await agents.GetByIdAsync(agentId);
+        var site = agent is null ? null : await sites.GetByIdAsync(agent.SiteId);
         var call = await calls.GetCurrentForAgentAsync(agentId, ct);
-        return Result<SupportCallStateDto>.Success(new SupportCallStateDto(call is not null, call is null ? null : await MapAsync(call, ct)));
+        var capabilities = await GetCapabilitiesDtoAsync(site?.ClientId, agent?.SiteId, ct);
+        return Result<SupportCallStateDto>.Success(new SupportCallStateDto(call is not null, call is null ? null : await MapAsync(call, ct), capabilities));
     }
 
     public async Task<Result<IReadOnlyList<SupportCallDto>>> GetPendingInvitesAsync(Guid userId, CancellationToken ct = default)
@@ -208,6 +218,55 @@ public sealed class SupportCallService(
         return Result<SupportCallDto>.Success(await MapAsync(call, ct));
     }
 
+    public async Task<Result<SupportCallDto>> DeclineInviteAsync(Guid callId, Guid? userId, CancellationToken ct = default)
+    {
+        if (userId is null) return Fail<SupportCallDto>("unauthenticated");
+        var call = await calls.GetByIdAsync(callId, ct);
+        if (call is null) return Fail<SupportCallDto>("call_not_found", notFound: true);
+        var participant = await calls.GetParticipantByUserAsync(call.Id, userId.Value, ct);
+        if (participant is null) return Fail<SupportCallDto>("not_guest_invite", forbidden: true);
+        if (participant.Role != SupportCallParticipantRole.Guest) return Fail<SupportCallDto>("not_guest_invite");
+        if (participant.Status == SupportCallParticipantStatus.Declined)
+            return Result<SupportCallDto>.Success(await MapAsync(call, ct)); // idempotente
+        if (participant.Status != SupportCallParticipantStatus.Invited) return Fail<SupportCallDto>("invite_not_pending");
+
+        var now = DateTime.UtcNow;
+        if (participant.ExpiresAt is { } expires && expires <= now)
+        {
+            participant.Status = SupportCallParticipantStatus.Expired; participant.UpdatedAt = now;
+            await calls.UpdateParticipantAsync(participant, ct);
+            return Fail<SupportCallDto>("invite_expired");
+        }
+        if (!call.IsOpen) return Fail<SupportCallDto>("call_ended");
+
+        // Recusa semântica do convite: NÃO é /leave e não marca LeftAt nem encerra
+        // a chamada dos demais participantes.
+        participant.Status = SupportCallParticipantStatus.Declined;
+        participant.DeclinedAt = now; participant.UpdatedAt = now;
+        participant.ExpiresAt = null; participant.LeaseExpiresAt = null;
+        call.Version++;
+        try { await calls.UpdateAsync(call, ct); }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao recusar convite da chamada {CallId}", call.Id);
+            return Fail<SupportCallDto>("concurrent_update");
+        }
+
+        var host = call.Participants.FirstOrDefault(p => p.Role == SupportCallParticipantRole.Host && p.IsActive)
+            ?? call.Participants.FirstOrDefault(p => p.Role == SupportCallParticipantRole.Host);
+        if (host?.UserId is { } hostUserId)
+        {
+            var guestName = (await nameResolver.ResolveAsync(userId, "apoio", ct)).Trim();
+            await TryNotifyAsync(new NotificationPublishRequest(
+                EventType: "support_call_declined", Topic: "support-call", Title: "Convite de chamada recusado",
+                Message: $"{guestName} recusou o convite para a chamada de suporte.",
+                Payload: new { callId = call.Id, sessionId = call.ChatSessionId, agentId = call.AgentId, participantId = participant.Id, scope = "guest_invite" },
+                RecipientUserId: hostUserId), ct);
+        }
+
+        return Result<SupportCallDto>.Success(await MapAsync(call, ct));
+    }
+
     public async Task<Result<SupportCallJoinDto>> JoinAsync(Guid callId, Guid? userId, Guid? agentId, CancellationToken ct = default)
     {
         if ((userId is null) == (agentId is null)) return Fail<SupportCallJoinDto>("participant_required");
@@ -230,7 +289,9 @@ public sealed class SupportCallService(
 
         var session = await chats.GetByIdAsync(call.ChatSessionId, ct);
         if (session is null || session.Status != TicketChatSessionStatus.Active) return Fail<SupportCallJoinDto>("session_not_active");
-        if (await GateAsync(session, ct) is { } gateError) return Result<SupportCallJoinDto>.Failure(gateError);
+        var capabilities = await policyGate.GetCapabilitiesAsync(session.ClientId, session.SiteId, ct);
+        if (!capabilities.CallAvailable)
+            return Result<SupportCallJoinDto>.Failure(Error.Conflict(capabilities.CallUnavailableReason));
 
         // Credencial NATS core DESTA chamada e DESTE participante, emitida antes
         // de mudar lease/geração. O token nunca é persistido nem logado.
@@ -252,9 +313,12 @@ public sealed class SupportCallService(
         }
 
         var now = DateTime.UtcNow;
-        IReadOnlyList<SupportCallIceServerDto> iceServers;
-        try { iceServers = ice.CreateIceServers(call.Id, participant.Id, now); }
-        catch (SupportCallMediaUnavailableException ex) { return Fail<SupportCallJoinDto>(ex.Code); }
+        // Fonte única: a política RemoteAccessWebRtc resolvida para o MESMO
+        // escopo da chamada. Sem TURN configurado o ICE sai só com STUN — não
+        // existe fallback de mídia para NATS.
+        var icePolicy = capabilities.WebRtcPolicy ?? RemoteAccessWebRtcPolicy.Disabled();
+        var iceServers = iceBuilder.Build(icePolicy, participant.Id, _remoteAccess.Nats.JwtSigningKey)
+            .Select(s => new SupportCallIceServerDto(s.Urls, s.Username, s.Credential)).ToList();
 
         participant.Generation += 1; participant.Status = SupportCallParticipantStatus.Active;
         participant.AcceptedAt ??= now; participant.JoinedAt ??= now; participant.LeftAt = null; participant.ExpiresAt = null;
@@ -484,11 +548,17 @@ public sealed class SupportCallService(
 
     private async Task<Error?> GateAsync(TicketChatSession session, CancellationToken ct)
     {
-        try { await policyGate.EnsureAvailableAsync(session.ClientId, session.SiteId, ct); }
-        catch (SupportCallsUnavailableException) { return Error.Conflict("calls_disabled"); }
-        try { ice.EnsureTurnAvailable(); }
-        catch (SupportCallMediaUnavailableException ex) { return Error.Conflict(ex.Code); }
-        return null;
+        // WebRTC efetivo + política de chamadas. Quedas de conexão WebRTC não
+        // caem para NATS; o gate só decide se a chamada pode começar/entrar.
+        var capabilities = await policyGate.GetCapabilitiesAsync(session.ClientId, session.SiteId, ct);
+        return capabilities.CallAvailable ? null : Error.Conflict(capabilities.CallUnavailableReason);
+    }
+
+    private async Task<SupportCallCapabilitiesDto> GetCapabilitiesDtoAsync(Guid? clientId, Guid? siteId, CancellationToken ct)
+    {
+        var c = await policyGate.GetCapabilitiesAsync(clientId, siteId, ct);
+        return new SupportCallCapabilitiesDto(c.WebRtcEnabled, c.CallsEnabled, c.EmergencyDisabled,
+            c.CallAvailable, c.CallUnavailableReason, c.WebRtcSource, c.CallsSource);
     }
 
     private async Task<SupportCallDto> MapAsync(SupportCall call, CancellationToken ct)

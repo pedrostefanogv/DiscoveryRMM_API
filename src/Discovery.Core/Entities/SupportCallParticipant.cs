@@ -16,6 +16,7 @@ public class SupportCallParticipant
     public DateTime? AcceptedAt { get; set; }
     public DateTime? JoinedAt { get; set; }
     public DateTime? LeftAt { get; set; }
+    public DateTime? DeclinedAt { get; set; }
     public DateTime? ExpiresAt { get; set; }
     public DateTime? LeaseExpiresAt { get; set; }
     public int Generation { get; set; }

@@ -4,9 +4,33 @@ Este é o contrato backend da chamada de voz/vídeo do chat. Ele complementa o c
 
 ## Ativação e mídia
 
-- A ativação continua vindo de `ISupportCallsPolicyGate` (Servidor → Cliente → Site, com contenção global).
-- O TURN é obrigatório e próprio: seção `SupportCalls` (`TurnUrls`, `TurnSharedSecret`, `StunUrls` opcionais). `TurnSharedSecret` nunca deve ser a chave de JWT do NATS nem uma credencial longa de acesso remoto.
-- `POST /calls/{callId}/join` devolve `iceServers` com STUN e TURN efêmero (HMAC-SHA1 no formato coturn REST, `expiry:callId.participantId`). Sem TURN, início/aceite/ingresso falham com `turn_unavailable`; não há fallback para NATS.
+- A chamada exige **duas políticas resolvidas no mesmo escopo**: `SupportCallsEnabled` (Servidor → Cliente → Site, com contenção emergencial global) **e WebRTC efetivo** (`RemoteAccessWebRtcEnabled` + `RemoteAccessWebRtcPolicy.Enabled`). Desligado em qualquer uma retorna 409 `calls_disabled` ou `webrtc_disabled` no início/convite/aceite/ingresso.
+- ICE/TURN têm **fonte única** na política `RemoteAccessWebRtc` já usada pelo acesso remoto. O construtor compartilhado (`IWebRtcIceServerBuilder`) usa usuário/credencial estáticos da política quando existem, senão HMAC-SHA1 coturn REST com `expiry:{participantId:N}` e o segredo de `RemoteAccess:Nats:JwtSigningKey`. Não há seção `SupportCalls:Turn*`.
+- `POST /calls/{callId}/join` devolve `iceServers` montados dessa política. Sem TURN configurado o retorno pode conter só STUN (tentativa direta); não há fallback de mídia para NATS. Falha de ICE/WebRTC é erro de conexão no cliente, não troca de transporte.
+
+## Capabilities no estado atual
+
+`GET /api/v1/support-chat/sessions/{sessionId}/calls/current` e `GET /api/v1/agent-auth/me/support-chat/calls/current` mantêm `hasCall`/`call` e acrescentam `capabilities` (sempre preenchido; C# nullable só por compatibilidade):
+
+```json
+{
+  "hasCall": false,
+  "call": null,
+  "capabilities": {
+    "webRtcEnabled": true,
+    "callsEnabled": true,
+    "emergencyDisabled": false,
+    "callAvailable": true,
+    "callUnavailableReason": "available",
+    "webRtcSource": "Client",
+    "callsSource": "Global"
+  }
+}
+```
+
+- `callAvailable = callsEnabled && webRtcEnabled && !emergencyDisabled`. O frontend deve usar esse booleano para mostrar Ligar/Entrar.
+- `callUnavailableReason`: `available` | `calls_disabled` | `webrtc_disabled` | `emergency_disabled` (precedência: emergência > chamadas > WebRTC).
+- `webRtcSource` é a origem do flag `RemoteAccessWebRtcEnabled`; `callsSource`, a origem de `SupportCallsEnabled`. Valores: `Global`, `Client`, `Site`, `Block` (enum de prioridade de configuração).
 
 ## Rotas
 
@@ -17,6 +41,7 @@ Atendente (JWT de usuário + `Tickets.View/Edit`; sessão vinculada a chamado ta
 - `GET  /api/v1/support-chat/calls/invites/pending`
 - `POST /api/v1/support-chat/calls/{callId}/participants` — convida colaborador ativo do chat (Host ativo).
 - `POST /api/v1/support-chat/calls/{callId}/join` — aceita convite de guest e devolve lease/geração/ICE/NATS.
+- `POST /api/v1/support-chat/calls/{callId}/decline` — o **próprio convidado Guest** recusa o convite (não é `/leave`).
 - `POST /api/v1/support-chat/calls/{callId}/heartbeat` — corpo `{ "generation": n }`.
 - `POST /api/v1/support-chat/calls/{callId}/leave`
 - `POST /api/v1/support-chat/calls/{callId}/end` — Host/Owner atual ou encerramento por outro participante autorizado.
@@ -53,6 +78,10 @@ Além de `call` (roster/status/version), `participantId`, `role`, `generation`, 
 - Os mensagens de sinalização (offer/answer/candidate, generation, negotiationId) devem ser JSON pequenos e não são persistidos. Use NATS core, nunca JetStream/supportchat.
 - Credenciais da chamada não incluem subjects de chat, acesso remoto, comandos ou outras chamadas.
 
+### Recusa de convite do Guest
+
+`POST /api/v1/support-chat/calls/{callId}/decline` usa a mesma autorização `Tickets.Edit` + ACL/estado de chamada das demais rotas do atendente. Só o usuário vinculado ao participante de papel `Guest` e status `Invited` pode recusar. Efeito: participante vira `Declined`, `declinedAt` é preenchido, `expiresAt`/lease são limpos, a versão da chamada sobe e o Host ativo recebe notificação best-effort `support_call_declined` (payload com `scope: "guest_invite"`). A chamada continua ativa e os demais participantes não são afetados; `leftAt` permanece nulo. Repetir a recusa com o participante já `Declined` é idempotente e não incrementa versão nem notifica de novo. Códigos de conflito: `not_guest_invite` (não é o convidado), `invite_not_pending` (já entrou/saiu/expirou), `invite_expired`, `call_ended`, `concurrent_update`.
+
 ## Lease e heartbeat
 
 - O `join` incrementa `generation` e cria um lease de 120 s. Heartbeat com a geração atual renova o lease; geração antiga recebe `stale_generation`; lease vencido recebe `lease_expired` e exige novo join.
@@ -68,6 +97,6 @@ Eventos best-effort no `INotificationService`: `support_call_ringing` (agent), `
 
 - Com `SupportCallsEmergencyDisabled` global, o job de manutenção encerra todas as chamadas ativas (`emergency_disabled`), limpa leases e o heartbeat passa a recusar imediatamente. Overrides de Cliente/Site não vencem essa contenção.
 - Uma sessão de chat com chamada aberta não é encerrada por inatividade do texto; o fechamento do chamado continua encerrando a sessão e a chamada.
-- `InviteGuestAsync` aplica política e disponibilidade de TURN antes de qualquer escrita ou notificação.
-- `TurnUrls`/`TurnSharedSecret` são validados no startup quando presentes (URLs `turn:`/`turns:`, TTLs e limites); ausência de TURN é permitida no boot, mas bloqueia início/aceite/ingresso com `turn_unavailable`. No Join, ICE e credencial NATS são montados antes de persistir lease/geração.
+- `InviteGuestAsync` aplica a política de chamadas + WebRTC antes de qualquer escrita ou notificação.
+- `SupportCalls` guarda só tempos/limites (toque, convite, lease, TTL NATS, máximo de participantes); não há validação/credencial TURN duplicada. No Join, ICE (política WebRTC) e credencial NATS são montados antes de persistir lease/geração.
 - Corridas nos endpoints de iniciar/aceitar/entrar/convidar retornam 409 (`call_concurrency` ou `concurrent_update`) em vez de 500. Sem alteração de subjects ou geração.
