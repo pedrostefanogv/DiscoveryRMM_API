@@ -24,8 +24,15 @@ public class AuthAuditLog
     /// <summary>
     /// Sujeito do evento: o próprio usuário em eventos de autenticação, ou o ALVO
     /// em eventos de administração de identidade.
+    /// NUNCA preencher com ClientUser.Id (FK para users(id)).
     /// </summary>
     public Guid? UserId { get; set; }
+
+    /// <summary>Usuário do portal alvo/ator (FK para client_users(id)).</summary>
+    public Guid? ClientUserId { get; set; }
+
+    /// <summary>Cliente associado ao evento do portal/SSO (FK para clients(id)).</summary>
+    public Guid? ClientId { get; set; }
 
     public string EventType { get; set; } = string.Empty;
     public bool Success { get; set; }

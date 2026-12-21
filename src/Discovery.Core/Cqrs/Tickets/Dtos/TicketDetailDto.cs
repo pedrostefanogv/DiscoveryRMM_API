@@ -43,7 +43,11 @@ public sealed record TicketDetailDto(
     /// </summary>
     Guid? DepartmentId = null,
     /// <summary>Perfil de workflow atual, re-herdado na transferência de departamento.</summary>
-    Guid? WorkflowProfileId = null
+    Guid? WorkflowProfileId = null,
+    Guid? RequesterClientUserId = null,
+    string? RequesterClientUserName = null,
+    string? RequesterClientUserEmail = null,
+    string? RequesterAuthMethod = null
 );
 
 /// <summary>
@@ -65,7 +69,10 @@ public sealed record TicketListItemDto(
     /// <summary>Departamento atual (usado pelo modal "Transferir / Atribuir" da lista).</summary>
     Guid? DepartmentId = null,
     /// <summary>SLA em pausa (hold) no momento da listagem.</summary>
-    bool OnHold = false
+    bool OnHold = false,
+    Guid? RequesterClientUserId = null,
+    string? RequesterClientUserName = null,
+    string? RequesterAuthMethod = null
 );
 
 /// <summary>

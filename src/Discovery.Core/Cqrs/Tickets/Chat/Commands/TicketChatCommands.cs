@@ -38,7 +38,8 @@ public sealed record RespondTicketChatInviteCommand(
     Guid SessionId,
     Guid AgentId,
     bool Accepted,
-    string? Reason
+    string? Reason,
+    Guid? ClientUserId = null
 ) : ICommand<Result<TicketChatSessionDto>>;
 
 /// <summary>
@@ -52,7 +53,8 @@ public sealed record SendTicketChatMessageCommand(
     string AuthorKind,
     string Body,
     IReadOnlyList<Guid>? AttachmentIds,
-    Guid? ClientMessageId
+    Guid? ClientMessageId,
+    Guid? AuthorClientUserId = null
 ) : ICommand<Result<TicketChatMessageDto>>;
 
 /// <summary>

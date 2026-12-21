@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
+using Discovery.Core.Interfaces.Portal;
 using Discovery.Core.Interfaces.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -71,6 +72,10 @@ internal static class ServiceCollectionExtensions
             // Mensageria NATS e provisionamento de streams sao singletons sem DbContext capturado.
             typeof(IAgentMessaging),
             typeof(INatsTenantStreamProvisioner),
+            // Portal Auth / SSO: singletons ou Typed HttpClient registrados explicitamente no Program.cs.
+            typeof(IPortalJwtService),
+            typeof(ISsoMetadataHttpClient),
+            typeof(IPortalCorsOriginCache),
         };
 
         // Register only interfaces with a single implementation (avoids ambiguity and multi-implementation patterns)

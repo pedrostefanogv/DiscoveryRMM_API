@@ -183,6 +183,24 @@ public class TicketChatEnvelopePublisher(
         await messaging.PublishDashboardEventAsync(
             DashboardEventMessage.Create(ActivityEventType, data, clientId, siteId),
             cancellationToken);
+
+        if (clientId != Guid.Empty && session.ClientUserId is { } clientUserId && clientUserId != Guid.Empty)
+        {
+            try
+            {
+                await messaging.PublishPortalUserEventAsync(
+                    clientId,
+                    clientUserId,
+                    "supportchat",
+                    ActivityEventType,
+                    data,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "Falha best-effort ao publicar evento de chat no canal NATS do portal para ClientUser {ClientUserId}.", clientUserId);
+            }
+        }
     }
 
     private async Task<(Guid ClientId, Guid SiteId)> ResolveTenantAsync(TicketChatSession session, CancellationToken cancellationToken)

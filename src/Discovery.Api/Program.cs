@@ -14,11 +14,13 @@ using Discovery.Core.Configuration;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
+using Discovery.Core.Interfaces.Portal;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Messaging;
 using Discovery.Infrastructure.Repositories;
 using Discovery.Infrastructure.Services;
+using Discovery.Infrastructure.Services.Portal;
 using Discovery.Infrastructure.Services.Remote;
 using Discovery.Infrastructure.Services.Remote.Audit;
 using Discovery.Infrastructure.Services.Remote.Recording;
@@ -396,6 +398,17 @@ builder.Services.AddDiscoveryRedis(builder.Configuration);
 builder.Services.AddSingleton<IJwtService, JwtService>();
 builder.Services.AddSingleton<ISecretProtector, SecretProtector>();
 
+// ── Client Portal & SSO ───────────────────────────────────────────────────
+builder.Services.Configure<PortalOptions>(builder.Configuration.GetSection(PortalOptions.SectionName));
+builder.Services.Configure<PortalJwtOptions>(builder.Configuration.GetSection(PortalJwtOptions.SectionName));
+builder.Services.AddSingleton<IPortalJwtService, PortalJwtService>();
+builder.Services.AddSingleton<IPortalCorsOriginCache, PortalCorsOriginCache>();
+builder.Services.AddHttpClient<ISsoMetadataHttpClient, SsoMetadataHttpClient>(client =>
+{
+    client.Timeout = SsoMetadataHttpClient.RequestTimeout;
+})
+.ConfigurePrimaryHttpMessageHandler(() => SsoMetadataHttpClient.CreateValidatedSocketsHttpHandler());
+
 //  Controllers + JSON config
 builder.Services.AddControllers(options =>
 {
@@ -654,6 +667,7 @@ if (builder.Configuration.GetValue<bool?>("AgentMtls:StrictMode") ?? false)
 // API key e JWT user auth (para todos os demais endpoints)
 app.UseApiTokenAuth();
 app.UseUserAuth();
+app.UseClientPortalAuth();
 
 // OutputCache deve rodar após CORS, SecurityHeaders e todos os middlewares de auth
 // para nunca servir respostas em cache sem headers ou vazar/bypassear autenticação.

@@ -74,7 +74,7 @@ public sealed class GetAgentActiveChatQueryHandler(ITicketChatRepository chatRep
 {
     public async Task<Result<TicketChatStateDto>> Handle(GetAgentActiveChatQuery query, CancellationToken ct)
     {
-        var session = await chatRepository.GetLatestForAgentAsync(query.AgentId, ct);
+        var session = await chatRepository.GetLatestForAgentAsync(query.AgentId, query.ClientUserId, ct);
         return Result<TicketChatStateDto>.Success(session is null
             ? new TicketChatStateDto(false, null)
             : new TicketChatStateDto(true, TicketChatMapper.MapSession(session)));

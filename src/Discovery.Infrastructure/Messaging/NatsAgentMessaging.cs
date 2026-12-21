@@ -360,6 +360,33 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         }
     }
 
+    public async Task PublishPortalUserEventAsync(
+        Guid clientId,
+        Guid clientUserId,
+        string channel,
+        string eventType,
+        object data,
+        CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested || clientId == Guid.Empty || clientUserId == Guid.Empty)
+            return;
+
+        var subject = string.Equals(channel, "supportchat", StringComparison.OrdinalIgnoreCase)
+            ? NatsSubjectBuilder.PortalUserChatEventSubject(clientId, clientUserId)
+            : NatsSubjectBuilder.PortalUserTicketEventSubject(clientId, clientUserId);
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            eventType,
+            data,
+            timestampUtc = DateTime.UtcNow.ToString("O"),
+            clientId,
+            clientUserId
+        }, JsonOptions);
+
+        await PublishRawAsync(subject, payload);
+    }
+
     public async Task PublishSyncPingAsync(Guid agentId, SyncInvalidationPingMessage ping, CancellationToken cancellationToken = default)
     {
         if (cancellationToken.IsCancellationRequested)

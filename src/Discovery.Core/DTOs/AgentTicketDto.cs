@@ -31,7 +31,10 @@ public sealed record AgentTicketDto(
     // Template usado na abertura (nome preservado em TemplateName).
     Guid? TemplateId,
     string? TemplateName,
-    string? SubmissionSnapshotMarkdown);
+    string? SubmissionSnapshotMarkdown,
+    Guid? RequesterClientUserId = null,
+    string? RequesterAuthMethod = null,
+    string? OriginKind = null);
 
 /// <summary>
 /// Valor de um campo personalizado do departamento em um chamado, exposto ao
@@ -73,7 +76,7 @@ public sealed record AgentTicketCommentDto(
 public static class AgentTicketMapper
 {
     /// <summary>Converte a entidade para o contrato público do agent.</summary>
-    public static AgentTicketDto ToAgentTicketDto(this Ticket ticket) => new(
+    public static AgentTicketDto ToAgentTicketDto(this Ticket ticket, Guid? currentClientUserId = null) => new(
         ticket.Id,
         ticket.ClientId,
         ticket.SiteId,
@@ -93,5 +96,10 @@ public static class AgentTicketMapper
         ticket.RatedBy,
         ticket.TemplateId,
         ticket.TemplateName,
-        ticket.SubmissionSnapshotMarkdown);
+        ticket.SubmissionSnapshotMarkdown,
+        ticket.RequesterClientUserId,
+        ticket.RequesterAuthMethod,
+        currentClientUserId.HasValue
+            ? (ticket.RequesterClientUserId == currentClientUserId.Value ? "my_ticket" : "machine_legacy")
+            : null);
 }

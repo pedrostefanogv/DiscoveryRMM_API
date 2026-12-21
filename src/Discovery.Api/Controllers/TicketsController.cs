@@ -2143,7 +2143,7 @@ public class TicketsController(
             .ToListAsync(ct);
 
         var userIds = rows
-            .SelectMany(a => new[] { a.RequestedByUserId, (Guid?)a.ApproverUserId, a.DecidedByUserId })
+            .SelectMany(a => new[] { a.RequestedByUserId, a.ApproverUserId, a.DecidedByUserId })
             .Where(u => u.HasValue && u.Value != Guid.Empty)
             .Select(u => u!.Value)
             .Distinct()
@@ -2158,6 +2158,22 @@ public class TicketsController(
                     u => !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login,
                     ct);
 
+        var clientUserIds = rows
+            .SelectMany(a => new[] { a.ApproverClientUserId, a.DecidedByClientUserId })
+            .Where(u => u.HasValue && u.Value != Guid.Empty)
+            .Select(u => u!.Value)
+            .Distinct()
+            .ToList();
+
+        var clientUserNames = clientUserIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.ClientUsers.AsNoTracking()
+                .Where(cu => clientUserIds.Contains(cu.Id))
+                .ToDictionaryAsync(
+                    cu => cu.Id,
+                    cu => !string.IsNullOrWhiteSpace(cu.FullName) ? cu.FullName : cu.Email,
+                    ct);
+
         var items = rows.Select(a => new
         {
             id = a.Id,
@@ -2168,9 +2184,17 @@ public class TicketsController(
             requestedByUserId = a.RequestedByUserId,
             requestedByName = a.RequestedByUserId.HasValue && userNames.TryGetValue(a.RequestedByUserId.Value, out var rn) ? rn : null,
             approverUserId = a.ApproverUserId,
-            approverName = userNames.TryGetValue(a.ApproverUserId, out var an) ? an : a.ApproverUserId.ToString(),
+            approverClientUserId = a.ApproverClientUserId,
+            approverName = a.ApproverUserId.HasValue
+                ? (userNames.TryGetValue(a.ApproverUserId.Value, out var an) ? an : a.ApproverUserId.Value.ToString())
+                : (a.ApproverClientUserId.HasValue
+                    ? (clientUserNames.TryGetValue(a.ApproverClientUserId.Value, out var can) ? can : a.ApproverClientUserId.Value.ToString())
+                    : null),
             decidedByUserId = a.DecidedByUserId,
-            decidedByName = a.DecidedByUserId.HasValue && userNames.TryGetValue(a.DecidedByUserId.Value, out var dn) ? dn : null,
+            decidedByClientUserId = a.DecidedByClientUserId,
+            decidedByName = a.DecidedByUserId.HasValue && userNames.TryGetValue(a.DecidedByUserId.Value, out var dn)
+                ? dn
+                : (a.DecidedByClientUserId.HasValue && clientUserNames.TryGetValue(a.DecidedByClientUserId.Value, out var dcn) ? dcn : null),
             decisionComment = a.DecisionComment,
             pauseSla = a.PauseSla,
             blockCloseUntilApproved = a.BlockCloseUntilApproved,
@@ -2223,14 +2247,24 @@ public class TicketsController(
         if (body.ApproverUserIds is not null)
             approverIds.AddRange(body.ApproverUserIds.Where(u => u != Guid.Empty));
 
+        var clientApproverIds = new List<Guid>();
+        if (body.ApproverClientUserId.HasValue && body.ApproverClientUserId.Value != Guid.Empty)
+            clientApproverIds.Add(body.ApproverClientUserId.Value);
+        if (body.ApproverClientUserIds is not null)
+            clientApproverIds.AddRange(body.ApproverClientUserIds.Where(u => u != Guid.Empty));
+
         approverIds = approverIds.Distinct().ToList();
-        if (approverIds.Count == 0 || approverIds.Count > 20)
+        clientApproverIds = clientApproverIds.Distinct().ToList();
+        var totalApprovers = approverIds.Count + clientApproverIds.Count;
+        if (totalApprovers == 0 || totalApprovers > 20)
             return BadRequest(new { error = "Selecione entre 1 e 20 aprovadores válidos." });
 
-        var validApprovers = await db.Users.AsNoTracking()
-            .Where(u => approverIds.Contains(u.Id) && u.IsActive)
-            .Select(u => new { u.Id, Name = !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login })
-            .ToListAsync(ct);
+        var validApprovers = approverIds.Count == 0
+            ? []
+            : await db.Users.AsNoTracking()
+                .Where(u => approverIds.Contains(u.Id) && u.IsActive)
+                .Select(u => new { u.Id, Name = !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login })
+                .ToListAsync(ct);
 
         if (validApprovers.Count != approverIds.Count)
             return BadRequest(new { error = "Um ou mais aprovadores selecionados não existem ou estão inativos." });
@@ -2241,6 +2275,16 @@ public class TicketsController(
 
         if (ticket.ClosedAt.HasValue)
             return Conflict(new { error = "Não é possível solicitar aprovação em um chamado encerrado." });
+
+        var validClientApprovers = clientApproverIds.Count == 0
+            ? []
+            : await db.ClientUsers.AsNoTracking()
+                .Where(cu => clientApproverIds.Contains(cu.Id) && cu.ClientId == ticket.ClientId && cu.IsActive)
+                .Select(cu => new { cu.Id, Name = !string.IsNullOrWhiteSpace(cu.FullName) ? cu.FullName : cu.Email })
+                .ToListAsync(ct);
+
+        if (validClientApprovers.Count != clientApproverIds.Count)
+            return BadRequest(new { error = "Um ou mais aprovadores do cliente selecionados não pertencem ao cliente ou estão inativos." });
 
         foreach (var approver in validApprovers)
         {
@@ -2271,6 +2315,25 @@ public class TicketsController(
             created.Add(approval);
         }
 
+        foreach (var clientApprover in validClientApprovers)
+        {
+            var approval = new TicketApproval
+            {
+                Id = Guid.NewGuid(),
+                TicketId = id,
+                Title = title,
+                Reason = reason,
+                Status = TicketApprovalStatus.Pending,
+                RequestedByUserId = CurrentUserId,
+                ApproverClientUserId = clientApprover.Id,
+                PauseSla = body.PauseSla,
+                BlockCloseUntilApproved = body.BlockCloseUntilApproved,
+                CreatedAt = now
+            };
+            db.TicketApprovals.Add(approval);
+            created.Add(approval);
+        }
+
         await db.SaveChangesAsync(ct);
 
         if (body.PauseSla && !ticket.SlaHoldStartedAt.HasValue)
@@ -2278,7 +2341,8 @@ public class TicketsController(
             await ticketRepository.TryStartSlaHoldAsync(id, now, ct);
         }
 
-        var approverNamesText = string.Join(", ", validApprovers.Select(a => a.Name));
+        var approverNamesText = string.Join(", ",
+            validApprovers.Select(a => a.Name).Concat(validClientApprovers.Select(a => a.Name)));
         await activityLog.LogActivityAsync(
             id,
             TicketActivityType.ApprovalRequested,
@@ -2287,7 +2351,7 @@ public class TicketsController(
             "Pending",
             $"Aprovação solicitada por {Username} para: {approverNamesText} ({title}).");
 
-        foreach (var approval in created)
+        foreach (var approval in created.Where(a => a.ApproverUserId.HasValue))
         {
             await notificationService.PublishAsync(new NotificationPublishRequest(
                 EventType: "ticket.approval_requested",
@@ -2321,6 +2385,7 @@ public class TicketsController(
             title = a.Title,
             status = a.Status.ToString(),
             approverUserId = a.ApproverUserId,
+            approverClientUserId = a.ApproverClientUserId,
             createdAt = a.CreatedAt
         }));
     }
@@ -2627,7 +2692,9 @@ public record CreateTicketApprovalRequestDto(
     List<Guid>? ApproverUserIds = null,
     string? Reason = null,
     bool PauseSla = true,
-    bool BlockCloseUntilApproved = true);
+    bool BlockCloseUntilApproved = true,
+    Guid? ApproverClientUserId = null,
+    List<Guid>? ApproverClientUserIds = null);
 
 public record DecideTicketApprovalRequestDto(
     bool Approved,

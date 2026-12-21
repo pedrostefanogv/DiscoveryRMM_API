@@ -4,6 +4,7 @@ using System.Text.Json;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
+using Discovery.Core.Interfaces.Portal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -126,6 +127,7 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
                 var permissionService = msgScope.ServiceProvider.GetRequiredService<IPermissionService>();
                 var credentialsService = msgScope.ServiceProvider.GetRequiredService<INatsCredentialsService>();
                 var msgConfigService = msgScope.ServiceProvider.GetRequiredService<IConfigurationService>();
+                var portalJwtService = msgScope.ServiceProvider.GetService<IPortalJwtService>();
 
                 var rawData = msg.Data ?? [];
 
@@ -151,6 +153,7 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
                 var responseJwt = await HandleAuthRequestAsync(
                     requestJwt,
                     agentAuthService, jwtService, permissionService, credentialsService, msgConfigService,
+                    portalJwtService,
                     ct);
 
                 if (string.IsNullOrWhiteSpace(msg.ReplyTo))
@@ -248,7 +251,8 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
         IPermissionService permissionService,
         INatsCredentialsService credentialsService,
         IConfigurationService configurationService,
-        CancellationToken ct)
+        IPortalJwtService? portalJwtService = null,
+        CancellationToken ct = default)
     {
         var expectedServerPublicKey = _configuration["Nats:ServerPublicKey"];
         if (string.IsNullOrWhiteSpace(expectedServerPublicKey))
@@ -388,6 +392,103 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
         var principal = jwtService.ValidateToken(token);
         if (principal is null)
         {
+            if (portalJwtService is not null)
+            {
+                var portalPrincipal = portalJwtService.ValidatePortalToken(token);
+                if (portalPrincipal is not null)
+                {
+                    var amr = portalPrincipal.FindFirst("amr")?.Value;
+                    if (string.Equals(amr, "ad_agent_asserted", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return await BuildErrorResponseAsync(
+                            "AD agent asserted token is not allowed for portal NATS.",
+                            request.Nats.UserNkey,
+                            serverId,
+                            configurationService,
+                            ct);
+                    }
+
+                    var cuSub = portalPrincipal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value
+                                ?? portalPrincipal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+                    var cuClientId = portalPrincipal.FindFirst("client_id")?.Value;
+                    var cuJti = portalPrincipal.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+                    if (!Guid.TryParse(cuSub, out var clientUserId)
+                        || !Guid.TryParse(cuClientId, out var clientId)
+                        || !Guid.TryParse(cuJti, out var sessionId))
+                    {
+                        return await BuildErrorResponseAsync(
+                            "Invalid portal user token claims.",
+                            request.Nats.UserNkey,
+                            serverId,
+                            configurationService,
+                            ct);
+                    }
+
+                    if (_scopeFactory is null)
+                    {
+                        return await BuildErrorResponseAsync(
+                            "Portal session validation unavailable.",
+                            request.Nats.UserNkey,
+                            serverId,
+                            configurationService,
+                            ct);
+                    }
+
+                    await using var portalScope = _scopeFactory.CreateAsyncScope();
+                    var sessionRepo = portalScope.ServiceProvider.GetService<IClientUserSessionRepository>();
+                    var clientUserRepo = portalScope.ServiceProvider.GetService<IClientUserRepository>();
+                    if (sessionRepo is null || clientUserRepo is null)
+                    {
+                        return await BuildErrorResponseAsync(
+                            "Portal session repositories unavailable.",
+                            request.Nats.UserNkey,
+                            serverId,
+                            configurationService,
+                            ct);
+                    }
+
+                    var session = await sessionRepo.GetByIdAsync(sessionId, ct);
+                    var tokenHash = portalJwtService.ComputeTokenHash(token);
+                    var withinRotationGrace = session is not null
+                        && session.IsRevoked
+                        && session.IsWithinRefreshGracePeriod
+                        && session.ExpiresAt > DateTime.UtcNow;
+
+                    if (session is null
+                        || session.ClientUserId != clientUserId
+                        || session.ClientId != clientId
+                        || string.Equals(session.AuthMethod, "ad_agent_asserted", StringComparison.OrdinalIgnoreCase)
+                        || (!session.IsValid && !withinRotationGrace)
+                        || !string.Equals(session.AccessTokenHash, tokenHash, StringComparison.Ordinal))
+                    {
+                        return await BuildErrorResponseAsync(
+                            "Portal session revoked or invalid.",
+                            request.Nats.UserNkey,
+                            serverId,
+                            configurationService,
+                            ct);
+                    }
+
+                    var clientUser = await clientUserRepo.GetByIdAsync(clientUserId, ct);
+                    if (clientUser is null || !clientUser.IsActive || clientUser.ClientId != clientId)
+                    {
+                        return await BuildErrorResponseAsync(
+                            "Portal user inactive or invalid.",
+                            request.Nats.UserNkey,
+                            serverId,
+                            configurationService,
+                            ct);
+                    }
+
+                    var portalNatsJwt = await credentialsService.IssueUserJwtForClientUserAsync(
+                        request.Nats.UserNkey,
+                        clientId,
+                        clientUserId,
+                        ct);
+                    return await BuildSuccessResponseAsync(request, portalNatsJwt.Jwt, portalNatsJwt.ExpiresAtUtc, configurationService, ct);
+                }
+            }
+
             _logger.LogWarning(
                 "Auth callout failed to validate token as API JWT or pre-issued NATS JWT. UserNkey={UserNkey}, TokenLength={TokenLength}",
                 request.Nats.UserNkey,

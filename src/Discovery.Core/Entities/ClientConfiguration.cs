@@ -305,4 +305,24 @@ public class ClientConfiguration
     /// <summary>Somente leitura: há token de API de e-mail configurado neste nível. Não persistido.</summary>
     [NotMapped]
     public bool EmailApiTokenConfigured { get; set; }
+
+    // ============ Portal do Cliente & SSO / Autenticação do Usuário no Agent ============
+
+    /// <summary>Portal web do cliente habilitado neste nível (null = herda; default efetivo false).</summary>
+    public bool? ClientPortalEnabled { get; set; }
+
+    /// <summary>Modo de autenticação do usuário final no Agent ("optional" | "encouraged" | "required").</summary>
+    public string? AgentUserAuthMode { get; set; }
+
+    /// <summary>Habilita asserção opt-in de identidade AD pelo Agent (null = herda; default efetivo false).</summary>
+    public bool? AdAgentAssertionEnabled { get; set; }
+
+    /// <summary>JSON array de domínios AD NetBIOS/DNS permitidos para ad_agent_asserted.</summary>
+    public string? AdAllowedDomains { get; set; }
+
+    /// <summary>Exige SSO criptográfico (rejeita ad_agent_asserted) para decisões de aprovação (default efetivo true).</summary>
+    public bool? RequireStrongSsoForApprovals { get; set; }
+
+    /// <summary>Habilita SSO silencioso via WebView2/PRT no Agent (default efetivo true).</summary>
+    public bool? AgentSilentSsoEnabled { get; set; }
 }

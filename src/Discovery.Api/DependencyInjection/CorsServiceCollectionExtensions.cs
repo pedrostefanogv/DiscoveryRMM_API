@@ -1,3 +1,4 @@
+using Discovery.Api.Services;
 using Microsoft.AspNetCore.Cors.Infrastructure;
 
 namespace Discovery.Api.DependencyInjection;
@@ -25,6 +26,8 @@ public static class CorsServiceCollectionExtensions
             options.AddPolicy("DefaultApi", policy =>
                 ApplyApiCorsPolicy(policy, isDevelopment, allowWildcardCorsInDevelopment, allowedOrigins));
         });
+
+        services.AddSingleton<ICorsPolicyProvider, PortalCorsPolicyProvider>();
 
         return services;
     }

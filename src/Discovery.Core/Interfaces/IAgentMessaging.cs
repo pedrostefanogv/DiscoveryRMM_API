@@ -29,6 +29,19 @@ public interface IAgentMessaging
     /// <summary>Publica evento para o dashboard (broadcast).</summary>
     Task PublishDashboardEventAsync(DashboardEventMessage message, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Publica evento leve no canal NATS restrito de um usuário do Portal do Cliente
+    /// (<c>tenant.{clientId}.portal.user.{clientUserId}.tickets|supportchat</c>).
+    /// </summary>
+    Task PublishPortalUserEventAsync(
+        Guid clientId,
+        Guid clientUserId,
+        string channel,
+        string eventType,
+        object data,
+        CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
     /// <summary>Publica broadcast global de atualização de branding para o painel web.</summary>
     Task PublishBrandingUpdatedAsync(string brandingJson, CancellationToken cancellationToken = default)
         => Task.CompletedTask;

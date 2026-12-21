@@ -394,6 +394,60 @@ public class NatsCredentialsService : INatsCredentialsService
             traceLabel);
     }
 
+    public async Task<NatsCredentialsResponse> IssueForClientUserAsync(
+        Guid clientId,
+        Guid clientUserId,
+        CancellationToken ct = default)
+    {
+        if (clientId == Guid.Empty)
+            throw new ArgumentException("ClientId inválido.", nameof(clientId));
+        if (clientUserId == Guid.Empty)
+            throw new ArgumentException("ClientUserId inválido.", nameof(clientUserId));
+
+        var config = await _configurationService.GetServerConfigAsync();
+        EnsureEnabled(config);
+
+        var subscribeSubjects = new[]
+        {
+            NatsSubjectBuilder.PortalUserSubjectPrefix(clientId, clientUserId)
+        };
+        var ttlMinutes = Math.Max(1, config.NatsUserJwtTtlMinutes);
+
+        return IssueCredentials(
+            ttlMinutes: ttlMinutes,
+            publishSubjects: Array.Empty<string>(),
+            subscribeSubjects: subscribeSubjects,
+            traceLabel: $"portal-user:{clientId}:{clientUserId}");
+    }
+
+    public async Task<(string Jwt, DateTime ExpiresAtUtc)> IssueUserJwtForClientUserAsync(
+        string userPublicKey,
+        Guid clientId,
+        Guid clientUserId,
+        CancellationToken ct = default)
+    {
+        if (clientId == Guid.Empty)
+            throw new ArgumentException("ClientId inválido.", nameof(clientId));
+        if (clientUserId == Guid.Empty)
+            throw new ArgumentException("ClientUserId inválido.", nameof(clientUserId));
+
+        var config = await _configurationService.GetServerConfigAsync();
+        EnsureEnabled(config);
+
+        var subscribeSubjects = new[]
+        {
+            NatsSubjectBuilder.PortalUserSubjectPrefix(clientId, clientUserId)
+        };
+        var ttlMinutes = Math.Max(1, config.NatsUserJwtTtlMinutes);
+
+        return IssueUserJwtForPublicKey(
+            userPublicKey,
+            ttlMinutes,
+            Array.Empty<string>(),
+            subscribeSubjects,
+            $"portal-user:{clientId}:{clientUserId}");
+    }
+
     private string ResolveAuthCalloutTargetAccount()
     {
         var account = _configuration["Nats:AuthCallout:Account"];

@@ -21,6 +21,8 @@ public class TicketChatMessage
 
     public Guid? AuthorUserId { get; set; }
 
+    public Guid? AuthorClientUserId { get; set; }
+
     public string? AuthorName { get; set; }
 
     public string Body { get; set; } = string.Empty;

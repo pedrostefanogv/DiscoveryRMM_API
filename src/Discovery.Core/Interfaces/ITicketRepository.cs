@@ -8,6 +8,12 @@ public interface ITicketRepository
     Task<Ticket?> GetByIdAsync(Guid id);
     Task<IEnumerable<Ticket>> GetByClientIdAsync(Guid clientId, Guid? workflowStateId = null);
     Task<IEnumerable<Ticket>> GetByAgentIdAsync(Guid agentId, Guid? workflowStateId = null);
+    Task<IEnumerable<Ticket>> GetByAgentOrClientUserAsync(
+        Guid agentId,
+        Guid? clientUserId,
+        Guid? workflowStateId = null,
+        CancellationToken ct = default)
+        => GetByAgentIdAsync(agentId, workflowStateId);
     Task<IEnumerable<Ticket>> GetAllAsync(TicketFilterQuery filter);
     Task<IReadOnlyList<Ticket>> GetAllPageAsync(TicketFilterQuery filter);
     Task<Ticket> CreateAsync(Ticket ticket);

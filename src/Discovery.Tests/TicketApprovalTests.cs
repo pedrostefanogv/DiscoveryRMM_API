@@ -4,6 +4,7 @@ using Discovery.Core.Cqrs.Support.Templates;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Entities.Identity;
+using Discovery.Core.Entities.Portal;
 using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
@@ -488,7 +489,7 @@ public class TicketApprovalTests
             var allowed = new HashSet<Type>
             {
                 typeof(Ticket), typeof(TicketApproval), typeof(TicketTemplate),
-                typeof(User), typeof(WorkflowState)
+                typeof(User), typeof(ClientUser), typeof(WorkflowState)
             };
             foreach (var entity in modelBuilder.Model.GetEntityTypes().ToList())
             {
@@ -510,6 +511,10 @@ public class TicketApprovalTests
                 e.HasKey(x => x.Id);
             });
             modelBuilder.Entity<User>(e =>
+            {
+                e.HasKey(x => x.Id);
+            });
+            modelBuilder.Entity<ClientUser>(e =>
             {
                 e.HasKey(x => x.Id);
             });
@@ -593,6 +598,8 @@ public class TicketApprovalTests
         }
         public Task UpdateAsync(TicketApproval approval, CancellationToken ct = default) => Task.CompletedTask;
         public Task<bool> TryDecideAsync(Guid id, Guid ticketId, TicketApprovalStatus newStatus, Guid decidedByUserId, string? comment, DateTime decidedAt, CancellationToken ct = default)
+            => Task.FromResult(true);
+        public Task<bool> TryDecideByClientUserAsync(Guid id, Guid ticketId, TicketApprovalStatus newStatus, Guid decidedByClientUserId, string? comment, DateTime decidedAt, CancellationToken ct = default)
             => Task.FromResult(true);
         public Task<bool> TryCancelAsync(Guid id, Guid ticketId, Guid cancelledByUserId, DateTime cancelledAt, CancellationToken ct = default)
             => Task.FromResult(true);

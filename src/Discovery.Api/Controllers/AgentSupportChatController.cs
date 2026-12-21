@@ -63,6 +63,8 @@ public class AgentSupportChatController(
             };
         });
 
+    private Guid? CurrentClientUserId => AgentEndUserContextHelper.GetClientUserId(HttpContext);
+
     /// <summary>Sessão ativa/pendente deste agent (usado no startup para retomar o chat).</summary>
     [HttpGet("active")]
     public async Task<IActionResult> GetActive(CancellationToken ct)
@@ -70,7 +72,11 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
-        var result = await mediator.Send(new GetAgentActiveChatQuery(agentId), ct);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
+        var result = await mediator.Send(new GetAgentActiveChatQuery(agentId, CurrentClientUserId), ct);
         return MapResult(result, Ok);
     }
 
@@ -81,7 +87,11 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
-        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, ct);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
+        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, CurrentClientUserId, ct);
         if (ownership.Error is not null)
             return ownership.Error;
 
@@ -96,18 +106,28 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
-        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, ct);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
+        var cuId = CurrentClientUserId;
+        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, cuId, ct);
         if (ownership.Error is not null)
             return ownership.Error;
+
+        var authorName = request?.AuthorName;
+        if (string.IsNullOrWhiteSpace(authorName) && cuId.HasValue)
+            authorName = await AgentEndUserContextHelper.ResolveClientUserNameAsync(HttpContext, cuId, ct);
 
         var result = await mediator.Send(new SendTicketChatMessageCommand(
             sessionId,
             AuthorUserId: null,
-            AuthorName: request?.AuthorName,
+            AuthorName: authorName,
             AuthorKind: "enduser",
             Body: request?.Body ?? string.Empty,
             AttachmentIds: request?.AttachmentIds,
-            ClientMessageId: request?.ClientMessageId), ct);
+            ClientMessageId: request?.ClientMessageId,
+            AuthorClientUserId: cuId), ct);
 
         return MapResult(result, Ok);
     }
@@ -119,8 +139,12 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
         var result = await mediator.Send(new RespondTicketChatInviteCommand(
-            sessionId, agentId, request?.Accepted ?? false, request?.Reason), ct);
+            sessionId, agentId, request?.Accepted ?? false, request?.Reason, CurrentClientUserId), ct);
 
         return MapResult(result, Ok);
     }
@@ -132,7 +156,11 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
-        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, ct);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
+        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, CurrentClientUserId, ct);
         if (ownership.Error is not null)
             return ownership.Error;
 
@@ -148,9 +176,18 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
         var session = await chatRepository.GetByIdAsync(sessionId, ct);
-        if (session is null || session.AgentId != agentId)
+        var cuId = CurrentClientUserId;
+        if (session is null
+            || session.AgentId != agentId
+            || !await IsSessionOwnedByClientUserAsync(session.ClientUserId, session.TicketId, cuId, ct))
+        {
             return NotFound();
+        }
 
         if (session.Status != Discovery.Core.Enums.TicketChatSessionStatus.Active)
             return Conflict(new { code = "session_not_active", error = "A conversa não está ativa." });
@@ -201,7 +238,11 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
-        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, ct);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
+        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, CurrentClientUserId, ct);
         if (ownership.Error is not null)
             return ownership.Error;
 
@@ -244,7 +285,11 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
-        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, ct);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
+        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, CurrentClientUserId, ct);
         if (ownership.Error is not null)
             return ownership.Error;
 
@@ -301,7 +346,11 @@ public class AgentSupportChatController(
         if (!TryGetAgentId(out var agentId))
             return Unauthorized(new { error = "Agent não autenticado." });
 
-        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, ct);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, siteId: null, agentId, ct);
+        if (authBlocked is not null)
+            return authBlocked;
+
+        var ownership = await ResolveOwnedSessionAsync(sessionId, agentId, CurrentClientUserId, ct);
         if (ownership.Error is not null)
             return ownership.Error;
 
@@ -343,7 +392,11 @@ public class AgentSupportChatController(
 
     // ── Helpers ───────────────────────────────────────────────────────────
 
-    private async Task<(IActionResult? Error, TicketChatSessionDto? Session)> ResolveOwnedSessionAsync(Guid sessionId, Guid agentId, CancellationToken ct)
+    private async Task<(IActionResult? Error, TicketChatSessionDto? Session)> ResolveOwnedSessionAsync(
+        Guid sessionId,
+        Guid agentId,
+        Guid? clientUserId,
+        CancellationToken ct)
     {
         var state = await mediator.Send(new GetTicketChatSessionQuery(sessionId), ct);
         var session = state.IsSuccess ? state.Value?.Session : null;
@@ -354,7 +407,29 @@ public class AgentSupportChatController(
             return (NotFound(), null);
         }
 
+        if (!await IsSessionOwnedByClientUserAsync(session.ClientUserId, session.TicketId, clientUserId, ct))
+            return (NotFound(), null);
+
         return (null, session);
+    }
+
+    private async Task<bool> IsSessionOwnedByClientUserAsync(
+        Guid? sessionClientUserId,
+        Guid? ticketId,
+        Guid? callerClientUserId,
+        CancellationToken ct)
+    {
+        Guid? effectiveOwnerClientUserId = sessionClientUserId;
+        if (!effectiveOwnerClientUserId.HasValue && ticketId.HasValue)
+        {
+            var ticket = await ticketQueryService.GetTicketByIdAsync(ticketId.Value, ct);
+            effectiveOwnerClientUserId = ticket?.RequesterClientUserId;
+        }
+
+        if (effectiveOwnerClientUserId.HasValue)
+            return callerClientUserId.HasValue && effectiveOwnerClientUserId.Value == callerClientUserId.Value;
+
+        return true;
     }
 
     /// <summary>

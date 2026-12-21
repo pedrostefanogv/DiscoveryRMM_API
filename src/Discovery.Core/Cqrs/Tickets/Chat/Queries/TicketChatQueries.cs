@@ -16,7 +16,7 @@ public sealed record GetTicketChatHistoryQuery(Guid TicketId, int Skip, int Take
     : IQuery<Result<IReadOnlyList<TicketChatSessionDto>>>;
 
 /// <summary>Sessão pendente/ativa do agent (usado no startup do agent).</summary>
-public sealed record GetAgentActiveChatQuery(Guid AgentId)
+public sealed record GetAgentActiveChatQuery(Guid AgentId, Guid? ClientUserId = null)
     : IQuery<Result<TicketChatStateDto>>;
 
 /// <summary>Sessão por id (usado pela ingestão de envelopes NATS).</summary>

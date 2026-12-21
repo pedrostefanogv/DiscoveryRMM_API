@@ -51,22 +51,29 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
     /// <summary>Payload de avaliação (CSAT) pelo agent.</summary>
     public record RateMyTicketRequest(int Rating, string? Feedback = null);
 
+    private Guid? CurrentClientUserId => AgentEndUserContextHelper.GetClientUserId(HttpContext);
+    private string? CurrentClientUserAuthMethod => AgentEndUserContextHelper.GetClientUserAuthMethod(HttpContext);
+
     [HttpGet("me/tickets")]
     public async Task<IActionResult> GetMyTickets([FromQuery] Guid? workflowStateId)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
-        return MapResult(await _mediator.Send(new GetMyTicketsQuery(id, workflowStateId)), Ok);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
+        return MapResult(await _mediator.Send(new GetMyTicketsQuery(id, workflowStateId, CurrentClientUserId)), Ok);
     }
 
     [HttpGet("me/tickets/{ticketId:guid}")]
     public async Task<IActionResult> GetMyTicket(Guid ticketId)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
-        return MapResult(await _mediator.Send(new GetMyTicketQuery(id, ticketId)), Ok);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
+        return MapResult(await _mediator.Send(new GetMyTicketQuery(id, ticketId, CurrentClientUserId)), Ok);
     }
 
     /// <summary>
@@ -77,9 +84,11 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
     public async Task<IActionResult> GetMyTicketFields(Guid ticketId)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
-        return MapResult(await _mediator.Send(new GetMyTicketFieldsQuery(id, ticketId)), Ok);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
+        return MapResult(await _mediator.Send(new GetMyTicketFieldsQuery(id, ticketId, CurrentClientUserId)), Ok);
     }
 
     /// <summary>
@@ -89,9 +98,11 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
     public async Task<IActionResult> GetMyTicketAnswers(Guid ticketId)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
-        return MapResult(await _mediator.Send(new GetMyTicketAnswersQuery(id, ticketId)), Ok);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
+        return MapResult(await _mediator.Send(new GetMyTicketAnswersQuery(id, ticketId, CurrentClientUserId)), Ok);
     }
 
     [HttpGet("me/ticket-templates")]
@@ -108,9 +119,19 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
     public async Task<IActionResult> CreateMyTicket([FromBody] CreateMyTicketCommand cmd)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
-        return MapResult(await _mediator.Send(cmd with { AgentId = id }), dto => CreatedAtAction(nameof(GetMyTicket), new { ticketId = (dto as dynamic)?.Id }, dto));
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
+
+        return MapResult(
+            await _mediator.Send(cmd with
+            {
+                AgentId = id,
+                ClientUserId = CurrentClientUserId,
+                AuthMethod = CurrentClientUserAuthMethod
+            }),
+            dto => CreatedAtAction(nameof(GetMyTicket), new { ticketId = (dto as dynamic)?.Id }, dto));
     }
 
     [HttpPost("me/tickets/{ticketId:guid}/comments")]
@@ -118,18 +139,33 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
     public async Task<IActionResult> AddMyTicketComment(Guid ticketId, [FromBody] AddMyTicketCommentCommand cmd)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
-        return MapResult(await _mediator.Send(cmd with { AgentId = id, TicketId = ticketId }), Ok);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
+
+        var cuId = CurrentClientUserId;
+        var cuName = await AgentEndUserContextHelper.ResolveClientUserNameAsync(HttpContext, cuId, HttpContext.RequestAborted);
+        return MapResult(
+            await _mediator.Send(cmd with
+            {
+                AgentId = id,
+                TicketId = ticketId,
+                ClientUserId = cuId,
+                ClientUserName = cuName
+            }),
+            Ok);
     }
 
     [HttpGet("me/tickets/{ticketId:guid}/comments")]
     public async Task<IActionResult> GetMyTicketComments(Guid ticketId)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
-        return MapResult(await _mediator.Send(new GetMyTicketCommentsQuery(id, ticketId)), Ok);
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
+        return MapResult(await _mediator.Send(new GetMyTicketCommentsQuery(id, ticketId, CurrentClientUserId)), Ok);
     }
 
     /// <summary>
@@ -276,11 +312,13 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
     public async Task<IActionResult> CloseAndRateTicket(Guid ticketId, [FromBody] CloseAndRateTicketRequest req)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
 
         var feedback = req.Feedback ?? req.Comment ?? req.Notes;
-        var cmd = new CloseAndRateMyTicketCommand(id, ticketId, req.Rating, feedback, req.WorkflowStateId);
+        var cmd = new CloseAndRateMyTicketCommand(id, ticketId, req.Rating, feedback, req.WorkflowStateId, CurrentClientUserId);
         return MapResult(await _mediator.Send(cmd), Ok);
     }
 
@@ -293,10 +331,12 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
     public async Task<IActionResult> ReopenMyTicket(Guid ticketId, [FromBody] ReopenMyTicketRequest req)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
 
-        var cmd = new ReopenMyTicketCommand(id, ticketId, req?.Reason);
+        var cmd = new ReopenMyTicketCommand(id, ticketId, req?.Reason, CurrentClientUserId);
         return MapResult(await _mediator.Send(cmd), dto => Ok(dto));
     }
 
@@ -310,11 +350,12 @@ public class AgentAuthTicketsController : AgentAuthControllerBase
         if (!TryGetAgentId(out var id)) return Unauthorized();
         var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
 
-        // RatedByName = hostname da máquina: a UI exibe "Avaliado por: <PC>".
-        // req pode ser nulo se o corpo vier "null"; a validação de 1..5 fica no
-        // handler do portal (0 cai em erro de validação, não em 500).
-        var cmd = new RateMyTicketCommand(id, ticketId, req?.Rating ?? 0, req?.Feedback, agent?.Hostname);
+        var cuId = CurrentClientUserId;
+        var cuName = await AgentEndUserContextHelper.ResolveClientUserNameAsync(HttpContext, cuId, HttpContext.RequestAborted);
+        var cmd = new RateMyTicketCommand(id, ticketId, req?.Rating ?? 0, req?.Feedback, cuName ?? agent?.Hostname, cuId);
         return MapResult(await _mediator.Send(cmd), dto => Ok(dto));
     }
 }

@@ -25,6 +25,23 @@ public partial class DiscoveryDbContext
                 .HasMaxLength(2000);
             entity.Property(client => client.IsActive)
                 .HasColumnName("is_active");
+            entity.Property(client => client.PortalSlug)
+                .HasColumnName("portal_slug")
+                .HasMaxLength(64);
+            entity.Property(client => client.PortalCustomDomain)
+                .HasColumnName("portal_custom_domain")
+                .HasMaxLength(253);
+            entity.Property(client => client.PortalCustomDomainVerified)
+                .HasColumnName("portal_custom_domain_verified")
+                .HasDefaultValue(false);
+            entity.HasIndex(client => client.PortalSlug)
+                .IsUnique()
+                .HasFilter("portal_slug IS NOT NULL")
+                .HasDatabaseName("ux_clients_portal_slug");
+            entity.HasIndex(client => client.PortalCustomDomain)
+                .IsUnique()
+                .HasFilter("portal_custom_domain IS NOT NULL")
+                .HasDatabaseName("ux_clients_portal_custom_domain");
             entity.Property(client => client.CreatedAt)
                 .HasColumnName("created_at")
                 .HasColumnType("timestamptz");

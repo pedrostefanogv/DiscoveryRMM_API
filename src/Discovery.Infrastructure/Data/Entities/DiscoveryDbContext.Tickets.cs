@@ -31,6 +31,12 @@ public partial class DiscoveryDbContext
             entity.Property(ticket => ticket.DepartmentId).HasColumnName("department_id");
             entity.Property(ticket => ticket.WorkflowProfileId).HasColumnName("workflow_profile_id");
             entity.Property(ticket => ticket.AssignedToUserId).HasColumnName("assigned_to_user_id");
+            entity.Property(ticket => ticket.RequesterUserId).HasColumnName("requester_user_id");
+            entity.Property(ticket => ticket.RequesterClientUserId).HasColumnName("requester_client_user_id");
+            entity.Property(ticket => ticket.RequesterAuthMethod).HasColumnName("requester_auth_method").HasMaxLength(32);
+            entity.HasIndex(ticket => new { ticket.ClientId, ticket.RequesterClientUserId, ticket.CreatedAt })
+                .IsDescending(false, false, true)
+                .HasDatabaseName("ix_tickets_client_req_cu_created");
             entity.Property(ticket => ticket.SlaExpiresAt).HasColumnName("sla_expires_at").HasColumnType("timestamptz");
             entity.Property(ticket => ticket.SlaBreached).HasColumnName("sla_breached");
             entity.Property(ticket => ticket.SlaFirstResponseExpiresAt).HasColumnName("sla_first_response_expires_at").HasColumnType("timestamptz");
@@ -70,6 +76,7 @@ public partial class DiscoveryDbContext
             entity.Property(comment => comment.Id).HasColumnName("id").ValueGeneratedNever();
             entity.Property(comment => comment.TicketId).HasColumnName("ticket_id");
             entity.Property(comment => comment.Author).HasColumnName("author").HasMaxLength(200);
+            entity.Property(comment => comment.AuthorClientUserId).HasColumnName("author_client_user_id");
             entity.Property(comment => comment.Content).HasColumnName("content");
             entity.Property(comment => comment.IsInternal).HasColumnName("is_internal");
             entity.Property(comment => comment.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
@@ -383,6 +390,7 @@ public partial class DiscoveryDbContext
             entity.HasKey(a => a.Id);
             entity.HasIndex(a => a.TicketId).HasDatabaseName("ix_ticket_approvals_ticket_id");
             entity.HasIndex(a => new { a.ApproverUserId, a.Status }).HasDatabaseName("ix_ticket_approvals_approver_status");
+            entity.HasIndex(a => new { a.ApproverClientUserId, a.Status }).HasDatabaseName("ix_ticket_approvals_approver_cu_status");
 
             entity.Property(a => a.Id).HasColumnName("id").ValueGeneratedNever();
             entity.Property(a => a.TicketId).HasColumnName("ticket_id");
@@ -391,7 +399,9 @@ public partial class DiscoveryDbContext
             entity.Property(a => a.Status).HasColumnName("status").HasConversion<int>();
             entity.Property(a => a.RequestedByUserId).HasColumnName("requested_by_user_id");
             entity.Property(a => a.ApproverUserId).HasColumnName("approver_user_id");
+            entity.Property(a => a.ApproverClientUserId).HasColumnName("approver_client_user_id");
             entity.Property(a => a.DecidedByUserId).HasColumnName("decided_by_user_id");
+            entity.Property(a => a.DecidedByClientUserId).HasColumnName("decided_by_client_user_id");
             entity.Property(a => a.DecisionComment).HasColumnName("decision_comment").HasMaxLength(1000);
             entity.Property(a => a.PauseSla).HasColumnName("pause_sla");
             entity.Property(a => a.BlockCloseUntilApproved).HasColumnName("block_close_until_approved");

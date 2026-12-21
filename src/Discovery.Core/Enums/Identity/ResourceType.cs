@@ -46,5 +46,8 @@ public enum ResourceType
     // Chat de suporte humano (atendente ↔ pessoa atendida e apoio interno).
     // Separado de Tickets para permitir apoiar a conversa sem dar acesso ao
     // chamado nem exigir Users.View para escolher um colaborador.
-    SupportChat
+    SupportChat,
+
+    // Configuração de SSO e usuários do Portal do Cliente (por cliente).
+    ClientPortalSso
 }

@@ -42,6 +42,63 @@ public class TicketChatRepository(DiscoveryDbContext db) : ITicketChatRepository
             .OrderByDescending(s => s.StartedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
+    public Task<TicketChatSession?> GetLatestForAgentAsync(Guid agentId, Guid? clientUserId, CancellationToken cancellationToken = default)
+    {
+        var query = db.TicketChatSessions
+            .AsNoTracking()
+            .Where(s => s.AgentId == agentId);
+
+        var hasTicketsModel = db.Model.FindEntityType(typeof(Ticket)) is not null;
+
+        if (clientUserId.HasValue && clientUserId.Value != Guid.Empty)
+        {
+            var cuId = clientUserId.Value;
+            query = hasTicketsModel
+                ? query.Where(s =>
+                    (s.ClientUserId == null || s.ClientUserId == cuId)
+                    && (s.TicketId == null || db.Tickets.Any(t =>
+                        t.Id == s.TicketId
+                        && (t.RequesterClientUserId == null || t.RequesterClientUserId == cuId))))
+                : query.Where(s => s.ClientUserId == null || s.ClientUserId == cuId);
+        }
+        else
+        {
+            query = hasTicketsModel
+                ? query.Where(s =>
+                    s.ClientUserId == null
+                    && (s.TicketId == null || db.Tickets.Any(t =>
+                        t.Id == s.TicketId && t.RequesterClientUserId == null)))
+                : query.Where(s => s.ClientUserId == null);
+        }
+
+        return query
+            .OrderByDescending(s => s.StartedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public Task<Guid?> GetTicketRequesterClientUserIdAsync(Guid ticketId, CancellationToken cancellationToken = default)
+    {
+        if (db.Model.FindEntityType(typeof(Ticket)) is null)
+            return Task.FromResult<Guid?>(null);
+
+        return db.Tickets
+            .AsNoTracking()
+            .Where(t => t.Id == ticketId)
+            .Select(t => t.RequesterClientUserId)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<TicketChatSession>> GetByClientUserAsync(
+        Guid clientId,
+        Guid clientUserId,
+        CancellationToken cancellationToken = default)
+        => await db.TicketChatSessions
+            .AsNoTracking()
+            .Where(s => s.ClientId == clientId && s.ClientUserId == clientUserId)
+            .OrderByDescending(s => s.StartedAt)
+            .Take(100)
+            .ToListAsync(cancellationToken);
+
     public async Task AddSessionAsync(TicketChatSession session, CancellationToken cancellationToken = default)
     {
         db.TicketChatSessions.Add(session);

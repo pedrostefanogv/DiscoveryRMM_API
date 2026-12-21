@@ -21,6 +21,22 @@ public interface ITicketCommandService
         string? templateName = null,
         Guid? requesterUserId = null);
 
+    /// <summary>Cria um novo ticket com vínculo opcional ao solicitante do Portal (ClientUser).</summary>
+    Task<Ticket> CreateTicketAsync(
+        string title, string description, Enums.TicketPriority priority,
+        Guid clientId, Guid? siteId, Guid? agentId, Guid? departmentId,
+        Guid? workflowProfileId, Guid? assignedToUserId, string? category,
+        CancellationToken ct,
+        string? submissionSnapshotMarkdown,
+        Guid? templateId,
+        string? templateName,
+        Guid? requesterUserId,
+        Guid? requesterClientUserId,
+        string? requesterAuthMethod)
+        => CreateTicketAsync(title, description, priority, clientId, siteId, agentId, departmentId,
+            workflowProfileId, assignedToUserId, category, ct, submissionSnapshotMarkdown,
+            templateId, templateName, requesterUserId);
+
     /// <summary>Atualiza campos de um ticket existente.</summary>
     Task<Ticket> UpdateTicketAsync(Guid ticketId, string? title, string? description,
         Enums.TicketPriority? priority, Guid? departmentId, Guid? workflowProfileId,
@@ -34,6 +50,12 @@ public interface ITicketCommandService
     /// <summary>Adiciona um comentário a um ticket.</summary>
     Task<TicketComment> AddCommentAsync(Guid ticketId, string content, bool isInternal,
         Guid? userId, string? userName, CancellationToken ct = default);
+
+    /// <summary>Adiciona um comentário a um ticket identificando o autor ClientUser.</summary>
+    Task<TicketComment> AddCommentAsync(Guid ticketId, string content, bool isInternal,
+        Guid? userId, string? userName, CancellationToken ct,
+        Guid? authorClientUserId)
+        => AddCommentAsync(ticketId, content, isInternal, userId, userName, ct);
 
     /// <summary>Atribui um ticket a um usuário.</summary>
     Task<Ticket> AssignTicketAsync(Guid ticketId, Guid? assignedToUserId,

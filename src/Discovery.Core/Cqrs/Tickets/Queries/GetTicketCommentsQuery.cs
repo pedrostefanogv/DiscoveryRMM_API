@@ -45,5 +45,7 @@ public sealed record TicketCommentDto(
     DateTime CreatedAt,
     DateTime? DeletedAt = null,
     string? DeletedBy = null,
-    IReadOnlyList<TicketCommentAttachmentDto>? Attachments = null
+    IReadOnlyList<TicketCommentAttachmentDto>? Attachments = null,
+    Guid? AuthorClientUserId = null,
+    string? AuthorAuthMethod = null
 );

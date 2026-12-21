@@ -24,6 +24,11 @@ public class TicketChatSession
 
     public Guid? SiteId { get; set; }
 
+    public Guid? ClientUserId { get; set; }
+
+    /// <summary>Origem da sessão: "support" | "client_user".</summary>
+    public string InitiatedByKind { get; set; } = "support";
+
     public TicketChatSessionStatus Status { get; set; } = TicketChatSessionStatus.Pending;
 
     /// <summary>Atendente que iniciou a sessão (único autorizado a iniciar).</summary>

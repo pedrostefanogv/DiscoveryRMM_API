@@ -67,6 +67,15 @@ public interface IConfigurationResolver
         => throw new NotSupportedException("ResolveForServerAsync não implementado.");
 
     /// <summary>
+    /// Resolve a configuração efetiva para um cliente (ou site, quando informado),
+    /// incluindo os campos de política do Portal do Cliente e SSO do Agent.
+    /// </summary>
+    Task<ResolvedConfiguration> ResolveForScopeAsync(Guid clientId, Guid? siteId = null)
+        => siteId.HasValue && siteId.Value != Guid.Empty
+            ? ResolveForSiteAsync(siteId.Value)
+            : ResolveForClientAsync(clientId);
+
+    /// <summary>
     /// Configuração efetiva dos processamentos em segundo plano (métricas de
     /// atendente e triagem por IA) para um cliente: global + override do cliente
     /// (null/Empty = apenas o global). Ausentes no override herdam o global.

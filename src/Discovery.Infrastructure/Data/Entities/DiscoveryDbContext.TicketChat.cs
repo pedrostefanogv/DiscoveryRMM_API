@@ -17,12 +17,15 @@ public partial class DiscoveryDbContext
             entity.HasIndex(s => s.TicketId).HasDatabaseName("ix_ticket_chat_sessions_ticket_id");
             entity.HasIndex(s => new { s.AgentId, s.Status }).HasDatabaseName("ix_ticket_chat_sessions_agent_id_status");
             entity.HasIndex(s => new { s.Status, s.InviteExpiresAt }).HasDatabaseName("ix_ticket_chat_sessions_status_invite_expires_at");
+            entity.HasIndex(s => new { s.ClientId, s.ClientUserId, s.Status }).HasDatabaseName("ix_ticket_chat_sessions_client_cu_status");
 
             entity.Property(s => s.Id).HasColumnName("id").ValueGeneratedNever();
             entity.Property(s => s.TicketId).HasColumnName("ticket_id");
             entity.Property(s => s.AgentId).HasColumnName("agent_id");
             entity.Property(s => s.ClientId).HasColumnName("client_id");
             entity.Property(s => s.SiteId).HasColumnName("site_id");
+            entity.Property(s => s.ClientUserId).HasColumnName("client_user_id");
+            entity.Property(s => s.InitiatedByKind).HasColumnName("initiated_by_kind").HasMaxLength(16).HasDefaultValue("support");
             entity.Property(s => s.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(24);
             entity.Property(s => s.StartedByUserId).HasColumnName("started_by_user_id");
             entity.Property(s => s.StartedByName).HasColumnName("started_by_name").HasMaxLength(255);
@@ -60,6 +63,7 @@ public partial class DiscoveryDbContext
             entity.Property(m => m.ClientMessageId).HasColumnName("client_message_id");
             entity.Property(m => m.AuthorKind).HasColumnName("author_kind").HasConversion<string>().HasMaxLength(16);
             entity.Property(m => m.AuthorUserId).HasColumnName("author_user_id");
+            entity.Property(m => m.AuthorClientUserId).HasColumnName("author_client_user_id");
             entity.Property(m => m.AuthorName).HasColumnName("author_name").HasMaxLength(255);
             entity.Property(m => m.Body).HasColumnName("body").HasColumnType("text");
             entity.Property(m => m.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");

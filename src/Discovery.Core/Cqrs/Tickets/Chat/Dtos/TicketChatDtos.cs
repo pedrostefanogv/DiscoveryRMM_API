@@ -25,7 +25,9 @@ public sealed record TicketChatMessageDto(
     string? AuthorName,
     string Body,
     DateTime CreatedAt,
-    IReadOnlyList<TicketChatAttachmentDto> Attachments);
+    IReadOnlyList<TicketChatAttachmentDto> Attachments,
+    Guid? AuthorClientUserId = null,
+    string? AuthorAuthMethod = null);
 
 /// <summary>
 /// Estado de uma sessão de chat de suporte. `Messages` só é populado nas
@@ -48,7 +50,11 @@ public sealed record TicketChatSessionDto(
     string? EndReason,
     DateTime? LastMessageAt,
     int MessageCount,
-    IReadOnlyList<TicketChatMessageDto>? Messages);
+    IReadOnlyList<TicketChatMessageDto>? Messages,
+    Guid? ClientUserId = null,
+    string? ClientUserName = null,
+    string? ClientUserAuthMethod = null,
+    string? InitiatedByKind = null);
 
 /// <summary>
 /// Estado do chat de um chamado/agent. `HasSession=false` representa "não há

@@ -14,14 +14,34 @@ using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
 
+internal static class AgentTicketAccessGuard
+{
+    public static bool CanAccess(Ticket? ticket, Guid agentId, Guid? clientUserId)
+    {
+        if (ticket is null)
+            return false;
+
+        if (clientUserId.HasValue && clientUserId.Value != Guid.Empty)
+        {
+            return ticket.RequesterClientUserId == clientUserId.Value
+                || (ticket.AgentId == agentId && ticket.RequesterClientUserId == null);
+        }
+
+        return ticket.AgentId == agentId && ticket.RequesterClientUserId == null;
+    }
+}
+
 public sealed class GetMyTicketsHandler(
     ITicketRepository ticketRepo
 ) : IRequestHandler<GetMyTicketsQuery, Result<IReadOnlyList<AgentTicketDto>>>
 {
     public async Task<Result<IReadOnlyList<AgentTicketDto>>> Handle(GetMyTicketsQuery q, CancellationToken ct)
     {
-        var tickets = await ticketRepo.GetByAgentIdAsync(q.AgentId, q.WorkflowStateId);
-        var dtos = (tickets ?? []).Select(ticket => ticket.ToAgentTicketDto()).ToList();
+        var tickets = await ticketRepo.GetByAgentOrClientUserAsync(q.AgentId, q.ClientUserId, q.WorkflowStateId, ct);
+        var dtos = (tickets ?? [])
+            .Where(ticket => AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
+            .Select(ticket => ticket.ToAgentTicketDto(q.ClientUserId))
+            .ToList();
         return Result<IReadOnlyList<AgentTicketDto>>.Success(dtos);
     }
 }
@@ -33,12 +53,11 @@ public sealed class GetMyTicketHandler(
     public async Task<Result<AgentTicketDto>> Handle(GetMyTicketQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
-        // Isolamento por agente: sem isso, qualquer agente autenticado leria
-        // qualquer ticket por GUID (IDOR). Não revela existência de terceiros.
-        if (ticket is null || ticket.AgentId != q.AgentId)
+        // Isolamento por agente + ClientUserId: impede IDOR entre agentes e entre usuários em PCs compartilhados.
+        if (!AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
             return Result<AgentTicketDto>.Failure(Error.NotFound("Ticket not found."));
 
-        return Result<AgentTicketDto>.Success(ticket.ToAgentTicketDto());
+        return Result<AgentTicketDto>.Success(ticket!.ToAgentTicketDto(q.ClientUserId));
     }
 }
 
@@ -54,10 +73,10 @@ public sealed class GetMyTicketFieldsHandler(
     public async Task<Result<IReadOnlyList<AgentTicketFieldDto>>> Handle(GetMyTicketFieldsQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
-        if (ticket is null || ticket.AgentId != q.AgentId)
+        if (!AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
             return Result<IReadOnlyList<AgentTicketFieldDto>>.Failure(Error.NotFound("Ticket not found."));
 
-        if (ticket.DepartmentId is null)
+        if (ticket!.DepartmentId is null)
             return Result<IReadOnlyList<AgentTicketFieldDto>>.Success([]);
 
         var schema = await departmentCustomFieldService
@@ -141,7 +160,10 @@ public sealed class CreateMyTicketHandler(
             ct,
             submission.SnapshotMarkdown,
             submission.TemplateId,
-            submission.TemplateName);
+            submission.TemplateName,
+            requesterUserId: null,
+            requesterClientUserId: cmd.ClientUserId,
+            requesterAuthMethod: cmd.AuthMethod);
 
         if (submission.CustomFieldValues.Count > 0 && submission.DepartmentId.HasValue)
         {
@@ -258,7 +280,7 @@ public sealed class AddMyTicketCommentHandler(
     public async Task<Result<AgentTicketCommentDto>> Handle(AddMyTicketCommentCommand cmd, CancellationToken ct)
     {
         var owned = await ticketRepo.GetByIdAsync(cmd.TicketId);
-        if (owned is null || owned.AgentId != cmd.AgentId)
+        if (!AgentTicketAccessGuard.CanAccess(owned, cmd.AgentId, cmd.ClientUserId))
             return Result<AgentTicketCommentDto>.Failure(Error.NotFound("Ticket not found."));
 
         // Chamado encerrado não aceita novos comentários: a UI orienta a reabrir.
@@ -266,7 +288,7 @@ public sealed class AddMyTicketCommentHandler(
         // a consulta de estados só é necessária para o caso legado de chamado em
         // estado final sem ClosedAt — evitando um round-trip extra por comentário.
         var closedMessage = "Chamado encerrado. Reabra o chamado para comentar.";
-        if (owned.ClosedAt.HasValue)
+        if (owned!.ClosedAt.HasValue)
             return Result<AgentTicketCommentDto>.Failure(Error.Validation("TicketId", closedMessage));
 
         var states = await workflowRepo.GetStatesAsync(owned.ClientId);
@@ -278,9 +300,11 @@ public sealed class AddMyTicketCommentHandler(
             // Usa ITicketCommandService para consistência com o fluxo web UI (activity logging incluso).
             // Opção de produto (a): o agente NUNCA cria nota interna — é ferramenta
             // do técnico no portal. O parâmetro fica no command apenas por contrato.
+            var authorName = !string.IsNullOrWhiteSpace(cmd.ClientUserName) ? cmd.ClientUserName.Trim() : "Agent";
             var comment = await ticketCommandService.AddCommentAsync(
                 cmd.TicketId, cmd.Content, false,
-                userId: null, userName: "Agent", ct);
+                userId: null, userName: authorName, ct,
+                authorClientUserId: cmd.ClientUserId);
 
             return Result<AgentTicketCommentDto>.Success(
                 new AgentTicketCommentDto(comment.Id, comment.Author, comment.Content, comment.CreatedAt));
@@ -307,7 +331,7 @@ public sealed class GetMyTicketCommentsHandler(
     public async Task<Result<IReadOnlyList<AgentTicketCommentDto>>> Handle(GetMyTicketCommentsQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
-        if (ticket is null || ticket.AgentId != q.AgentId)
+        if (!AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
             return Result<IReadOnlyList<AgentTicketCommentDto>>.Failure(Error.NotFound("Ticket not found."));
 
         var comments = await ticketRepo.GetCommentsAsync(q.TicketId);
@@ -367,7 +391,7 @@ public sealed class GetMyTicketAnswersHandler(
     public async Task<Result<IReadOnlyList<AgentTicketAnswerDto>>> Handle(GetMyTicketAnswersQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
-        if (ticket is null || ticket.AgentId != q.AgentId)
+        if (!AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
             return Result<IReadOnlyList<AgentTicketAnswerDto>>.Failure(Error.NotFound("Ticket not found."));
 
         var answers = await db.TicketAnswers.AsNoTracking()
@@ -401,9 +425,8 @@ public sealed class ReopenMyTicketHandler(
     public async Task<Result<TicketDetailDto>> Handle(ReopenMyTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
-        // Isolamento por agent: sem isso qualquer agent autenticado reabriria
-        // chamados de terceiros conhecendo o GUID (IDOR).
-        if (ticket is null || ticket.AgentId != cmd.AgentId)
+        // Isolamento por agent + ClientUserId: sem isso outro usuário/agent reabriria chamados de terceiros.
+        if (!AgentTicketAccessGuard.CanAccess(ticket, cmd.AgentId, cmd.ClientUserId))
             return Result<TicketDetailDto>.Failure(Error.NotFound("Ticket not found."));
 
         return await reopenHandler.Handle(new ReopenTicketCommand(cmd.TicketId, cmd.Reason, null), ct);
@@ -423,7 +446,7 @@ public sealed class RateMyTicketHandler(
     public async Task<Result<TicketDetailDto>> Handle(RateMyTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
-        if (ticket is null || ticket.AgentId != cmd.AgentId)
+        if (!AgentTicketAccessGuard.CanAccess(ticket, cmd.AgentId, cmd.ClientUserId))
             return Result<TicketDetailDto>.Failure(Error.NotFound("Ticket not found."));
 
         return await rateHandler.Handle(
@@ -440,14 +463,14 @@ public sealed class CloseAndRateMyTicketHandler(
     public async Task<Result<object>> Handle(CloseAndRateMyTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
-        if (ticket is null || ticket.AgentId != cmd.AgentId)
+        if (!AgentTicketAccessGuard.CanAccess(ticket, cmd.AgentId, cmd.ClientUserId))
             return Result<object>.Failure(Error.NotFound("Ticket not found."));
 
         // Validação da nota (CSAT): 1..5 quando informada.
         if (cmd.Rating.HasValue && (cmd.Rating.Value < 1 || cmd.Rating.Value > 5))
             return Result<object>.Failure(Error.Validation("Rating", "A nota deve estar entre 1 e 5."));
 
-        var oldStateId = ticket.WorkflowStateId;
+        var oldStateId = ticket!.WorkflowStateId;
 
         // Estado final: usa o informado (se válido para o cliente) ou o primeiro
         // estado marcado como final no workflow do cliente.

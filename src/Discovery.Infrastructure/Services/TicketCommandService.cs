@@ -79,7 +79,7 @@ public sealed class TicketCommandService : ITicketCommandService
         _logger = logger;
     }
 
-    public async Task<Ticket> CreateTicketAsync(
+    public Task<Ticket> CreateTicketAsync(
         string title, string description, TicketPriority priority,
         Guid clientId, Guid? siteId, Guid? agentId, Guid? departmentId,
         Guid? workflowProfileId, Guid? assignedToUserId, string? category,
@@ -88,6 +88,22 @@ public sealed class TicketCommandService : ITicketCommandService
         Guid? templateId = null,
         string? templateName = null,
         Guid? requesterUserId = null)
+        => CreateTicketAsync(
+            title, description, priority, clientId, siteId, agentId, departmentId,
+            workflowProfileId, assignedToUserId, category, ct, submissionSnapshotMarkdown,
+            templateId, templateName, requesterUserId, null, null);
+
+    public async Task<Ticket> CreateTicketAsync(
+        string title, string description, TicketPriority priority,
+        Guid clientId, Guid? siteId, Guid? agentId, Guid? departmentId,
+        Guid? workflowProfileId, Guid? assignedToUserId, string? category,
+        CancellationToken ct,
+        string? submissionSnapshotMarkdown,
+        Guid? templateId,
+        string? templateName,
+        Guid? requesterUserId,
+        Guid? requesterClientUserId,
+        string? requesterAuthMethod)
     {
         var now = DateTime.UtcNow;
 
@@ -144,6 +160,8 @@ public sealed class TicketCommandService : ITicketCommandService
             WorkflowProfileId = resolvedProfileId,
             AssignedToUserId = assignedToUserId,
             RequesterUserId = requesterUserId,
+            RequesterClientUserId = requesterClientUserId,
+            RequesterAuthMethod = string.IsNullOrWhiteSpace(requesterAuthMethod) ? null : requesterAuthMethod.Trim(),
             Category = category,
             WorkflowStateId = initialState.Id,
             TemplateId = templateId,
@@ -463,6 +481,21 @@ public sealed class TicketCommandService : ITicketCommandService
             await _activityLog.LogActivityAsync(ticketId, TicketActivityType.DescriptionUpdated, changedByUserId,
                 Truncate(oldDescription), Truncate(ticket.Description), "Descrição atualizada");
 
+        if (_agentMessaging is not null && ticket.RequesterClientUserId is { } portalClientUserId && portalClientUserId != Guid.Empty)
+        {
+            try
+            {
+                await _agentMessaging.PublishPortalUserEventAsync(
+                    ticket.ClientId,
+                    portalClientUserId,
+                    "tickets",
+                    "TicketActivity",
+                    new { ticketId, action = "ticket_updated" },
+                    ct);
+            }
+            catch { /* realtime best-effort */ }
+        }
+
         return ticket;
     }
 
@@ -595,9 +628,15 @@ public sealed class TicketCommandService : ITicketCommandService
         return value.Length <= 1000 ? value : value[..1000];
     }
 
-    public async Task<TicketComment> AddCommentAsync(
+    public Task<TicketComment> AddCommentAsync(
         Guid ticketId, string content, bool isInternal,
         Guid? userId, string? userName, CancellationToken ct = default)
+        => AddCommentAsync(ticketId, content, isInternal, userId, userName, ct, null);
+
+    public async Task<TicketComment> AddCommentAsync(
+        Guid ticketId, string content, bool isInternal,
+        Guid? userId, string? userName, CancellationToken ct,
+        Guid? authorClientUserId)
     {
         var ticket = await _repo.GetByIdAsync(ticketId);
         if (ticket is null)
@@ -608,6 +647,7 @@ public sealed class TicketCommandService : ITicketCommandService
             Id = Guid.NewGuid(),
             TicketId = ticketId,
             Author = userName ?? "system",
+            AuthorClientUserId = authorClientUserId,
             Content = content,
             IsInternal = isInternal,
             CreatedAt = DateTime.UtcNow
@@ -697,6 +737,21 @@ public sealed class TicketCommandService : ITicketCommandService
                     ct);
             }
             catch { /* realtime best-effort */ }
+
+            if (!isInternal && ticket.RequesterClientUserId is { } portalClientUserId && portalClientUserId != Guid.Empty)
+            {
+                try
+                {
+                    await _agentMessaging.PublishPortalUserEventAsync(
+                        ticket.ClientId,
+                        portalClientUserId,
+                        "tickets",
+                        "TicketActivity",
+                        new { ticketId, commentId = comment.Id, action = "comment_added" },
+                        ct);
+                }
+                catch { /* realtime best-effort */ }
+            }
         }
 
         return comment;
@@ -731,5 +786,6 @@ public sealed class TicketCommandService : ITicketCommandService
         t.SlaExpiresAt, t.SlaBreached, t.CreatedAt, t.UpdatedAt,
         t.ClosedAt, t.DaysOpen, t.Rating, t.RatingFeedback, t.RatedAt, t.RatedBy,
         t.SubmissionSnapshotMarkdown, t.TemplateId, t.TemplateName, t.RequesterUserId,
-        t.DepartmentId, t.WorkflowProfileId);
+        t.DepartmentId, t.WorkflowProfileId,
+        t.RequesterClientUserId, null, null, t.RequesterAuthMethod);
 }

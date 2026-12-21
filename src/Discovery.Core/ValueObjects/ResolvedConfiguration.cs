@@ -216,6 +216,15 @@ public class ResolvedConfiguration
     public string RemoteConsentMessage { get; set; } = string.Empty;
     public string RemoteConsentBannerText { get; set; } = string.Empty;
 
+    // ============ Portal do Cliente & SSO / Autenticação do Usuário no Agent ============
+
+    public bool ClientPortalEnabled { get; set; }
+    public string AgentUserAuthMode { get; set; } = "optional";
+    public bool AdAgentAssertionEnabled { get; set; }
+    public string[] AdAllowedDomains { get; set; } = [];
+    public bool RequireStrongSsoForApprovals { get; set; } = true;
+    public bool AgentSilentSsoEnabled { get; set; } = true;
+
     // ============ Metadados da resolução ============
 
     /// <summary>ID do site para o qual a configuração foi resolvida (null = nível cliente ou servidor)</summary>

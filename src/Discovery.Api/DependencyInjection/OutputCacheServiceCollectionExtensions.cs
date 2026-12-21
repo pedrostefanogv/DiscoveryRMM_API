@@ -33,7 +33,7 @@ public static class OutputCacheServiceCollectionExtensions
             options.AddBasePolicy(builder => builder
                 .Expire(TimeSpan.FromSeconds(15))
                 .SetVaryByHost(true)
-                .SetVaryByHeader("Authorization", "Cookie", "X-Api-Key", "X-Api-Secret")
+                .SetVaryByHeader("Authorization", "Cookie", "X-Api-Key", "X-Api-Secret", "X-Client-User-Token")
                 .VaryByValue(ctx => new KeyValuePair<string, string>("auth_identity", ResolveAuthIdentityKey(ctx)))
                 .AddPolicy<BaseAuthSafetyOutputCachePolicy>());
 
@@ -99,7 +99,7 @@ public static class OutputCacheServiceCollectionExtensions
         builder
             .Expire(expiration)
             .SetVaryByHost(true)
-            .SetVaryByHeader("Authorization", "Cookie", "X-Api-Key", "X-Api-Secret")
+            .SetVaryByHeader("Authorization", "Cookie", "X-Api-Key", "X-Api-Secret", "X-Client-User-Token")
             .VaryByValue(ctx => new KeyValuePair<string, string>("auth_identity", ResolveAuthIdentityKey(ctx)))
             .AddPolicy<NamedAuthSafetyOutputCachePolicy>();
     }
@@ -112,6 +112,9 @@ public static class OutputCacheServiceCollectionExtensions
         var tid = ctx.Items["TokenId"] is Guid t ? t.ToString("N") : string.Empty;
         var cid = ctx.Items["ClientId"] is Guid c ? c.ToString("N") : string.Empty;
         var sid = ctx.Items["SiteId"] is Guid s ? s.ToString("N") : string.Empty;
+        var cuid = ctx.Items["ClientUserId"] is Guid cu ? cu.ToString("N") : string.Empty;
+        var cucid = ctx.Items["ClientUserClientId"] is Guid cuc ? cuc.ToString("N") : string.Empty;
+        var cuam = ctx.Items["ClientUserAuthMethod"] as string ?? string.Empty;
         var claimsSub = ctx.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? ctx.User?.FindFirst("sub")?.Value
             ?? string.Empty;
@@ -123,6 +126,9 @@ public static class OutputCacheServiceCollectionExtensions
             && string.IsNullOrEmpty(tid)
             && string.IsNullOrEmpty(cid)
             && string.IsNullOrEmpty(sid)
+            && string.IsNullOrEmpty(cuid)
+            && string.IsNullOrEmpty(cucid)
+            && string.IsNullOrEmpty(cuam)
             && string.IsNullOrEmpty(claimsSub)
             && isUserAuth == "0")
         {
@@ -133,7 +139,7 @@ public static class OutputCacheServiceCollectionExtensions
         var mfaSetup = ctx.Items["MfaSetup"] is true ? "1" : "0";
         var stepUp = ctx.Items["StepUp"] is true ? "1" : "0";
 
-        return $"u={uid}|api={api}|a={aid}|t={tid}|c={cid}|s={sid}|sub={claimsSub}|ua={isUserAuth}|f={mfaPending}{mfaSetup}{stepUp}";
+        return $"u={uid}|api={api}|a={aid}|t={tid}|c={cid}|s={sid}|cu={cuid}|cuc={cucid}|cuam={cuam}|sub={claimsSub}|ua={isUserAuth}|f={mfaPending}{mfaSetup}{stepUp}";
     }
 
     private sealed class BaseAuthSafetyOutputCachePolicy() : AuthSafetyOutputCachePolicy(baseOnly: true);
@@ -151,9 +157,11 @@ public static class OutputCacheServiceCollectionExtensions
                 var hasCredentialsOrIdentity =
                     !StringValues.IsNullOrEmpty(req.Headers["X-Api-Key"])
                     || !StringValues.IsNullOrEmpty(req.Headers["X-Api-Secret"])
+                    || !StringValues.IsNullOrEmpty(req.Headers["X-Client-User-Token"])
                     || !StringValues.IsNullOrEmpty(req.Headers.Authorization)
                     || req.Headers.ContainsKey("Cookie")
                     || ctx.Items.ContainsKey("UserId")
+                    || ctx.Items.ContainsKey("ClientUserId")
                     || ctx.Items.ContainsKey("AgentId")
                     || ctx.User?.Identity?.IsAuthenticated == true;
 
@@ -183,6 +191,7 @@ public static class OutputCacheServiceCollectionExtensions
             }
 
             var isAuthenticatedNow = ctx.Items.ContainsKey("UserId")
+                || ctx.Items.ContainsKey("ClientUserId")
                 || ctx.Items.ContainsKey("AgentId")
                 || ctx.User?.Identity?.IsAuthenticated == true;
 

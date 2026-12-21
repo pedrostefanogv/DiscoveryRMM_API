@@ -42,4 +42,24 @@ public interface INatsCredentialsService
         int ttlMinutes,
         string traceLabel,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Emite credenciais NATS estritamente subscribe-only para um usuário final do Portal do Cliente
+    /// (<c>tenant.{clientId}.portal.user.{clientUserId}.></c>, sem permissão de publish).
+    /// </summary>
+    Task<NatsCredentialsResponse> IssueForClientUserAsync(
+        Guid clientId,
+        Guid clientUserId,
+        CancellationToken ct = default)
+        => throw new NotSupportedException("IssueForClientUserAsync não implementado.");
+
+    /// <summary>
+    /// Reemite JWT NATS (auth callout) estritamente subscribe-only para um usuário final do Portal do Cliente.
+    /// </summary>
+    Task<(string Jwt, DateTime ExpiresAtUtc)> IssueUserJwtForClientUserAsync(
+        string userPublicKey,
+        Guid clientId,
+        Guid clientUserId,
+        CancellationToken ct = default)
+        => throw new NotSupportedException("IssueUserJwtForClientUserAsync não implementado.");
 }

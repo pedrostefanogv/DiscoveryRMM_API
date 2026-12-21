@@ -268,6 +268,15 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         var consentMessage = ResolveStringValue("RemoteConsentMessage", blocked, site?.RemoteConsentMessage, client?.RemoteConsentMessage, server.RemoteConsentMessage);
         var consentBannerText = ResolveStringValue("RemoteConsentBannerText", blocked, site?.RemoteConsentBannerText, client?.RemoteConsentBannerText, server.RemoteConsentBannerText);
 
+        var clientPortalEnabled = ResolveValue("ClientPortalEnabled", blocked, site?.ClientPortalEnabled, client?.ClientPortalEnabled, false);
+        var agentUserAuthModeRaw = ResolveStringValue("AgentUserAuthMode", blocked, site?.AgentUserAuthMode, client?.AgentUserAuthMode, "optional");
+        var agentUserAuthMode = NormalizeAgentUserAuthMode(agentUserAuthModeRaw.Value);
+        var adAgentAssertionEnabled = ResolveValue("AdAgentAssertionEnabled", blocked, site?.AdAgentAssertionEnabled, client?.AdAgentAssertionEnabled, false);
+        var adAllowedDomainsRaw = ResolveStringValue("AdAllowedDomains", blocked, site?.AdAllowedDomains, client?.AdAllowedDomains, "[]");
+        var adAllowedDomains = ParseAdAllowedDomains(adAllowedDomainsRaw.Value);
+        var requireStrongSsoForApprovals = ResolveValue("RequireStrongSsoForApprovals", blocked, site?.RequireStrongSsoForApprovals, client?.RequireStrongSsoForApprovals, true);
+        var agentSilentSsoEnabled = ResolveValue("AgentSilentSsoEnabled", blocked, site?.AgentSilentSsoEnabled, client?.AgentSilentSsoEnabled, true);
+
         // Allowlist de proxy/túnel do acesso remoto (servidor → cliente → site).
         // O escopo mais específico que DEFINIR o campo substitui o de cima por
         // inteiro; ausente em todos cai em allowlist vazia (bloqueio total), que é
@@ -425,6 +434,12 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
             RemoteConsentShowBanner = consentBanner.Value,
             RemoteConsentMessage = consentMessage.Value,
             RemoteConsentBannerText = consentBannerText.Value,
+            ClientPortalEnabled = clientPortalEnabled.Value,
+            AgentUserAuthMode = agentUserAuthMode,
+            AdAgentAssertionEnabled = adAgentAssertionEnabled.Value,
+            AdAllowedDomains = adAllowedDomains,
+            RequireStrongSsoForApprovals = requireStrongSsoForApprovals.Value,
+            AgentSilentSsoEnabled = agentSilentSsoEnabled.Value,
             AgentUpdate = agentUpdate,
             AIIntegration = ai,
             BackgroundProcessing = backgroundProcessing,
@@ -475,6 +490,12 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         resolved.Inheritance["RemoteConsentShowBanner"] = (int)consentBanner.Source;
         resolved.Inheritance["RemoteConsentMessage"] = (int)consentMessage.Source;
         resolved.Inheritance["RemoteConsentBannerText"] = (int)consentBannerText.Source;
+        resolved.Inheritance["ClientPortalEnabled"] = (int)clientPortalEnabled.Source;
+        resolved.Inheritance["AgentUserAuthMode"] = (int)agentUserAuthModeRaw.Source;
+        resolved.Inheritance["AdAgentAssertionEnabled"] = (int)adAgentAssertionEnabled.Source;
+        resolved.Inheritance["AdAllowedDomains"] = (int)adAllowedDomainsRaw.Source;
+        resolved.Inheritance["RequireStrongSsoForApprovals"] = (int)requireStrongSsoForApprovals.Source;
+        resolved.Inheritance["AgentSilentSsoEnabled"] = (int)agentSilentSsoEnabled.Source;
         resolved.Inheritance["AgentUpdate"] = (int)agentUpdateSource;
         resolved.Inheritance["AIIntegration"] = (int)aiSource;
         resolved.Inheritance["BackgroundProcessing"] = (int)backgroundSource;
@@ -914,4 +935,35 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
     }
 
     private static string GetResolvedSiteCacheKey(Guid siteId) => $"{ResolvedSiteCachePrefix}{siteId:N}";
+
+    private static string NormalizeAgentUserAuthMode(string? raw) => raw?.Trim().ToLowerInvariant() switch
+    {
+        "required" => "required",
+        "encouraged" => "encouraged",
+        _ => "optional"
+    };
+
+    private static string[] ParseAdAllowedDomains(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return [];
+
+        try
+        {
+            var items = JsonSerializer.Deserialize<string[]>(json, JsonOptions);
+            if (items is null || items.Length == 0)
+                return [];
+
+            return items
+                .Select(d => d?.Trim())
+                .Where(d => !string.IsNullOrWhiteSpace(d))
+                .Select(d => d!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch
+        {
+            return [];
+        }
+    }
 }

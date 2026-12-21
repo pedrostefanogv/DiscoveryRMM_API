@@ -40,6 +40,18 @@ public static class RateLimitingServiceCollectionExtensions
         var identityWindow = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:Identity:WindowSeconds") ?? 60);
         var identityQueue = Math.Max(0, configuration.GetValue<int?>("Security:RateLimiting:Identity:QueueLimit") ?? 0);
 
+        var portalAuthPermit = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:PortalAuth:PermitLimit") ?? 30);
+        var portalAuthWindow = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:PortalAuth:WindowSeconds") ?? 60);
+        var portalAuthQueue = Math.Max(0, configuration.GetValue<int?>("Security:RateLimiting:PortalAuth:QueueLimit") ?? 0);
+
+        var portalDiscoverPermit = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:PortalDiscover:PermitLimit") ?? 15);
+        var portalDiscoverWindow = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:PortalDiscover:WindowSeconds") ?? 60);
+        var portalDiscoverQueue = Math.Max(0, configuration.GetValue<int?>("Security:RateLimiting:PortalDiscover:QueueLimit") ?? 0);
+
+        var agentAdAssertPermit = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:AgentAdAssert:PermitLimit") ?? 20);
+        var agentAdAssertWindow = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:AgentAdAssert:WindowSeconds") ?? 60);
+        var agentAdAssertQueue = Math.Max(0, configuration.GetValue<int?>("Security:RateLimiting:AgentAdAssert:QueueLimit") ?? 0);
+
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -99,6 +111,62 @@ public static class RateLimitingServiceCollectionExtensions
                             PermitLimit = identityPermit,
                             Window = TimeSpan.FromSeconds(identityWindow),
                             QueueLimit = identityQueue,
+                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                            AutoReplenishment = true
+                        });
+                }
+
+                if (path.StartsWithSegments("/api/v1/agent-auth/me/portal-auth/ad-assert", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: $"agent-ad-assert:{ip}",
+                        factory: _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = agentAdAssertPermit,
+                            Window = TimeSpan.FromSeconds(agentAdAssertWindow),
+                            QueueLimit = agentAdAssertQueue,
+                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                            AutoReplenishment = true
+                        });
+                }
+
+                if (path.StartsWithSegments("/api/v1/agent-auth/me/portal-auth", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: $"agent-portal-auth:{ip}",
+                        factory: _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = portalAuthPermit,
+                            Window = TimeSpan.FromSeconds(portalAuthWindow),
+                            QueueLimit = portalAuthQueue,
+                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                            AutoReplenishment = true
+                        });
+                }
+
+                if (path.StartsWithSegments("/api/v1/portal-auth/discover", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: $"portal-discover:{ip}",
+                        factory: _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = portalDiscoverPermit,
+                            Window = TimeSpan.FromSeconds(portalDiscoverWindow),
+                            QueueLimit = portalDiscoverQueue,
+                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                            AutoReplenishment = true
+                        });
+                }
+
+                if (path.StartsWithSegments("/api/v1/portal-auth", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: $"portal-auth:{ip}",
+                        factory: _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = portalAuthPermit,
+                            Window = TimeSpan.FromSeconds(portalAuthWindow),
+                            QueueLimit = portalAuthQueue,
                             QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                             AutoReplenishment = true
                         });

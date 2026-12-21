@@ -52,6 +52,12 @@ public class Ticket
     /// abertos pelo chat/agent (que registram a máquina em AgentId).
     /// </summary>
     public Guid? RequesterUserId { get; set; }
+
+    /// <summary>Usuário final do portal/agent que solicitou o chamado.</summary>
+    public Guid? RequesterClientUserId { get; set; }
+
+    /// <summary>Método de autenticação usado na abertura pelo ClientUser ("oidc" | "saml2" | "ad_agent_asserted").</summary>
+    public string? RequesterAuthMethod { get; set; }
     
     // SLA Tracking
     public DateTime? SlaExpiresAt { get; set; }

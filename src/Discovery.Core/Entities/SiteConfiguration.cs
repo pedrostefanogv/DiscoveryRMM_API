@@ -304,4 +304,24 @@ public class SiteConfiguration
     /// <summary>Somente leitura: há token de API de e-mail configurado neste nível. Não persistido.</summary>
     [NotMapped]
     public bool EmailApiTokenConfigured { get; set; }
+
+    // ============ Portal do Cliente & SSO / Autenticação do Usuário no Agent ============
+
+    /// <summary>Portal web do cliente habilitado neste site (null = herda cliente/servidor).</summary>
+    public bool? ClientPortalEnabled { get; set; }
+
+    /// <summary>Modo de autenticação do usuário final no Agent ("optional" | "encouraged" | "required").</summary>
+    public string? AgentUserAuthMode { get; set; }
+
+    /// <summary>Habilita asserção opt-in de identidade AD pelo Agent neste site (null = herda).</summary>
+    public bool? AdAgentAssertionEnabled { get; set; }
+
+    /// <summary>JSON array de domínios AD NetBIOS/DNS permitidos para ad_agent_asserted.</summary>
+    public string? AdAllowedDomains { get; set; }
+
+    /// <summary>Exige SSO criptográfico para decisões de aprovação neste site (null = herda).</summary>
+    public bool? RequireStrongSsoForApprovals { get; set; }
+
+    /// <summary>Habilita SSO silencioso via WebView2/PRT no Agent neste site (null = herda).</summary>
+    public bool? AgentSilentSsoEnabled { get; set; }
 }

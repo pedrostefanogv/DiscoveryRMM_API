@@ -74,12 +74,35 @@ public sealed class TicketQueryService : ITicketQueryService
         if (CursorPaginationHelper.TryDecodeCreatedAtCursor(f.Cursor, out var cursorCreatedAt, out var cursorId))
             query = CursorPaginationHelper.ApplyCreatedAtCursor(query, cursorCreatedAt, cursorId, t => t.CreatedAt, t => t.Id);
 
+        var hasClientUsersModel = _db.Model.FindEntityType(typeof(Discovery.Core.Entities.Portal.ClientUser)) is not null;
         var limit = Math.Clamp(f.Limit, 1, 200);
-        var items = await query.OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id).Take(limit + 1)
-            .Select(t => new TicketListItemDto(t.Id, t.ClientId, t.SiteId, t.Title, t.Priority,
-                t.WorkflowStateId, t.AssignedToUserId, t.SlaBreached, t.CreatedAt, t.ClosedAt, t.TemplateId, t.TemplateName,
-                t.DepartmentId, t.SlaHoldStartedAt != null))
-            .ToListAsync(ct);
+        var items = hasClientUsersModel
+            ? await (
+                from t in query
+                join cu in _db.ClientUsers.AsNoTracking() on t.RequesterClientUserId equals cu.Id into cuJoin
+                from cu in cuJoin.DefaultIfEmpty()
+                orderby t.CreatedAt descending, t.Id descending
+                select new TicketListItemDto(
+                    t.Id, t.ClientId, t.SiteId, t.Title, t.Priority,
+                    t.WorkflowStateId, t.AssignedToUserId, t.SlaBreached, t.CreatedAt, t.ClosedAt,
+                    t.TemplateId, t.TemplateName, t.DepartmentId, t.SlaHoldStartedAt != null,
+                    t.RequesterClientUserId,
+                    cu != null ? (!string.IsNullOrWhiteSpace(cu.FullName) ? cu.FullName : cu.Email) : null,
+                    t.RequesterAuthMethod))
+                .Take(limit + 1)
+                .ToListAsync(ct)
+            : await query
+                .OrderByDescending(t => t.CreatedAt)
+                .ThenByDescending(t => t.Id)
+                .Take(limit + 1)
+                .Select(t => new TicketListItemDto(
+                    t.Id, t.ClientId, t.SiteId, t.Title, t.Priority,
+                    t.WorkflowStateId, t.AssignedToUserId, t.SlaBreached, t.CreatedAt, t.ClosedAt,
+                    t.TemplateId, t.TemplateName, t.DepartmentId, t.SlaHoldStartedAt != null,
+                    t.RequesterClientUserId,
+                    null,
+                    t.RequesterAuthMethod))
+                .ToListAsync(ct);
 
         var hm = items.Count > limit;
         var pg = hm ? items.Take(limit).ToList() : items;
@@ -96,11 +119,28 @@ public sealed class TicketQueryService : ITicketQueryService
             .FirstOrDefaultAsync(x => x.Id == id && x.DeletedAt == null, ct);
         if (t is null) return null;
 
+        string? clientUserName = null;
+        string? clientUserEmail = null;
+        if (t.RequesterClientUserId.HasValue
+            && _db.Model.FindEntityType(typeof(Discovery.Core.Entities.Portal.ClientUser)) is not null)
+        {
+            var cu = await _db.ClientUsers.AsNoTracking()
+                .Where(u => u.Id == t.RequesterClientUserId.Value)
+                .Select(u => new { u.FullName, u.Email })
+                .FirstOrDefaultAsync(ct);
+            if (cu is not null)
+            {
+                clientUserName = !string.IsNullOrWhiteSpace(cu.FullName) ? cu.FullName : cu.Email;
+                clientUserEmail = cu.Email;
+            }
+        }
+
         return new TicketDetailDto(t.Id, t.ClientId, t.SiteId, t.AgentId, t.Title,
             t.Description, t.Category, t.Priority, t.WorkflowStateId, t.AssignedToUserId,
             t.SlaExpiresAt, t.SlaBreached, t.CreatedAt, t.UpdatedAt, t.ClosedAt, t.DaysOpen,
             t.Rating, t.RatingFeedback, t.RatedAt, t.RatedBy, t.SubmissionSnapshotMarkdown, t.TemplateId, t.TemplateName,
-            t.RequesterUserId, t.DepartmentId, t.WorkflowProfileId);
+            t.RequesterUserId, t.DepartmentId, t.WorkflowProfileId,
+            t.RequesterClientUserId, clientUserName, clientUserEmail, t.RequesterAuthMethod);
     }
 
     public async Task<IReadOnlyList<TicketAnswerDto>> GetAnswersAsync(Guid ticketId, CancellationToken ct = default)
@@ -117,8 +157,11 @@ public sealed class TicketQueryService : ITicketQueryService
     public async Task<CursorPageDto<TicketCommentDto>> GetCommentsAsync(
         Guid ticketId, string? cursor, int limit, bool includeInternal = false, CancellationToken ct = default)
     {
-        var exists = await _db.Tickets.AsNoTracking().AnyAsync(t => t.Id == ticketId, ct);
-        if (!exists)
+        var ticketInfo = await _db.Tickets.AsNoTracking()
+            .Where(t => t.Id == ticketId)
+            .Select(t => new { t.Id, t.RequesterClientUserId, t.RequesterAuthMethod })
+            .FirstOrDefaultAsync(ct);
+        if (ticketInfo is null)
             return new CursorPageDto<TicketCommentDto>(Array.Empty<TicketCommentDto>(), 0, cursor, null, false, limit);
 
         var cq = _db.TicketComments.AsNoTracking().Where(c => c.TicketId == ticketId);
@@ -133,7 +176,11 @@ public sealed class TicketQueryService : ITicketQueryService
         var items = await cq.OrderByDescending(c => c.CreatedAt).ThenByDescending(c => c.Id)
             .Take(limit + 1)
             .Select(c => new TicketCommentDto(
-                c.Id, c.Author, c.Content, c.IsInternal, c.CreatedAt, c.DeletedAt, c.DeletedBy, null))
+                c.Id, c.Author, c.Content, c.IsInternal, c.CreatedAt, c.DeletedAt, c.DeletedBy, null,
+                c.AuthorClientUserId,
+                c.AuthorClientUserId != null && c.AuthorClientUserId == ticketInfo.RequesterClientUserId
+                    ? ticketInfo.RequesterAuthMethod
+                    : null))
             .ToListAsync(ct);
 
         var hm = items.Count > limit;

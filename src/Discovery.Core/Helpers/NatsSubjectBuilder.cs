@@ -184,4 +184,22 @@ public static class NatsSubjectBuilder
     [Obsolete("Migrado para P2pClientEventsSubject. Nao utilizar em novas implementacoes.")]
     public static string P2pSiteDiscoverySubject(Guid clientId, Guid siteId)
         => $"tenant.{clientId}.site.{siteId}.p2p.discovery";
+
+    /// <summary>
+    /// Prefixo base dos eventos NATS exclusivos de um usuário final do Portal do Cliente.
+    /// </summary>
+    public static string PortalUserSubjectBase(Guid clientId, Guid clientUserId)
+        => $"tenant.{clientId}.portal.user.{clientUserId}";
+
+    /// <summary>
+    /// Subject wildcard de assinatura exclusiva (subscribe-only) para um usuário do Portal do Cliente.
+    /// </summary>
+    public static string PortalUserSubjectPrefix(Guid clientId, Guid clientUserId)
+        => $"tenant.{clientId}.portal.user.{clientUserId}.>";
+
+    public static string PortalUserTicketEventSubject(Guid clientId, Guid clientUserId)
+        => $"tenant.{clientId}.portal.user.{clientUserId}.tickets";
+
+    public static string PortalUserChatEventSubject(Guid clientId, Guid clientUserId)
+        => $"tenant.{clientId}.portal.user.{clientUserId}.supportchat";
 }

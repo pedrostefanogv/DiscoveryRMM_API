@@ -131,6 +131,10 @@ public class AgentPurgeService : IAgentPurgeService
         // tratamento — o guard PurgeTableLists_CoverEveryMappedAgentReference
         // existe exatamente para forçar esta decisão.
         "mcp_tool_audit_logs",
+        // Sessões de usuário final do Portal vinculadas ao agente (M325):
+        // agent_id é nullable (ON DELETE SET NULL). Ao purgar o agente,
+        // revogamos a sessão e desvinculamos agent_id = NULL.
+        "client_user_sessions",
     ];
 
     public async Task PurgeAsync(Guid agentId, CancellationToken ct = default)
@@ -178,6 +182,15 @@ public class AgentPurgeService : IAgentPurgeService
 
         foreach (var table in DetachedTables.Where(existingTables.Contains))
         {
+            if (string.Equals(table, "client_user_sessions", StringComparison.Ordinal))
+            {
+                await _db.Database.ExecuteSqlRawAsync(
+                    "UPDATE client_user_sessions SET revoked_at = COALESCE(revoked_at, NOW()), refresh_token_grace_period_until = NULL, agent_id = NULL WHERE agent_id = {0}",
+                    parameters,
+                    ct);
+                continue;
+            }
+
             await _db.Database.ExecuteSqlRawAsync(
                 "UPDATE " + table + " SET agent_id = NULL WHERE agent_id = {0}",
                 parameters,

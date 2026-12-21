@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Pgvector.EntityFrameworkCore;
 using Discovery.Core.Entities.Identity;
+using Discovery.Core.Entities.Portal;
 using Discovery.Core.Entities.Security;
 using System.Text;
 
@@ -204,6 +205,12 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     // Fila persistente / histórico de envio de e-mails
     public DbSet<EmailOutboxMessage> EmailOutboxMessages => Set<EmailOutboxMessage>();
 
+    // Portal do Cliente & SSO
+    public DbSet<ClientIdentityProvider> ClientIdentityProviders => Set<ClientIdentityProvider>();
+    public DbSet<ClientUser> ClientUsers => Set<ClientUser>();
+    public DbSet<ClientUserExternalIdentity> ClientUserExternalIdentities => Set<ClientUserExternalIdentity>();
+    public DbSet<ClientUserSession> ClientUserSessions => Set<ClientUserSession>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureDateTimeConversion(modelBuilder);
@@ -254,6 +261,9 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
 
         // Central de Arquivos S3 (managed_files, share/upload links, access logs)
         ConfigureFiles(modelBuilder);
+
+        // Portal do Cliente & SSO
+        ConfigurePortal(modelBuilder);
 
         modelBuilder.Entity<EmailOutboxMessage>(b =>
         {
@@ -309,6 +319,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     static partial void ConfigurePatches(ModelBuilder modelBuilder);
     static partial void ConfigureSensors(ModelBuilder modelBuilder);
     static partial void ConfigureFiles(ModelBuilder modelBuilder);
+    static partial void ConfigurePortal(ModelBuilder modelBuilder);
 
     private static void ApplySnakeCaseFallback(ModelBuilder modelBuilder)
     {

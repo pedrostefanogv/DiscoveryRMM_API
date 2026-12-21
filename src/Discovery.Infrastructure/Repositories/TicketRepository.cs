@@ -65,6 +65,37 @@ public class TicketRepository : ITicketRepository
             .ToListAsync();
     }
 
+    public async Task<IEnumerable<Ticket>> GetByAgentOrClientUserAsync(
+        Guid agentId,
+        Guid? clientUserId,
+        Guid? workflowStateId = null,
+        CancellationToken ct = default)
+    {
+        IQueryable<Ticket> query = _db.Tickets
+            .AsNoTracking()
+            .Where(ticket => ticket.DeletedAt == null);
+
+        if (clientUserId.HasValue && clientUserId.Value != Guid.Empty)
+        {
+            var cuId = clientUserId.Value;
+            query = query.Where(ticket =>
+                ticket.RequesterClientUserId == cuId
+                || (ticket.AgentId == agentId && ticket.RequesterClientUserId == null));
+        }
+        else
+        {
+            query = query.Where(ticket =>
+                ticket.AgentId == agentId && ticket.RequesterClientUserId == null);
+        }
+
+        if (workflowStateId.HasValue)
+            query = query.Where(ticket => ticket.WorkflowStateId == workflowStateId.Value);
+
+        return await query
+            .OrderByDescending(ticket => ticket.CreatedAt)
+            .ToListAsync(ct);
+    }
+
     public async Task<IEnumerable<Ticket>> GetAllAsync(TicketFilterQuery filter)
     {
         var query = BuildFilteredTicketQuery(filter);
@@ -226,6 +257,9 @@ public class TicketRepository : ITicketRepository
             existingTicket.WorkflowStateId = source.WorkflowStateId;
             existingTicket.Priority = source.Priority;
             existingTicket.AssignedToUserId = source.AssignedToUserId;
+            existingTicket.RequesterUserId = source.RequesterUserId;
+            existingTicket.RequesterClientUserId = source.RequesterClientUserId;
+            existingTicket.RequesterAuthMethod = source.RequesterAuthMethod;
             existingTicket.DepartmentId = source.DepartmentId;
             existingTicket.WorkflowProfileId = source.WorkflowProfileId;
             existingTicket.SlaExpiresAt = source.SlaExpiresAt;

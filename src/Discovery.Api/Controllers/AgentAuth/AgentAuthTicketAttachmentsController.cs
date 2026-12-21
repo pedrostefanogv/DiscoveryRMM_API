@@ -74,8 +74,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         [FromQuery] int limit = 50)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
         if (await ResolveMyTicketAsync(id, ticketId) is null) return NotFound();
 
         var result = await _mediator.Send(new GetTicketAttachmentsQuery(ticketId, cursor, limit), HttpContext.RequestAborted);
@@ -90,8 +92,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         [FromQuery] int limit = 50)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
         if (await ResolveMyTicketAsync(id, ticketId) is null) return NotFound();
 
         var result = await _mediator.Send(
@@ -104,8 +108,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
     public async Task<IActionResult> DownloadMyTicketAttachment(Guid ticketId, Guid attachmentId, CancellationToken ct)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, ct);
+        if (authBlocked is not null) return authBlocked;
         if (await ResolveMyTicketAsync(id, ticketId) is null) return NotFound();
 
         var attachment = await _attachmentRepository.GetByIdAsync(attachmentId, ct);
@@ -140,8 +146,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         [FromBody] PresignedUploadRequestDto req)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
 
         var ticket = await ResolveMyTicketAsync(id, ticketId);
         if (ticket is null) return NotFound();
@@ -179,8 +187,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, ct);
+        if (authBlocked is not null) return authBlocked;
 
         var ticket = await ResolveMyTicketAsync(id, ticketId);
         if (ticket is null) return NotFound();
@@ -304,8 +314,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         Guid ticketId, Guid commentId, [FromBody] PresignedUploadRequestDto req)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, HttpContext.RequestAborted);
+        if (authBlocked is not null) return authBlocked;
 
         if (!await CommentBelongsToMyTicketAsync(id, ticketId, commentId)) return NotFound();
         var ticket = await ResolveMyTicketAsync(id, ticketId);
@@ -338,8 +350,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         Guid ticketId, Guid commentId, [FromBody] AgentCompleteUploadRequest req, CancellationToken ct = default)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, ct);
+        if (authBlocked is not null) return authBlocked;
 
         if (!await CommentBelongsToMyTicketAsync(id, ticketId, commentId)) return NotFound();
         var ticket = await ResolveMyTicketAsync(id, ticketId);
@@ -382,8 +396,10 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
         Guid ticketId, Guid commentId, Guid attachmentId, CancellationToken ct)
     {
         if (!TryGetAgentId(out var id)) return Unauthorized();
-        var (_, blocked) = await GetAgentOrBlockAsync(id, false);
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
         if (blocked is not null) return blocked;
+        var authBlocked = await AgentEndUserContextHelper.CheckEndUserAuthRequiredAsync(HttpContext, agent?.SiteId, id, ct);
+        if (authBlocked is not null) return authBlocked;
 
         if (!await CommentBelongsToMyTicketAsync(id, ticketId, commentId)) return NotFound();
 
@@ -418,7 +434,8 @@ public class AgentAuthTicketAttachmentsController : AgentAuthControllerBase
     /// </summary>
     private async Task<AgentTicketDto?> ResolveMyTicketAsync(Guid agentId, Guid ticketId)
     {
-        var result = await _mediator.Send(new GetMyTicketQuery(agentId, ticketId), HttpContext.RequestAborted);
+        var cuId = AgentEndUserContextHelper.GetClientUserId(HttpContext);
+        var result = await _mediator.Send(new GetMyTicketQuery(agentId, ticketId, cuId), HttpContext.RequestAborted);
         return result.IsSuccess ? result.Value : null;
     }
 }

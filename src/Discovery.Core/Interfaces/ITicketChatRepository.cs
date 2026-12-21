@@ -42,6 +42,18 @@ public interface ITicketChatRepository
     /// <summary>Sessão de MAIOR StartedAt da máquina, com QUALQUER status.</summary>
     Task<TicketChatSession?> GetLatestForAgentAsync(Guid agentId, CancellationToken cancellationToken = default);
 
+    /// <summary>Sessão mais recente da máquina filtrada por ClientUserId (isolamento em PC compartilhado).</summary>
+    Task<TicketChatSession?> GetLatestForAgentAsync(Guid agentId, Guid? clientUserId, CancellationToken cancellationToken = default)
+        => GetLatestForAgentAsync(agentId, cancellationToken);
+
+    /// <summary>Resolve o RequesterClientUserId do chamado vinculado, se houver (defesa em profundidade contra vazamento em PC compartilhado).</summary>
+    Task<Guid?> GetTicketRequesterClientUserIdAsync(Guid ticketId, CancellationToken cancellationToken = default)
+        => Task.FromResult<Guid?>(null);
+
+    /// <summary>Sessões de chat pertencentes a um ClientUser específico no portal.</summary>
+    Task<IReadOnlyList<TicketChatSession>> GetByClientUserAsync(Guid clientId, Guid clientUserId, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<TicketChatSession>>([]);
+
     Task AddSessionAsync(TicketChatSession session, CancellationToken cancellationToken = default);
 
     Task UpdateSessionAsync(TicketChatSession session, CancellationToken cancellationToken = default);

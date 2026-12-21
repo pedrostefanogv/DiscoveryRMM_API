@@ -39,7 +39,11 @@ public static class TicketChatMapper
             session.EndReason,
             session.LastMessageAt,
             session.MessageCount,
-            messages);
+            messages,
+            session.ClientUserId,
+            null,
+            null,
+            session.InitiatedByKind);
 
     public static IReadOnlyList<TicketChatMessageDto> MapMessages(
         IReadOnlyList<TicketChatMessage> messages,
@@ -63,7 +67,9 @@ public static class TicketChatMapper
                 m.AuthorName,
                 m.Body,
                 m.CreatedAt,
-                byMessage.TryGetValue(m.Id, out var list) ? list : []))
+                byMessage.TryGetValue(m.Id, out var list) ? list : [],
+                m.AuthorClientUserId,
+                null))
             .ToList();
     }
 }
@@ -137,6 +143,7 @@ public sealed class StartTicketChatSessionCommandHandler(
             AgentId = agent.Id,
             ClientId = ticket.ClientId,
             SiteId = ticket.SiteId,
+            ClientUserId = ticket.RequesterClientUserId,
             Status = TicketChatSessionStatus.Pending,
             StartedByUserId = cmd.StartedByUserId,
             StartedByName = startedByName,
@@ -415,6 +422,24 @@ public sealed class RespondTicketChatInviteCommandHandler(
         if (session is null || session.AgentId != cmd.AgentId)
             return Result<TicketChatSessionDto>.Failure(Error.NotFound("Sessão de chat não encontrada."));
 
+        Guid? effectiveOwnerClientUserId = session.ClientUserId;
+        if (!effectiveOwnerClientUserId.HasValue && session.TicketId.HasValue)
+        {
+            effectiveOwnerClientUserId = await chatRepository.GetTicketRequesterClientUserIdAsync(session.TicketId.Value, ct);
+        }
+
+        if (effectiveOwnerClientUserId.HasValue)
+        {
+            if (!cmd.ClientUserId.HasValue || effectiveOwnerClientUserId.Value != cmd.ClientUserId.Value)
+                return Result<TicketChatSessionDto>.Failure(Error.NotFound("Sessão de chat não encontrada."));
+
+            session.ClientUserId ??= effectiveOwnerClientUserId.Value;
+        }
+        else if (cmd.ClientUserId.HasValue)
+        {
+            session.ClientUserId = cmd.ClientUserId.Value;
+        }
+
         // BUG CORRIGIDO: aqui era um `return Result.Success` silencioso. Quando o
         // usuário clicava "Agora não" e a sessão já tinha saído de Pending (o job
         // de manutenção a marcou Expired, ou o novo clique chegou depois de outra
@@ -561,10 +586,17 @@ public sealed class SendTicketChatMessageCommandHandler(
             ClientMessageId = cmd.ClientMessageId is { } provided && provided != Guid.Empty ? provided : Guid.NewGuid(),
             AuthorKind = authorKind,
             AuthorUserId = cmd.AuthorUserId,
+            AuthorClientUserId = cmd.AuthorClientUserId,
             AuthorName = string.IsNullOrWhiteSpace(authorName) ? null : authorName,
             Body = body,
             CreatedAt = now
         };
+
+        if (cmd.AuthorClientUserId.HasValue && session.ClientUserId is null)
+        {
+            session.ClientUserId = cmd.AuthorClientUserId.Value;
+            await chatRepository.UpdateSessionAsync(session, ct);
+        }
 
         var (saved, created) = await chatRepository.AppendMessageAsync(session.Id, message, attachmentIds, ct);
 

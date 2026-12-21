@@ -418,6 +418,8 @@ public class TicketWorkflowServiceTests
             => Task.CompletedTask;
         public Task<bool> TryDecideAsync(Guid id, Guid ticketId, TicketApprovalStatus newStatus, Guid decidedByUserId, string? comment, DateTime decidedAt, CancellationToken ct = default)
             => Task.FromResult(true);
+        public Task<bool> TryDecideByClientUserAsync(Guid id, Guid ticketId, TicketApprovalStatus newStatus, Guid decidedByClientUserId, string? comment, DateTime decidedAt, CancellationToken ct = default)
+            => Task.FromResult(true);
         public Task<bool> TryCancelAsync(Guid id, Guid ticketId, Guid cancelledByUserId, DateTime cancelledAt, CancellationToken ct = default)
             => Task.FromResult(true);
         public Task<int> CountPendingBlockingCloseAsync(Guid ticketId, CancellationToken ct = default)
