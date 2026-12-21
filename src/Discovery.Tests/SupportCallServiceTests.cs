@@ -416,6 +416,90 @@ public class SupportCallServiceTests
         Assert.That(after.EndReason, Is.EqualTo("emergency_disabled"));
     }
 
+    [Test]
+    public async Task AgentStart_CreatesActiveCallWithHostInvited_NotifiesOwner_IsIdempotent_AndHostCanJoin()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var otherAgent = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var notifications = new CallNotificationRecorder();
+        var svc = Service(db, Parts(db), new PolicyGate(true), notifications);
+
+        var started = await svc.StartFromAgentAsync(agentId, CancellationToken.None);
+
+        Assert.That(started.IsSuccess, Is.True, started.IsFailure ? started.Errors[0].Message : null);
+        var call = started.Value!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(call.Status, Is.EqualTo("Active"), "o iniciador já consente, não fica Ringing");
+            Assert.That(call.InitiatedByUserId, Is.EqualTo(owner));
+            Assert.That(call.AcceptedAt, Is.Not.Null);
+            Assert.That(call.StartedAt, Is.Not.Null);
+            Assert.That(call.Participants.Single(p => p.Role == "Host").UserId, Is.EqualTo(owner));
+            Assert.That(call.Participants.Single(p => p.Role == "Host").Status, Is.EqualTo("Invited"));
+            Assert.That(call.Participants.Single(p => p.Role == "EndUser").AgentId, Is.EqualTo(agentId));
+            Assert.That(call.Participants.Single(p => p.Role == "EndUser").Status, Is.EqualTo("Active"));
+        });
+        var persisted = await new SupportCallRepository(db).GetByIdAsync(call.Id);
+        Assert.That(persisted!.ClientId, Is.EqualTo(session.ClientId));
+        Assert.That(persisted.SiteId, Is.EqualTo(session.SiteId));
+        Assert.That(notifications.Requests.Count(n => n.EventType == "support_call_requested"), Is.EqualTo(1));
+        var notice = notifications.Requests.Single(n => n.EventType == "support_call_requested");
+        Assert.That(notice.RecipientUserId, Is.EqualTo(owner));
+        Assert.That(notice.Title, Does.Contain("Pessoa atendida"));
+        var payload = System.Text.Json.JsonSerializer.Serialize(notice.Payload);
+        Assert.That(payload, Does.Contain("iniciadoPor").And.Contain("agent"));
+
+        var again = await svc.StartFromAgentAsync(agentId, CancellationToken.None);
+        Assert.That(again.IsSuccess && again.Value!.Id == call.Id, Is.True, "start repetido devolve a chamada aberta");
+        Assert.That(db.SupportCalls.Count(), Is.EqualTo(1));
+        Assert.That(notifications.Requests.Count(n => n.EventType == "support_call_requested"), Is.EqualTo(1), "idempotência não notifica de novo");
+
+        var current = await svc.GetCurrentForAgentAsync(agentId, CancellationToken.None);
+        Assert.That(current.IsSuccess && current.Value!.HasCall && current.Value.Call!.Id == call.Id, Is.True);
+        Assert.That(current.Value!.Capabilities?.CallAvailable, Is.True);
+        var foreign = await svc.GetCurrentForAgentAsync(otherAgent, CancellationToken.None);
+        Assert.That(foreign.Value!.HasCall, Is.False);
+        var foreignStart = await svc.StartFromAgentAsync(otherAgent, CancellationToken.None);
+        Assert.That(foreignStart.IsFailure && foreignStart.Errors[0].Message == "session_not_found", Is.True);
+
+        var hostJoin = await svc.JoinAsync(call.Id, owner, null, CancellationToken.None);
+        Assert.That(hostJoin.IsSuccess, Is.True, hostJoin.IsFailure ? hostJoin.Errors[0].Message : null);
+        Assert.That(hostJoin.Value!.Role, Is.EqualTo("Host"));
+        var hostRow = await db.SupportCallParticipants.AsNoTracking().SingleAsync(p => p.CallId == call.Id && p.UserId == owner);
+        Assert.That(hostRow.Status, Is.EqualTo(SupportCallParticipantStatus.Active));
+    }
+
+    [Test]
+    public async Task AgentStart_RequiresActiveSession_GateAndActiveOwner()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var notifications = new CallNotificationRecorder();
+
+        var disabled = await Service(db, Parts(db), new PolicyGate(false), notifications).StartFromAgentAsync(agentId, CancellationToken.None);
+        Assert.That(disabled.IsFailure && disabled.Errors[0].Message == "calls_disabled", Is.True);
+        var noRtc = await Service(db, Parts(db), new PolicyGate(true, webRtcEnabled: false), notifications).StartFromAgentAsync(agentId, CancellationToken.None);
+        Assert.That(noRtc.IsFailure && noRtc.Errors[0].Message == "webrtc_disabled", Is.True);
+
+        var missing = await Service(db, Parts(db), new PolicyGate(true), notifications).StartFromAgentAsync(Guid.NewGuid(), CancellationToken.None);
+        Assert.That(missing.IsFailure && missing.Errors[0].Message == "session_not_found", Is.True);
+
+        session.Status = TicketChatSessionStatus.Pending; await db.SaveChangesAsync();
+        var pending = await Service(db, Parts(db), new PolicyGate(true), notifications).StartFromAgentAsync(agentId, CancellationToken.None);
+        Assert.That(pending.IsFailure && pending.Errors[0].Message == "session_not_active", Is.True);
+        session.Status = TicketChatSessionStatus.Active; await db.SaveChangesAsync();
+
+        var ownerRow = await db.TicketChatParticipants.SingleAsync(p => p.SessionId == session.Id && p.UserId == owner);
+        ownerRow.Status = TicketChatParticipantStatus.Removed; await db.SaveChangesAsync();
+        var noOwner = await Service(db, Parts(db), new PolicyGate(true), notifications).StartFromAgentAsync(agentId, CancellationToken.None);
+        Assert.That(noOwner.IsFailure && noOwner.Errors[0].Message == "no_active_owner", Is.True);
+
+        Assert.That(db.SupportCalls.Count(), Is.Zero, "nenhum início rejeitado pode deixar chamada pendurada");
+        Assert.That(notifications.Requests.Any(n => n.EventType == "support_call_requested"), Is.False);
+    }
+
     private const string TestTurnSecret = "segredo-compartilhado-webrtc-123";
 
     private static RemoteAccessWebRtcPolicy TestWebRtcPolicy(bool includeTurn = true, bool staticTurn = false)
@@ -431,7 +515,7 @@ public class SupportCallServiceTests
 
     private static SupportCallService Service(DiscoveryDbContext db, (TicketChatRepository chats, TicketChatParticipantRepository parts) repos, ISupportCallsPolicyGate gate,
         CallNotificationRecorder? notifications = null, FakeNatsCredentials? nats = null)
-        => new(new SupportCallRepository(db), repos.chats, new TicketChatAccessGuard(repos.parts), gate,
+        => new(new SupportCallRepository(db), repos.chats, repos.parts, new TicketChatAccessGuard(repos.parts), gate,
             new WebRtcIceServerBuilder(), new AgentRepository(db), new SiteRepository(db), new NameResolver(),
             nats ?? new FakeNatsCredentials(), notifications ?? new CallNotificationRecorder(), NullLogger<SupportCallService>.Instance,
             Options.Create(new RemoteAccessOptions { Nats = new RemoteAccessNatsOptions { JwtSigningKey = TestTurnSecret } }),

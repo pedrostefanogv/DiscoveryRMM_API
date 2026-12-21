@@ -15,6 +15,7 @@ namespace Discovery.Infrastructure.Services;
 public sealed class SupportCallService(
     ISupportCallRepository calls,
     ITicketChatRepository chats,
+    ITicketChatParticipantRepository participants,
     ITicketChatAccessGuard chatAccess,
     ISupportCallsPolicyGate policyGate,
     IWebRtcIceServerBuilder iceBuilder,
@@ -75,6 +76,58 @@ public sealed class SupportCallService(
             Message: "O suporte quer iniciar uma chamada de voz. Aceite para participar.",
             Payload: new { callId = call.Id, sessionId = session.Id, agentId = call.AgentId },
             RecipientAgentId: call.AgentId), ct);
+        return Result<SupportCallDto>.Success(await MapAsync(call, ct));
+    }
+
+    public async Task<Result<SupportCallDto>> StartFromAgentAsync(Guid agentId, CancellationToken ct = default)
+    {
+        var session = await chats.GetCurrentForAgentAsync(agentId, ct);
+        if (session is null || session.AgentId != agentId) return Fail<SupportCallDto>("session_not_found", notFound: true);
+        if (session.Status != TicketChatSessionStatus.Active) return Fail<SupportCallDto>("session_not_active");
+
+        // Idempotente do ponto de vista da pessoa atendida: uma chamada aberta
+        // na sessão é devolvida em vez de criar outra.
+        var existing = await calls.GetOpenForSessionAsync(session.Id, ct);
+        if (existing is not null) return Result<SupportCallDto>.Success(await MapAsync(existing, ct));
+        if (await GateAsync(session, ct) is { } gateError) return Result<SupportCallDto>.Failure(gateError);
+
+        // O Host é o Owner ativo da conversa (não confiar em StartedByUserId, que
+        // pode ter sido transferido). O agent iniciador é o EndUser já ativo.
+        var owner = (await participants.GetActiveForSessionAsync(session.Id, ct))
+            .FirstOrDefault(p => p.Role == TicketChatParticipantRole.Owner && p.UserId != Guid.Empty);
+        if (owner is null) return Fail<SupportCallDto>("no_active_owner");
+        var ownerUserId = owner.UserId;
+
+        var now = DateTime.UtcNow;
+        var call = new SupportCall
+        {
+            Id = Guid.NewGuid(), ChatSessionId = session.Id, TicketId = session.TicketId, AgentId = agentId,
+            ClientId = session.ClientId, SiteId = session.SiteId, Status = SupportCallStatus.Active,
+            InitiatedByUserId = ownerUserId, CreatedAt = now, UpdatedAt = now, RingExpiresAt = now,
+            AcceptedAt = now, StartedAt = now, Version = 1
+        };
+        call.Participants.Add(new SupportCallParticipant
+        {
+            Id = Guid.NewGuid(), CallId = call.Id, UserId = ownerUserId, Role = SupportCallParticipantRole.Host,
+            Status = SupportCallParticipantStatus.Invited, CreatedAt = now, UpdatedAt = now
+        });
+        call.Participants.Add(new SupportCallParticipant
+        {
+            Id = Guid.NewGuid(), CallId = call.Id, AgentId = agentId, Role = SupportCallParticipantRole.EndUser,
+            Status = SupportCallParticipantStatus.Active, CreatedAt = now, UpdatedAt = now, AcceptedAt = now
+        });
+        try { await calls.AddAsync(call, ct); }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao iniciar chamada pelo agent na sessão {SessionId}", session.Id);
+            return Fail<SupportCallDto>("call_concurrency");
+        }
+
+        await TryNotifyAsync(new NotificationPublishRequest(
+            EventType: "support_call_requested", Topic: "support-call", Title: "Pessoa atendida quer iniciar uma chamada",
+            Message: "A pessoa atendida quer falar por voz ou vídeo. Entre no chat e aceite o convite para participar da chamada.",
+            Payload: new { callId = call.Id, sessionId = session.Id, agentId = agentId, iniciadoPor = "agent" },
+            RecipientUserId: ownerUserId), ct);
         return Result<SupportCallDto>.Success(await MapAsync(call, ct));
     }
 

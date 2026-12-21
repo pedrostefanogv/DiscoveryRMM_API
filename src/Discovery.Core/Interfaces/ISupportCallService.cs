@@ -7,6 +7,8 @@ namespace Discovery.Core.Interfaces;
 public interface ISupportCallService
 {
     Task<Result<SupportCallDto>> StartAsync(Guid sessionId, Guid? requesterUserId, CancellationToken ct = default);
+    /// <summary>Inicia chamada pelo lado da máquina atendida; convida o Owner ativo como Host.</summary>
+    Task<Result<SupportCallDto>> StartFromAgentAsync(Guid agentId, CancellationToken ct = default);
     Task<Result<SupportCallStateDto>> GetCurrentForSessionAsync(Guid sessionId, Guid? requesterUserId, CancellationToken ct = default);
     Task<Result<SupportCallStateDto>> GetCurrentForAgentAsync(Guid agentId, CancellationToken ct = default);
     Task<Result<IReadOnlyList<SupportCallDto>>> GetPendingInvitesAsync(Guid userId, CancellationToken ct = default);

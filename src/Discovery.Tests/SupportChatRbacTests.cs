@@ -6,6 +6,8 @@ using Discovery.Core.Entities.Identity;
 using Discovery.Core.Enums.Identity;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
@@ -64,6 +66,15 @@ public class SupportChatRbacTests
             .Any(a => (ResourceType)typeof(RequirePermissionAttribute).GetField("_resource", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .GetValue(a)! == ResourceType.Tickets);
         Assert.That(ticketsAction, Is.True, "ações fora do chat continuam em Tickets");
+    }
+
+    [Test]
+    public void Agent_start_e_rota_POST_start_autenticada_pelo_middleware_do_agent_sem_SupportChat()
+    {
+        Assert.That(typeof(AgentSupportCallController).GetCustomAttribute<AllowAnonymousAttribute>(), Is.Not.Null);
+        var method = typeof(AgentSupportCallController).GetMethod(nameof(AgentSupportCallController.Start))!;
+        Assert.That(method.GetCustomAttribute<HttpPostAttribute>()?.Template, Is.EqualTo("start"));
+        Assert.That(method.GetCustomAttributes<RequirePermissionAttribute>(inherit: false), Is.Empty);
     }
 
     [Test]

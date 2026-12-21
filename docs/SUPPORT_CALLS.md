@@ -50,6 +50,7 @@ Atendente (JWT de usuário + `SupportChat.View/Edit`; sessão vinculada a chamad
 Agent (`X-Agent-ID` + token `mdz_`; rotas `AllowAnonymous` com identidade de agent já autenticada pelo middleware):
 
 - `GET  /api/v1/agent-auth/me/support-chat/calls/current`
+- `POST /api/v1/agent-auth/me/support-chat/calls/start` — a pessoa atendida inicia a chamada; o Owner ativo é convidado como Host.
 - `POST /api/v1/agent-auth/me/support-chat/calls/{callId}/accept`
 - `POST /api/v1/agent-auth/me/support-chat/calls/{callId}/decline`
 - `POST /api/v1/agent-auth/me/support-chat/calls/{callId}/join`
@@ -79,6 +80,12 @@ Além de `call` (roster/status/version), `participantId`, `role`, `generation`, 
 - Os mensagens de sinalização (offer/answer/candidate, generation, negotiationId) devem ser JSON pequenos e não são persistidos. Use NATS core, nunca JetStream/supportchat.
 - Credenciais da chamada não incluem subjects de chat, acesso remoto, comandos ou outras chamadas.
 
+### Chamada iniciada pelo Agent
+
+`POST /api/v1/agent-auth/me/support-chat/calls/start` (sem body; `X-Agent-ID` + token `mdz_` como as demais rotas do agent) usa a sessão **atual** do agent (`chats.GetCurrentForAgentAsync`), exige transição `Active` e o `AgentId` da sessão igual ao autenticado. Se já houver chamada aberta na sessão, é idempotente e devolve o mesmo DTO de chamada (sem nova notificação). Aplica o mesmo gate de `SupportCalls` + WebRTC; desligado retorna 409 `calls_disabled`/`webrtc_disabled`. Sem Owner ativo na sessão: 409 `no_active_owner`; sessão pendente/inexistente: 409 `session_not_active` / 404 `session_not_found`.
+
+Na criação: `Status=Active`, `InitiatedByUserId=ownerUserId`, `AcceptedAt=StartedAt=now`, mesmos `ClientId/SiteId/TicketId` da sessão. Participantes: **Host = Owner ativo com status Invited** (pode entrar via `JoinAsync`/`POST .../{callId}/join` sem aceite prévio) e **EndUser = agent com status Active**. O Owner recebe notificação best-effort `support_call_requested` (RecipientUserId = owner) com título "Pessoa atendida quer iniciar uma chamada", instruindo a entrar no chat; payload `{ callId, sessionId, agentId, iniciadoPor: "agent" }`. O agent iniciador pode seguir direto para o join normal e obter lease/ICE/NATS.
+
 ### Recusa de convite do Guest
 
 `POST /api/v1/support-chat/calls/{callId}/decline` usa a mesma autorização `SupportChat.Edit` + ACL/estado de chamada das demais rotas do atendente. Só o usuário vinculado ao participante de papel `Guest` e status `Invited` pode recusar. Efeito: participante vira `Declined`, `declinedAt` é preenchido, `expiresAt`/lease são limpos, a versão da chamada sobe e o Host ativo recebe notificação best-effort `support_call_declined` (payload com `scope: "guest_invite"`). A chamada continua ativa e os demais participantes não são afetados; `leftAt` permanece nulo. Repetir a recusa com o participante já `Declined` é idempotente e não incrementa versão nem notifica de novo. Códigos de conflito: `not_guest_invite` (não é o convidado), `invite_not_pending` (já entrou/saiu/expirou), `invite_expired`, `call_ended`, `concurrent_update`.
@@ -94,7 +101,7 @@ Reconvidar um Guest anteriormente `Declined` limpa `declinedAt` (e o Join també
 
 ## Notificações
 
-Eventos best-effort no `INotificationService`: `support_call_ringing` (agent), `support_call_invite` (convidado), `support_call_accepted`, `support_call_declined` (iniciador) e `support_call_removed`. O payload leva IDs; não contém credenciais ou mídia.
+Eventos best-effort no `INotificationService`: `support_call_ringing` (agent), `support_call_requested` (Owner, chamada iniciada pelo agent), `support_call_invite` (convidado), `support_call_accepted`, `support_call_declined` (iniciador) e `support_call_removed`. O payload leva IDs; não contém credenciais ou mídia.
 
 ## Contenção, inatividade e concorrência
 

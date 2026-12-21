@@ -22,6 +22,11 @@ public sealed class AgentSupportCallController(ISupportCallService calls) : Cont
     public async Task<IActionResult> Current(CancellationToken ct)
         => TryGetAgentId(out var agentId) ? Map(await calls.GetCurrentForAgentAsync(agentId, ct)) : Unauthorized();
 
+    /// <summary>A pessoa atendida inicia a chamada; o Owner ativo da conversa é convidado como Host.</summary>
+    [HttpPost("start")]
+    public async Task<IActionResult> Start(CancellationToken ct)
+        => TryGetAgentId(out var agentId) ? Map(await calls.StartFromAgentAsync(agentId, ct)) : Unauthorized();
+
     [HttpPost("{callId:guid}/accept")]
     public async Task<IActionResult> Accept(Guid callId, CancellationToken ct)
         => TryGetAgentId(out var agentId) ? Map(await calls.AcceptAsync(callId, agentId, ct)) : Unauthorized();
@@ -52,7 +57,7 @@ public sealed class AgentSupportCallController(ISupportCallService calls) : Cont
         var error = result.Errors[0];
         return error.Code switch
         {
-            "NotFound" => NotFound(new { code = error.Message, error = "Chamada não encontrada." }),
+            "NotFound" => NotFound(new { code = error.Message, error = Describe(error.Message) }),
             "Forbidden" => StatusCode(403, new { code = error.Message, error = "Operação não permitida para este participante." }),
             "Conflict" => Conflict(new { code = error.Message, error = Describe(error.Message) }),
             "Validation" => BadRequest(new { code = error.Message, error = error.Message, field = error.Field }),
@@ -62,6 +67,11 @@ public sealed class AgentSupportCallController(ISupportCallService calls) : Cont
 
     private static string Describe(string code) => code switch
     {
+        "call_not_found" => "Chamada não encontrada.",
+        "session_not_found" => "Conversa de suporte não encontrada para este agent.",
+        "session_has_no_agent" => "A conversa de suporte não está vinculada a um agent.",
+        "no_active_owner" => "A conversa não tem um responsável ativo para receber a chamada.",
+        "call_concurrency" => "Outra janela acabou de iniciar uma chamada. Atualize o estado.",
         "call_not_ringing" => "A chamada não está mais tocando.",
         "ring_expired" => "A chamada expirou antes do aceite.",
         "call_already_active" => "A chamada já foi aceita.",
