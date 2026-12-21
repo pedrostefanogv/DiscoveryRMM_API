@@ -56,27 +56,21 @@ public static class RemoteSessionPolicyHelper
         ILogger logger)
     {
         bool? enabledFlag = null;
-        if (configurationResolver is not null && siteId != Guid.Empty)
+        if (configurationResolver is not null)
         {
             try
             {
+                var level = siteId != Guid.Empty ? "Site" : "Server";
+                Guid? targetId = siteId != Guid.Empty ? siteId : null;
+
                 var json = await configurationResolver.GetEffectiveValueAsync<string>(
-                    "Site", nameof(ServerConfiguration.RemoteAccessWebRtcPolicyJson), siteId);
+                    level, nameof(ServerConfiguration.RemoteAccessWebRtcPolicyJson), targetId);
 
                 enabledFlag = await configurationResolver.GetEffectiveValueAsync<bool>(
-                    "Site", nameof(ServerConfiguration.RemoteAccessWebRtcEnabled), siteId);
+                    level, nameof(ServerConfiguration.RemoteAccessWebRtcEnabled), targetId);
 
-                if (enabledFlag is false && !RemoteAccessWebRtcPolicy.IsUnconfigured(json))
-                {
-                    var disabled = RemoteAccessWebRtcPolicy.Parse(json);
-                    return new RemoteAccessWebRtcPolicy
-                    {
-                        Enabled = false,
-                        Kinds = disabled.Kinds,
-                        Ice = disabled.Ice,
-                        FallbackToNats = disabled.FallbackToNats
-                    };
-                }
+                if (enabledFlag is false)
+                    return RemoteAccessWebRtcPolicy.Disabled();
 
                 if (!RemoteAccessWebRtcPolicy.IsUnconfigured(json))
                     return RemoteAccessWebRtcPolicy.Parse(json);
@@ -84,7 +78,7 @@ public static class RemoteSessionPolicyHelper
             catch (Exception ex)
             {
                 logger.LogWarning(ex,
-                    "[RemoteSession] Falha ao resolver RemoteAccessWebRtcPolicyJson do site {SiteId}; mantendo WebRTC desligado.",
+                    "[RemoteSession] Falha ao resolver RemoteAccessWebRtcPolicyJson do escopo {SiteId}; mantendo WebRTC desligado.",
                     siteId);
                 return RemoteAccessWebRtcPolicy.Disabled();
             }
@@ -123,6 +117,9 @@ public static class RemoteSessionPolicyHelper
         RemoteAccessOptions options,
         ILogger logger)
     {
+        if (policy is null || !policy.Enabled)
+            return [];
+
         var needsEphemeral = policy.Ice.TurnUrls.Any(u => !string.IsNullOrWhiteSpace(u))
             && (string.IsNullOrWhiteSpace(policy.Ice.TurnUsername) || string.IsNullOrWhiteSpace(policy.Ice.TurnCredential));
         if (needsEphemeral && string.IsNullOrWhiteSpace(options.Nats.JwtSigningKey))

@@ -40,7 +40,8 @@ public class SupportChatController(
     IAttachmentService attachmentService,
     IAttachmentRepository attachmentRepository,
     ITicketChatEnvelopePublisher? envelopePublisher = null,
-    IChatUserNameResolver? userNameResolver = null) : ControllerBase
+    IChatUserNameResolver? userNameResolver = null,
+    ITicketChatParticipantRepository? participantRepository = null) : ControllerBase
 {
     /// <summary>Anexos de conversa vinculada a CHAMADO (compatível com o histórico já gravado).</summary>
     private const string TicketChatEntityType = "TicketChat";
@@ -167,7 +168,7 @@ public class SupportChatController(
         if (await ResolveSessionAsync(sessionId, ActionType.Edit, ct) is null)
             return NotFound();
 
-        var result = await mediator.Send(new EndTicketChatSessionCommand(sessionId, "support", "support_closed"), ct);
+        var result = await mediator.Send(new EndTicketChatSessionCommand(sessionId, "support", "support_closed", CurrentUserId), ct);
         return result.ToActionResult();
     }
 
@@ -238,7 +239,7 @@ public class SupportChatController(
     [RequirePermission(ResourceType.SupportChat, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> LinkToTicket(Guid sessionId, [FromBody] LinkSupportChatToTicketRequest request, CancellationToken ct = default)
     {
-        if (await ResolveSessionAsync(sessionId, ActionType.Edit, ct) is null)
+        if (await ResolveOwnedSessionAsync(sessionId, ActionType.Edit, ct) is null)
             return NotFound();
 
         if (request?.ExistingTicketId is { } existingTicketId && existingTicketId != Guid.Empty
@@ -429,6 +430,16 @@ public class SupportChatController(
         if (!matchesScope)
         {
             return NotFound();
+        }
+
+        if (session.TicketId is not null
+            && string.Equals(attachment.EntityType, TicketChatEntityType, StringComparison.OrdinalIgnoreCase))
+        {
+            if (participantRepository is null
+                || await participantRepository.GetSessionIdForAttachmentAsync(attachmentId, ct) != session.Id)
+            {
+                return NotFound();
+            }
         }
 
         try

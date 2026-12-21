@@ -48,6 +48,9 @@ public interface ITicketChatRepository
 
     Task<IReadOnlyList<TicketChatSession>> GetHistoryAsync(Guid ticketId, int skip, int take, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<TicketChatSession>> GetHistoryForUserAsync(Guid ticketId, Guid userId, int skip, int take, CancellationToken cancellationToken = default)
+        => GetHistoryAsync(ticketId, skip, take, cancellationToken);
+
     Task<IReadOnlyList<TicketChatMessage>> GetMessagesAsync(Guid sessionId, long afterSequence, int limit, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<TicketChatMessage>> GetMessagesBeforeAsync(Guid sessionId, long beforeSequence, int limit, CancellationToken cancellationToken = default)

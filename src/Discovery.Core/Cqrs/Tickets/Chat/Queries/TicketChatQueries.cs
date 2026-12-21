@@ -12,7 +12,7 @@ public sealed record GetTicketChatMessagesQuery(Guid SessionId, long AfterSequen
     : IQuery<Result<IReadOnlyList<TicketChatMessageDto>>>;
 
 /// <summary>Conversas anteriores do chamado (somente leitura no console web).</summary>
-public sealed record GetTicketChatHistoryQuery(Guid TicketId, int Skip, int Take)
+public sealed record GetTicketChatHistoryQuery(Guid TicketId, int Skip, int Take, Guid? UserId = null)
     : IQuery<Result<IReadOnlyList<TicketChatSessionDto>>>;
 
 /// <summary>Sessão pendente/ativa do agent (usado no startup do agent).</summary>

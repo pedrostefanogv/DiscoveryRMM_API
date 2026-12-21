@@ -13,6 +13,9 @@ public sealed class WebRtcIceServerBuilder : IWebRtcIceServerBuilder
         string? ephemeralSecret,
         DateTimeOffset? nowUtc = null)
     {
+        if (policy is null || !policy.Enabled)
+            return [];
+
         var servers = new List<WebRtcIceServerCredential>();
         var ice = policy.Ice ?? new WebRtcIceOptions();
 

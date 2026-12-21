@@ -96,6 +96,9 @@ public sealed class SupportChatParticipantsController(
             && !await ticketAccessGuard.CanAccessTicketAsync(ticketId, ActionType.Edit, ct))
             return NotFound();
 
+        if (!await candidateDirectory.IsEligibleAsync(userId, session.ClientId, session.SiteId, ct))
+            return StatusCode(StatusCodes.Status403Forbidden, new { code = "target_not_eligible", error = Describe("target_not_eligible") });
+
         var result = await mediator.Send(new AcceptTicketChatParticipantInviteCommand(participantId, userId), ct);
         return result.IsFailure ? MapFailure(result) : Ok(result.Value);
     }
@@ -122,9 +125,11 @@ public sealed class SupportChatParticipantsController(
     private IActionResult MapFailure<T>(Discovery.Core.Cqrs.Result<T> result) where T : notnull
     {
         var error = result.Errors[0];
-        return string.Equals(error.Code, "Conflict", StringComparison.Ordinal)
-            ? Conflict(new { code = error.Message, error = Describe(error.Message) })
-            : result.ToActionResult();
+        if (string.Equals(error.Code, "Conflict", StringComparison.Ordinal))
+            return Conflict(new { code = error.Message, error = Describe(error.Message) });
+        if (string.Equals(error.Code, "Forbidden", StringComparison.Ordinal))
+            return StatusCode(StatusCodes.Status403Forbidden, new { code = error.Message, error = Describe(error.Message) });
+        return result.ToActionResult();
     }
 
     private static string Describe(string code) => code switch
@@ -134,6 +139,8 @@ public sealed class SupportChatParticipantsController(
         "invite_expired" => "O convite expirou. Peça um novo convite ao responsável.",
         "session_not_active" => "A conversa não está ativa.",
         "target_not_collaborator" => "O novo responsável precisa ser um colaborador ativo da conversa.",
+        "target_not_eligible" => "O usuário não está ativo ou não tem permissão de edição do chat neste escopo.",
+        "concurrent_update" => "O convite foi alterado simultaneamente. Atualize e tente novamente.",
         "participant_limit" => "O limite de colaboradores ativos desta conversa foi atingido.",
         _ => "Não foi possível concluir a operação."
     };

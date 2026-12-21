@@ -15,6 +15,7 @@ public sealed class SupportCallController(
     ISupportCallService calls,
     ISupportCallRepository callRepository,
     ITicketChatRepository chatRepository,
+    ITicketChatAccessGuard chatAccessGuard,
     ITicketAccessGuard ticketAccessGuard) : ControllerBase
 {
     private Guid? CurrentUserId => HttpContext.Items["UserId"] as Guid?;
@@ -103,8 +104,11 @@ public sealed class SupportCallController(
     private async Task<bool> CanAccessSessionAsync(Guid sessionId, ActionType action, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(sessionId, ct);
-        return session is not null && (session.TicketId is not { } ticketId
-            || await ticketAccessGuard.CanAccessTicketAsync(ticketId, action, ct));
+        if (session is null) return false;
+        if (!await chatAccessGuard.HasActiveMembershipAsync(session.Id, CurrentUserId, ct))
+            return false;
+        return session.TicketId is not { } ticketId
+            || await ticketAccessGuard.CanAccessTicketAsync(ticketId, action, ct);
     }
 
     private async Task<bool> CanAccessCallAsync(Guid callId, ActionType action, CancellationToken ct)

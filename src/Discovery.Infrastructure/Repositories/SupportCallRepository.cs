@@ -79,6 +79,6 @@ public sealed class SupportCallRepository(DiscoveryDbContext db) : ISupportCallR
 
     public async Task<IReadOnlyList<SupportCall>> GetActiveCallsAsync(int limit, CancellationToken cancellationToken = default)
         => await db.SupportCalls.Include(c => c.Participants)
-            .Where(c => c.Status == SupportCallStatus.Active)
+            .Where(c => c.Status == SupportCallStatus.Active || c.Status == SupportCallStatus.Ringing)
             .OrderBy(c => c.CreatedAt).Take(Math.Clamp(limit, 1, 500)).ToListAsync(cancellationToken);
 }

@@ -49,7 +49,9 @@ public sealed class GetTicketChatHistoryQueryHandler(
     public async Task<Result<IReadOnlyList<TicketChatSessionDto>>> Handle(GetTicketChatHistoryQuery query, CancellationToken ct)
     {
         var take = query.Take <= 0 ? 20 : Math.Min(query.Take, Math.Max(1, options.Value.MaxHistoryPageSize));
-        var sessions = await chatRepository.GetHistoryAsync(query.TicketId, query.Skip, take, ct);
+        var sessions = query.UserId is { } userId
+            ? await chatRepository.GetHistoryForUserAsync(query.TicketId, userId, query.Skip, take, ct)
+            : await chatRepository.GetHistoryAsync(query.TicketId, query.Skip, take, ct);
 
         IReadOnlyList<TicketChatSessionDto> result = sessions
             .Select(s => TicketChatMapper.MapSession(s))

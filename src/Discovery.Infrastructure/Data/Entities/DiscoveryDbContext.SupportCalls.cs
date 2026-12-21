@@ -46,7 +46,7 @@ public partial class DiscoveryDbContext
             entity.Property(p => p.UserId).HasColumnName("user_id");
             entity.Property(p => p.AgentId).HasColumnName("agent_id");
             entity.Property(p => p.Role).HasColumnName("role").HasConversion<string>().HasMaxLength(16);
-            entity.Property(p => p.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(16);
+            entity.Property(p => p.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(16).IsConcurrencyToken();
             entity.Property(p => p.InvitedByUserId).HasColumnName("invited_by_user_id");
             entity.Property(p => p.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(p => p.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
@@ -56,10 +56,11 @@ public partial class DiscoveryDbContext
             entity.Property(p => p.DeclinedAt).HasColumnName("declined_at").HasColumnType("timestamptz");
             entity.Property(p => p.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamptz");
             entity.Property(p => p.LeaseExpiresAt).HasColumnName("lease_expires_at").HasColumnType("timestamptz");
-            entity.Property(p => p.Generation).HasColumnName("generation").HasDefaultValue(0);
+            entity.Property(p => p.Generation).HasColumnName("generation").HasDefaultValue(0).IsConcurrencyToken();
 
             entity.HasIndex(p => new { p.CallId, p.Status }).HasDatabaseName("ix_support_call_participants_call_status");
             entity.HasIndex(p => new { p.UserId, p.Status }).HasDatabaseName("ix_support_call_participants_user_status");
+            entity.HasIndex(p => new { p.Status, p.LeaseExpiresAt }).HasDatabaseName("ix_support_call_participants_status_lease_expires");
             entity.HasIndex(p => new { p.CallId, p.UserId }).IsUnique().HasFilter("\"user_id\" IS NOT NULL").HasDatabaseName("ux_support_call_participants_call_user");
             entity.HasIndex(p => new { p.CallId, p.AgentId }).IsUnique().HasFilter("\"agent_id\" IS NOT NULL").HasDatabaseName("ux_support_call_participants_call_agent");
         });

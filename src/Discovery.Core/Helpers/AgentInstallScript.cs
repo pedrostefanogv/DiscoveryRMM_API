@@ -77,7 +77,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # PowerShell 5.1 pode negociar TLS antigo por padrao em Windows sem atualizacao.
-try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
 $script:VerboseDefault = {{VERBOSE_DEFAULT}}
 $script:LogDirectory = Join-Path $env:ProgramData 'Discovery'
@@ -141,7 +141,7 @@ function Restart-InstallElevated {
     $runner = @'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 $data = Get-Content -LiteralPath '__ARGS__' -Raw | ConvertFrom-Json
 $params = @{
     Enrollment = [string]$data.Enrollment
@@ -363,7 +363,7 @@ if ($selectedInstallDir.Length -gt 0) {
     if ($selectedInstallDir.Length -gt 260) {
         throw 'InstallDir deve ter no maximo 260 caracteres.'
     }
-    if ([regex]::IsMatch($selectedInstallDir, '["<>|?*\x00-\x1f]')) {
+    if ([regex]::IsMatch($selectedInstallDir, '["<>|?*$`%;\x00-\x1f]')) {
         throw 'InstallDir contem caracteres invalidos.'
     }
     $driveAbsolute = [regex]::IsMatch($selectedInstallDir, '^[A-Za-z]:[\\/]')
@@ -374,6 +374,7 @@ if ($selectedInstallDir.Length -gt 0) {
     if ([regex]::IsMatch($selectedInstallDir, '^[A-Za-z]:[\\/]?$')) {
         throw 'InstallDir deve ser uma pasta, nao a raiz de uma unidade.'
     }
+    $selectedInstallDir = $selectedInstallDir.Replace('/', '\')
 }
 
 # --------------------------------------------------------------- enrollment --
@@ -528,7 +529,7 @@ exit $exitCode
                 arguments.Append(" -VerboseLog");
         }
 
-        return "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing '"
+        return "powershell -NoProfile -ExecutionPolicy Bypass -Command \"[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing '"
             + scriptUrl + "').Content))" + arguments + "\"";
     }
 

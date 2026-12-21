@@ -114,6 +114,69 @@ public class TicketChatParticipantTests
         Assert.That(ownerRow.Role, Is.EqualTo(TicketChatParticipantRole.Collaborator), "o antigo responsável continua no apoio, sem privilégio de gestão");
     }
 
+    [Test]
+    public async Task InviteAndAccept_RejectIneligibleTarget_AndHandleConcurrentDbUpdate()
+    {
+        var owner = Guid.NewGuid(); var ineligible = Guid.NewGuid(); var eligible = Guid.NewGuid();
+        var session = Session(owner);
+        var participants = new InMemoryTicketChatParticipantRepository(new TicketChatParticipant
+        {
+            Id = Guid.NewGuid(), SessionId = session.Id, UserId = owner, Role = TicketChatParticipantRole.Owner,
+            Status = TicketChatParticipantStatus.Active, CreatedAt = DateTime.UtcNow
+        });
+        var chat = new ParticipantTestChatRepository(session);
+        var resolver = new ParticipantNameResolver(new() { [owner] = "Owner", [ineligible] = "Inativo", [eligible] = "Elegivel" });
+        var notifications = new RecordingNotificationRecorder();
+        var directory = new FixedEligibilityDirectory(id => id == eligible);
+
+        var inviteHandler = new InviteTicketChatParticipantCommandHandler(chat, participants, resolver, notifications,
+            NullLogger<InviteTicketChatParticipantCommandHandler>.Instance, directory);
+
+        var deniedInvite = await inviteHandler.Handle(new InviteTicketChatParticipantCommand(session.Id, ineligible, owner, "Owner"), CancellationToken.None);
+        Assert.That(deniedInvite.IsFailure && deniedInvite.Errors[0].Code == "Forbidden" && deniedInvite.Errors[0].Message == "target_not_eligible", Is.True);
+
+        var okInvite = await inviteHandler.Handle(new InviteTicketChatParticipantCommand(session.Id, eligible, owner, "Owner"), CancellationToken.None);
+        Assert.That(okInvite.IsSuccess, Is.True);
+
+        // Permissão revogada entre o convite e o aceite: Accept precisa bloquear.
+        var revokedDirectory = new FixedEligibilityDirectory(_ => false);
+        var acceptHandler = new AcceptTicketChatParticipantInviteCommandHandler(chat, participants, new NoopEnvelopePublisher(), resolver, notifications,
+            NullLogger<AcceptTicketChatParticipantInviteCommandHandler>.Instance, revokedDirectory);
+        var deniedAccept = await acceptHandler.Handle(new AcceptTicketChatParticipantInviteCommand(okInvite.Value!.Id, eligible), CancellationToken.None);
+        Assert.That(deniedAccept.IsFailure && deniedAccept.Errors[0].Code == "Forbidden" && deniedAccept.Errors[0].Message == "target_not_eligible", Is.True);
+
+        // Concorrência em AddAsync deve virar Conflict("concurrent_update") em vez de 500.
+        var throwingRepo = new ThrowingAddParticipantRepository(participants);
+        var concurrentHandler = new InviteTicketChatParticipantCommandHandler(chat, throwingRepo, resolver, notifications,
+            NullLogger<InviteTicketChatParticipantCommandHandler>.Instance, new FixedEligibilityDirectory(_ => true));
+        var conflict = await concurrentHandler.Handle(new InviteTicketChatParticipantCommand(session.Id, Guid.NewGuid(), owner, "Owner"), CancellationToken.None);
+        Assert.That(conflict.IsFailure && conflict.Errors[0].Code == "Conflict" && conflict.Errors[0].Message == "concurrent_update", Is.True);
+    }
+
+    private sealed class FixedEligibilityDirectory(Func<Guid, bool> predicate) : ISupportChatCandidateDirectory
+    {
+        public Task<IReadOnlyList<Discovery.Core.Cqrs.Tickets.Chat.Dtos.SupportChatCandidateDto>> FindEligibleAsync(
+            Guid clientId, Guid? siteId, string? query, int limit, Guid? excludeUserId = null, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<Discovery.Core.Cqrs.Tickets.Chat.Dtos.SupportChatCandidateDto>>([]);
+        public Task<bool> IsEligibleAsync(Guid userId, Guid clientId, Guid? siteId, CancellationToken ct = default)
+            => Task.FromResult(predicate(userId));
+    }
+
+    private sealed class ThrowingAddParticipantRepository(ITicketChatParticipantRepository inner) : ITicketChatParticipantRepository
+    {
+        public Task<TicketChatParticipant?> GetByIdAsync(Guid participantId, CancellationToken ct = default) => inner.GetByIdAsync(participantId, ct);
+        public Task<TicketChatParticipant?> GetAsync(Guid sessionId, Guid userId, CancellationToken ct = default) => inner.GetAsync(sessionId, userId, ct);
+        public Task<IReadOnlyList<TicketChatParticipant>> GetForSessionAsync(Guid sessionId, CancellationToken ct = default) => inner.GetForSessionAsync(sessionId, ct);
+        public Task<IReadOnlyList<TicketChatParticipant>> GetActiveForSessionAsync(Guid sessionId, CancellationToken ct = default) => inner.GetActiveForSessionAsync(sessionId, ct);
+        public Task<IReadOnlyList<TicketChatParticipant>> GetPendingForUserAsync(Guid userId, CancellationToken ct = default) => inner.GetPendingForUserAsync(userId, ct);
+        public Task<int> CountActiveCollaboratorsAsync(Guid sessionId, CancellationToken ct = default) => inner.CountActiveCollaboratorsAsync(sessionId, ct);
+        public Task AddAsync(TicketChatParticipant participant, CancellationToken ct = default) => throw new Microsoft.EntityFrameworkCore.DbUpdateException("unique violation");
+        public Task UpdateAsync(TicketChatParticipant participant, CancellationToken ct = default) => inner.UpdateAsync(participant, ct);
+        public Task<int> ExpireInvitedAsync(DateTime nowUtc, CancellationToken ct = default) => inner.ExpireInvitedAsync(nowUtc, ct);
+        public Task<int> RevokeCollaboratorsAsync(Guid sessionId, DateTime nowUtc, CancellationToken ct = default) => inner.RevokeCollaboratorsAsync(sessionId, nowUtc, ct);
+        public Task<Guid?> GetSessionIdForAttachmentAsync(Guid attachmentId, CancellationToken ct = default) => inner.GetSessionIdForAttachmentAsync(attachmentId, ct);
+    }
+
     private sealed class ParticipantNameResolver(Dictionary<Guid, string> names) : IChatUserNameResolver
     {
         public Task<string> ResolveAsync(Guid? userId, string fallback, CancellationToken cancellationToken = default)

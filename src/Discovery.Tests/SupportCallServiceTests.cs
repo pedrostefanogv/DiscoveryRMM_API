@@ -324,6 +324,96 @@ public class SupportCallServiceTests
 
         var noTurn = builder.Build(TestWebRtcPolicy(includeTurn: false), participantId, TestTurnSecret, now);
         Assert.That(noTurn, Has.All.Matches<WebRtcIceServerCredential>(s => s.Username is null));
+
+        var disabled = TestWebRtcPolicy(staticTurn: true);
+        disabled.Enabled = false;
+        Assert.That(builder.Build(disabled, participantId, TestTurnSecret, now), Is.Empty,
+            "WebRTC desligado não pode vazar credenciais STUN/TURN");
+    }
+
+    [Test]
+    public async Task LeaveAndEnd_OnClosedCall_StillRejectUnauthorizedUsersAndAgents()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var outsider = Guid.NewGuid(); var otherAgent = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+        await svc.EndAsync(call.Id, owner, null, CancellationToken.None);
+
+        var leaveByOutsider = await svc.LeaveAsync(call.Id, outsider, null, CancellationToken.None);
+        var leaveByOtherAgent = await svc.LeaveAsync(call.Id, null, otherAgent, CancellationToken.None);
+        var endByOutsider = await svc.EndAsync(call.Id, outsider, null, CancellationToken.None);
+        var endByOtherAgent = await svc.EndAsync(call.Id, null, otherAgent, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(leaveByOutsider.IsFailure && leaveByOutsider.Errors[0].Code == "Forbidden", Is.True);
+            Assert.That(leaveByOtherAgent.IsFailure && leaveByOtherAgent.Errors[0].Code == "NotFound", Is.True);
+            Assert.That(endByOutsider.IsFailure && endByOutsider.Errors[0].Code == "Forbidden", Is.True);
+            Assert.That(endByOtherAgent.IsFailure && endByOtherAgent.Errors[0].Code == "NotFound", Is.True);
+        });
+    }
+
+    [Test]
+    public async Task Decline_PersistsEndUserDeclinedStatusAndTimestamp()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+
+        var declined = await svc.DeclineAsync(call.Id, agentId, CancellationToken.None);
+
+        Assert.That(declined.IsSuccess, Is.True);
+        var endUser = await db.SupportCallParticipants.AsNoTracking()
+            .SingleAsync(p => p.CallId == call.Id && p.Role == SupportCallParticipantRole.EndUser);
+        Assert.Multiple(() =>
+        {
+            Assert.That(endUser.Status, Is.EqualTo(SupportCallParticipantStatus.Declined));
+            Assert.That(endUser.DeclinedAt, Is.Not.Null);
+        });
+    }
+
+    [Test]
+    public async Task Heartbeat_RejectsUserWhoseChatMembershipWasRevoked()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid(); var guest = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId, guest);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+        await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
+        await svc.InviteGuestAsync(call.Id, guest, owner, CancellationToken.None);
+        var joined = await svc.JoinAsync(call.Id, guest, null, CancellationToken.None);
+        Assert.That(joined.IsSuccess, Is.True);
+
+        var chatParticipant = await db.TicketChatParticipants.SingleAsync(p => p.SessionId == session.Id && p.UserId == guest);
+        chatParticipant.Status = TicketChatParticipantStatus.Removed;
+        await db.SaveChangesAsync();
+
+        var hb = await svc.HeartbeatAsync(call.Id, guest, null, joined.Value!.Generation, CancellationToken.None);
+        Assert.That(hb.IsFailure && hb.Errors[0].Code == "Forbidden", Is.True);
+    }
+
+    [Test]
+    public async Task Emergency_AlsoEndsRingingCallsImmediately()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+        Assert.That(call.Status, Is.EqualTo("Ringing"));
+
+        var emergency = Service(db, Parts(db), new PolicyGate(true, emergencyDisabled: true));
+        var ended = await emergency.EnforceEmergencyDisabledAsync(CancellationToken.None);
+        var after = await new SupportCallRepository(db).GetByIdAsync(call.Id);
+
+        Assert.That(ended, Is.EqualTo(1));
+        Assert.That(after!.Status, Is.EqualTo(SupportCallStatus.Ended));
+        Assert.That(after.EndReason, Is.EqualTo("emergency_disabled"));
     }
 
     private const string TestTurnSecret = "segredo-compartilhado-webrtc-123";

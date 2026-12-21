@@ -64,6 +64,20 @@ public class TicketChatRepository(DiscoveryDbContext db) : ITicketChatRepository
             .Take(Math.Clamp(take, 1, 100))
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<TicketChatSession>> GetHistoryForUserAsync(Guid ticketId, Guid userId, int skip, int take, CancellationToken cancellationToken = default)
+        => await db.TicketChatSessions
+            .AsNoTracking()
+            .Where(s => s.TicketId == ticketId
+                && s.Status != TicketChatSessionStatus.Pending
+                && s.Status != TicketChatSessionStatus.Active
+                && db.TicketChatParticipants.Any(p => p.SessionId == s.Id
+                    && p.UserId == userId
+                    && p.Status == TicketChatParticipantStatus.Active))
+            .OrderByDescending(s => s.StartedAt)
+            .Skip(Math.Max(0, skip))
+            .Take(Math.Clamp(take, 1, 100))
+            .ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<TicketChatMessage>> GetMessagesBeforeAsync(
         Guid sessionId,
         long beforeSequence,

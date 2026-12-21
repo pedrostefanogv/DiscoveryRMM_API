@@ -79,16 +79,18 @@ public class AgentInstallScriptTests
             Assert.That(script, Does.Contain("/api/v1/download/agent/generic"));
             Assert.That(script, Does.Contain("/AP=1 /URL=\""));
             Assert.That(script, Does.Contain("$script:VerboseDefault = $false"));
-            // PS 5.1 precisa de TLS 1.2 explicito e nao deve repetir 4xx definitivo.
-            Assert.That(script, Does.Contain("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12"));
+            // PS 5.1 precisa de TLS 1.2 explicito preservando TLS 1.3 (-bor) e nao deve repetir 4xx definitivo.
+            Assert.That(script, Does.Contain("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12"));
             Assert.That(script, Does.Contain("$permanentFailure"));
             // Sem admin o script se eleva via runner temporario, sem reenviar o token em argv.
             Assert.That(script, Does.Contain("function Restart-InstallElevated"));
             Assert.That(script, Does.Contain("-Verb RunAs"));
             Assert.That(script, Does.Contain($"$script:InstallScriptUrl = '{ServerUrl}/api/v1/agent-install/install.ps1'"));
             Assert.That(script, Does.Contain("VerboseLog = [bool]$selectedVerboseLog"));
-            // O PowerShell elevado e um novo processo: precisa repetir TLS 1.2.
-            Assert.That(Regex.Matches(script, Regex.Escape("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12")).Count, Is.GreaterThanOrEqualTo(2));
+            // O PowerShell elevado e um novo processo: precisa repetir TLS 1.2 com -bor.
+            Assert.That(Regex.Matches(script, Regex.Escape("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12")).Count, Is.GreaterThanOrEqualTo(2));
+            Assert.That(AgentInstallScript.BuildInstallCommand(ServerUrl, Enrollment, DeployScriptPolicy.Defaults),
+                Does.Contain("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072;"));
         });
     }
 

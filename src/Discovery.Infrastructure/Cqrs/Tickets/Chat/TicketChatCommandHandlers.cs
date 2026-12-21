@@ -697,7 +697,7 @@ public sealed class EndTicketChatSessionCommandHandler(
             await activityLog.LogActivityAsync(
                 endedTicketId,
                 TicketActivityType.ChatEnded,
-                cmd.EndedBy == "support" ? session.StartedByUserId : null,
+                cmd.EndedBy == "support" ? (cmd.EndedByUserId ?? session.StartedByUserId) : null,
                 comment: TicketChatAuditText.Ended(session.EndReason));
         }
 

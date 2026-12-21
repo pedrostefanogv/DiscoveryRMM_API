@@ -57,10 +57,22 @@ public class AutomationRunScopeTests
     public void TaskGuard_MatchesOnlyGlobalOrSameClient()
     {
         var clientA = Guid.NewGuid(); var clientB = Guid.NewGuid();
+        var siteA = Guid.NewGuid(); var siteB = Guid.NewGuid();
+        var agentA = Guid.NewGuid(); var agentB = Guid.NewGuid();
         Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(TaskForClient(clientA), clientA), Is.True);
         Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(TaskForClient(clientA), clientB), Is.False);
         Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(
             new AutomationTaskDetailDto { ScopeType = AppApprovalScopeType.Global }, clientB), Is.True);
+
+        var siteTask = new AutomationTaskDetailDto { ScopeType = AppApprovalScopeType.Site, ScopeId = siteA, ScopeClientId = clientA };
+        Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(siteTask, clientA, siteA, agentA), Is.True);
+        Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(siteTask, clientA, siteB, agentA), Is.False, "task de site A não pode rodar em site B do mesmo cliente");
+        Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(siteTask, clientA), Is.False, "task de site A não pode rodar no escopo inteiro do cliente");
+
+        var agentTask = new AutomationTaskDetailDto { ScopeType = AppApprovalScopeType.Agent, ScopeId = agentA, ScopeClientId = clientA };
+        Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(agentTask, clientA, siteA, agentA), Is.True);
+        Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(agentTask, clientA, siteA, agentB), Is.False, "task de agente A não pode rodar no agente B");
+        Assert.That(AutomationExecutionScopeGuard.TaskBelongsToClient(agentTask, clientA, siteA), Is.False, "task de agente não pode rodar em escopo de site/cliente");
     }
 
     [Test]

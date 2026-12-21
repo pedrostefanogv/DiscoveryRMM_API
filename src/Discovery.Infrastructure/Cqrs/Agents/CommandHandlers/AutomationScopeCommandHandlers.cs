@@ -257,8 +257,9 @@ public sealed class RunAutomationTaskForScopeCommandHandler(
         if (task is null)
             return Result<AutomationScopeDispatchResultDto>.Failure(Error.NotFound("Automation task not found or inactive."));
 
-        if (!AutomationExecutionScopeGuard.TaskBelongsToClient(task, scope!.ClientId))
-            return Result<AutomationScopeDispatchResultDto>.Failure(Error.Forbidden("A tarefa não pertence ao cliente do escopo informado."));
+        var targetSiteId = string.Equals(scope!.Name, "site", StringComparison.Ordinal) ? scope.Id : (Guid?)null;
+        if (!AutomationExecutionScopeGuard.TaskBelongsToClient(task, scope.ClientId, targetSiteId))
+            return Result<AutomationScopeDispatchResultDto>.Failure(Error.Forbidden("A tarefa não pertence ao escopo informado."));
 
         AgentCommand template;
         try

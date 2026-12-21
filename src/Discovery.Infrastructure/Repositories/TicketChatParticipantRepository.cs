@@ -55,12 +55,22 @@ public sealed class TicketChatParticipantRepository(DiscoveryDbContext db) : ITi
 
     public async Task<int> ExpireInvitedAsync(DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        var rows = await db.TicketChatParticipants
-            .Where(p => p.Status == TicketChatParticipantStatus.Invited && p.ExpiresAt != null && p.ExpiresAt < nowUtc)
-            .ToListAsync(cancellationToken);
-        foreach (var p in rows) { p.Status = TicketChatParticipantStatus.Expired; p.UpdatedAt = nowUtc; }
-        if (rows.Count > 0) await db.SaveChangesAsync(cancellationToken);
-        return rows.Count;
+        const int batchSize = 500;
+        var total = 0;
+        while (true)
+        {
+            var rows = await db.TicketChatParticipants
+                .Where(p => p.Status == TicketChatParticipantStatus.Invited && p.ExpiresAt != null && p.ExpiresAt < nowUtc)
+                .OrderBy(p => p.ExpiresAt)
+                .Take(batchSize)
+                .ToListAsync(cancellationToken);
+            if (rows.Count == 0) break;
+            foreach (var p in rows) { p.Status = TicketChatParticipantStatus.Expired; p.UpdatedAt = nowUtc; }
+            await db.SaveChangesAsync(cancellationToken);
+            total += rows.Count;
+            if (rows.Count < batchSize) break;
+        }
+        return total;
     }
 
     public async Task<int> RevokeCollaboratorsAsync(Guid sessionId, DateTime nowUtc, CancellationToken cancellationToken = default)

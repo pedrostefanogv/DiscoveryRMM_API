@@ -6,6 +6,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using MediatR;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.Chat;
@@ -16,7 +17,8 @@ public sealed class InviteTicketChatParticipantCommandHandler(
     ITicketChatParticipantRepository participants,
     IChatUserNameResolver userNameResolver,
     INotificationService notificationService,
-    ILogger<InviteTicketChatParticipantCommandHandler> logger)
+    ILogger<InviteTicketChatParticipantCommandHandler> logger,
+    ISupportChatCandidateDirectory? candidateDirectory = null)
     : IRequestHandler<InviteTicketChatParticipantCommand, Result<TicketChatParticipantDto>>
 {
     private static readonly TimeSpan InviteTtl = TimeSpan.FromMinutes(30);
@@ -37,6 +39,10 @@ public sealed class InviteTicketChatParticipantCommandHandler(
         var requester = await participants.GetAsync(session.Id, cmd.RequestedByUserId.Value, ct);
         if (requester is null || !requester.IsActive || !requester.IsOwner)
             return Result<TicketChatParticipantDto>.Failure(Error.Conflict("not_owner"));
+
+        if (candidateDirectory is not null
+            && !await candidateDirectory.IsEligibleAsync(cmd.TargetUserId, session.ClientId, session.SiteId, ct))
+            return Result<TicketChatParticipantDto>.Failure(Error.Forbidden("target_not_eligible"));
 
         var now = DateTime.UtcNow;
         var existing = await participants.GetAsync(session.Id, cmd.TargetUserId, ct);
@@ -74,7 +80,15 @@ public sealed class InviteTicketChatParticipantCommandHandler(
         existing.UpdatedAt = now;
 
         if (existing.CreatedAt == default) existing.CreatedAt = now;
-        if (isNew) await participants.AddAsync(existing, ct); else await participants.UpdateAsync(existing, ct);
+        try
+        {
+            if (isNew) await participants.AddAsync(existing, ct); else await participants.UpdateAsync(existing, ct);
+        }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao convidar usuário {TargetUserId} para a sessão {SessionId}", cmd.TargetUserId, session.Id);
+            return Result<TicketChatParticipantDto>.Failure(Error.Conflict("concurrent_update"));
+        }
 
         try
         {
@@ -110,7 +124,8 @@ public sealed class AcceptTicketChatParticipantInviteCommandHandler(
     ITicketChatEnvelopePublisher envelopePublisher,
     IChatUserNameResolver userNameResolver,
     INotificationService notificationService,
-    ILogger<AcceptTicketChatParticipantInviteCommandHandler> logger)
+    ILogger<AcceptTicketChatParticipantInviteCommandHandler> logger,
+    ISupportChatCandidateDirectory? candidateDirectory = null)
     : IRequestHandler<AcceptTicketChatParticipantInviteCommand, Result<TicketChatParticipantDto>>
 {
     public async Task<Result<TicketChatParticipantDto>> Handle(AcceptTicketChatParticipantInviteCommand cmd, CancellationToken ct)
@@ -131,6 +146,10 @@ public sealed class AcceptTicketChatParticipantInviteCommandHandler(
         var session = await chatRepository.GetByIdAsync(participant.SessionId, ct);
         if (session is null || session.Status is not (TicketChatSessionStatus.Pending or TicketChatSessionStatus.Active))
             return Result<TicketChatParticipantDto>.Failure(Error.Conflict("session_not_active"));
+
+        if (candidateDirectory is not null
+            && !await candidateDirectory.IsEligibleAsync(cmd.UserId, session.ClientId, session.SiteId, ct))
+            return Result<TicketChatParticipantDto>.Failure(Error.Forbidden("target_not_eligible"));
 
         if (participant.Role == TicketChatParticipantRole.Collaborator
             && await participants.CountActiveCollaboratorsAsync(session.Id, ct) >= 5)

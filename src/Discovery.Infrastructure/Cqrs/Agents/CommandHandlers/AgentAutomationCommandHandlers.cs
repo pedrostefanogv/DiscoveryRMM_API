@@ -36,8 +36,8 @@ public sealed class RunAutomationTaskCommandHandler(
 
         var task = await taskService.GetByIdAsync(cmd.TaskId, includeInactive: false, ct);
         if (task is null) return Result<AutomationExecutionDto>.Failure(Error.NotFound("Automation task not found or inactive."));
-        if (!AutomationExecutionScopeGuard.TaskBelongsToClient(task, site?.ClientId ?? Guid.Empty))
-            return Result<AutomationExecutionDto>.Failure(Error.Forbidden("A tarefa não pertence ao cliente deste agente."));
+        if (!AutomationExecutionScopeGuard.TaskBelongsToClient(task, site?.ClientId ?? Guid.Empty, agent.SiteId, agent.Id))
+            return Result<AutomationExecutionDto>.Failure(Error.Forbidden("A tarefa não pertence ao escopo deste agente."));
 
         AgentCommand command;
         try

@@ -103,6 +103,10 @@ public class DeployScriptPolicyTests
     [TestCase("C:\\bad<dir>")]
     [TestCase("C:\\bad?dir")]
     [TestCase("C:\\bad\"dir")]
+    [TestCase("C:\\Apps\\$(whoami)")]
+    [TestCase("C:\\Apps\\`calc")]
+    [TestCase("C:\\Apps\\%TEMP%")]
+    [TestCase("C:\\Apps\\Discovery;calc")]
     public void Resolve_InvalidInstallDir_ReturnsValidationError(string installDir)
     {
         var result = DeployScriptPolicy.Resolve(new DeployTokenDeliverySettings { InstallDir = installDir });
@@ -131,6 +135,15 @@ public class DeployScriptPolicyTests
 
         Assert.That(result.IsSuccess, Is.True);
         Assert.That(result.Value!.InstallDir, Is.EqualTo(installDir));
+    }
+
+    [Test]
+    public void Resolve_InstallDirWithForwardSlashes_NormalizesToBackslashes()
+    {
+        var result = DeployScriptPolicy.Resolve(new DeployTokenDeliverySettings { InstallDir = "C:/Program Files/Discovery" });
+
+        Assert.That(result.IsSuccess, Is.True);
+        Assert.That(result.Value!.InstallDir, Is.EqualTo(@"C:\Program Files\Discovery"));
     }
 
     [Test]

@@ -61,7 +61,8 @@ public sealed record SendTicketChatMessageCommand(
 public sealed record EndTicketChatSessionCommand(
     Guid SessionId,
     string EndedBy,
-    string? Reason
+    string? Reason,
+    Guid? EndedByUserId = null
 ) : ICommand<Result<TicketChatSessionDto>>;
 
 /// <summary>

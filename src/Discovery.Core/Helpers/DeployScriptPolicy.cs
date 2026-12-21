@@ -80,7 +80,7 @@ public static class DeployScriptPolicy
                 if (dirError is not null)
                     errors.Add(Error.Validation("settings.installDir", dirError));
                 else
-                    installDir = trimmed;
+                    installDir = trimmed.Replace('/', '\\');
             }
         }
 
@@ -112,7 +112,7 @@ public static class DeployScriptPolicy
         if (value.Length > InstallDirMaxLength)
             return $"A pasta de instalação deve ter no máximo {InstallDirMaxLength} caracteres.";
 
-        if (value.Any(c => c < 0x20 || c == '"' || c == '<' || c == '>' || c == '|' || c == '?' || c == '*'))
+        if (value.Any(c => c < 0x20 || c is '"' or '<' or '>' or '|' or '?' or '*' or '$' or '`' or '%' or ';'))
             return "A pasta de instalação contém caracteres inválidos.";
 
         var driveAbsolute = Regex.IsMatch(value, @"^[A-Za-z]:[\\/]");

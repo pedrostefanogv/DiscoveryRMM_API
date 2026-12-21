@@ -218,12 +218,29 @@ public sealed class SupportCallService(
 
         var now = DateTime.UtcNow;
         call.Status = SupportCallStatus.Declined; call.EndedAt = now; call.EndReason = "agent_declined"; call.Version++;
-        foreach (var p in await calls.GetParticipantsAsync(call.Id, ct))
+        foreach (var p in call.Participants)
         {
-            if (p.Role == SupportCallParticipantRole.EndUser) { p.Status = SupportCallParticipantStatus.Declined; p.UpdatedAt = now; }
-            else if (p.Status is SupportCallParticipantStatus.Active or SupportCallParticipantStatus.Invited) { p.Status = SupportCallParticipantStatus.Left; p.LeftAt = now; p.UpdatedAt = now; }
+            if (p.Role == SupportCallParticipantRole.EndUser)
+            {
+                p.Status = SupportCallParticipantStatus.Declined;
+                p.DeclinedAt = now;
+                p.LeaseExpiresAt = null;
+                p.UpdatedAt = now;
+            }
+            else if (p.Status is SupportCallParticipantStatus.Active or SupportCallParticipantStatus.Invited)
+            {
+                p.Status = SupportCallParticipantStatus.Left;
+                p.LeftAt = now;
+                p.LeaseExpiresAt = null;
+                p.UpdatedAt = now;
+            }
         }
-        await calls.UpdateAsync(call, ct);
+        try { await calls.UpdateAsync(call, ct); }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao recusar a chamada {CallId}", call.Id);
+            return Fail<SupportCallDto>("concurrent_update");
+        }
         await TryNotifyAsync(new NotificationPublishRequest(
             EventType: "support_call_declined", Topic: "support-call", Title: "Chamada de suporte recusada",
             Message: "A pessoa atendida recusou a chamada de suporte.",
@@ -359,17 +376,24 @@ public sealed class SupportCallService(
         if ((userId is null) == (agentId is null)) return Fail<SupportCallDto>("participant_required");
         var call = await calls.GetByIdAsync(callId, ct);
         if (call is null) return Fail<SupportCallDto>("call_not_found", notFound: true);
-        if (!call.IsOpen) return Result<SupportCallDto>.Success(await MapAsync(call, ct));
-        var participant = agentId is { } aid
-            ? (call.AgentId == aid ? await calls.GetEndUserParticipantAsync(call.Id, aid, ct) : null)
+        if (agentId is { } aid && aid != call.AgentId) return Fail<SupportCallDto>("call_not_found", notFound: true);
+        var participant = agentId is { } endUserAgentId
+            ? await calls.GetEndUserParticipantAsync(call.Id, endUserAgentId, ct)
             : await calls.GetParticipantByUserAsync(call.Id, userId!.Value, ct);
         if (participant is null) return Fail<SupportCallDto>("not_participant", forbidden: true);
+        if (!call.IsOpen) return Result<SupportCallDto>.Success(await MapAsync(call, ct));
         if (participant.Role == SupportCallParticipantRole.EndUser)
             return await EndInternalAsync(call, null, "enduser_left", ct);
 
         var now = DateTime.UtcNow;
         participant.Status = SupportCallParticipantStatus.Left; participant.LeftAt = now; participant.LeaseExpiresAt = null; participant.UpdatedAt = now;
-        call.Version++; await calls.UpdateAsync(call, ct);
+        call.Version++;
+        try { await calls.UpdateAsync(call, ct); }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao sair da chamada {CallId}", call.Id);
+            return Fail<SupportCallDto>("concurrent_update");
+        }
         return Result<SupportCallDto>.Success(await MapAsync(call, ct));
     }
 
@@ -378,15 +402,17 @@ public sealed class SupportCallService(
         if ((userId is null) == (agentId is null)) return Fail<SupportCallDto>("participant_required");
         var call = await calls.GetByIdAsync(callId, ct);
         if (call is null) return Fail<SupportCallDto>("call_not_found", notFound: true);
-        if (!call.IsOpen) return Result<SupportCallDto>.Success(await MapAsync(call, ct));
         if (agentId is { } aid && aid != call.AgentId) return Fail<SupportCallDto>("call_not_found", notFound: true);
         if (userId is { } uid)
         {
             var owner = await chatAccess.IsActiveOwnerAsync(call.ChatSessionId, uid, ct);
             var host = await calls.GetParticipantByUserAsync(call.Id, uid, ct);
-            if (!owner && !(host is { Role: SupportCallParticipantRole.Host, Status: SupportCallParticipantStatus.Active }))
+            var isAuthorizedHost = host is { Role: SupportCallParticipantRole.Host }
+                && (host.Status == SupportCallParticipantStatus.Active || !call.IsOpen);
+            if (!owner && !isAuthorizedHost)
                 return Fail<SupportCallDto>("not_allowed", forbidden: true);
         }
+        if (!call.IsOpen) return Result<SupportCallDto>.Success(await MapAsync(call, ct));
         return await EndInternalAsync(call, agentId is null ? userId : null, agentId is null ? "hangup" : "enduser_hangup", ct);
     }
 
@@ -409,6 +435,8 @@ public sealed class SupportCallService(
             ? (call.AgentId == aid ? await calls.GetEndUserParticipantAsync(call.Id, aid, ct) : null)
             : await calls.GetParticipantByUserAsync(call.Id, userId!.Value, ct);
         if (participant is null) return Fail<SupportCallLeaseDto>("not_participant", forbidden: true);
+        if (userId is { } uid && !await chatAccess.HasActiveMembershipAsync(call.ChatSessionId, uid, ct))
+            return Fail<SupportCallLeaseDto>("not_participant", forbidden: true);
         if (participant.Status != SupportCallParticipantStatus.Active) return Fail<SupportCallLeaseDto>("not_active");
         if (participant.Generation != generation) return Fail<SupportCallLeaseDto>("stale_generation");
         var now = DateTime.UtcNow;
@@ -430,28 +458,35 @@ public sealed class SupportCallService(
         if (call is null) return;
         var oldHost = await calls.GetParticipantByUserAsync(call.Id, fromUserId, ct);
         var newHost = await calls.GetParticipantByUserAsync(call.Id, toUserId, ct);
-        if (newHost is null)
+        try
         {
-            if (await calls.CountSeatsAsync(call.Id, ct) >= Math.Clamp(_options.MaxParticipants, 2, 8)) return;
-            newHost = new SupportCallParticipant
+            if (newHost is null)
             {
-                Id = Guid.NewGuid(), CallId = call.Id, UserId = toUserId, Role = SupportCallParticipantRole.Host,
-                Status = SupportCallParticipantStatus.Invited, InvitedByUserId = fromUserId,
-                CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
-            };
-            await calls.AddParticipantAsync(newHost, ct);
+                if (await calls.CountSeatsAsync(call.Id, ct) >= Math.Clamp(_options.MaxParticipants, 2, 8)) return;
+                newHost = new SupportCallParticipant
+                {
+                    Id = Guid.NewGuid(), CallId = call.Id, UserId = toUserId, Role = SupportCallParticipantRole.Host,
+                    Status = SupportCallParticipantStatus.Invited, InvitedByUserId = fromUserId,
+                    CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+                };
+                await calls.AddParticipantAsync(newHost, ct);
+            }
+            else if (newHost.Role != SupportCallParticipantRole.Host)
+            {
+                newHost.Role = SupportCallParticipantRole.Host; newHost.UpdatedAt = DateTime.UtcNow;
+                await calls.UpdateParticipantAsync(newHost, ct);
+            }
+            if (oldHost is not null && oldHost.UserId != toUserId && oldHost.Role == SupportCallParticipantRole.Host)
+            {
+                oldHost.Role = SupportCallParticipantRole.Guest; oldHost.UpdatedAt = DateTime.UtcNow;
+                await calls.UpdateParticipantAsync(oldHost, ct);
+            }
+            call.Version++; await calls.UpdateAsync(call, ct);
         }
-        else if (newHost.Role != SupportCallParticipantRole.Host)
+        catch (DbUpdateException ex)
         {
-            newHost.Role = SupportCallParticipantRole.Host; newHost.UpdatedAt = DateTime.UtcNow;
-            await calls.UpdateParticipantAsync(newHost, ct);
+            logger.LogWarning(ex, "Conflito concorrente ao reatribuir anfitrião da chamada {CallId}", call.Id);
         }
-        if (oldHost is not null && oldHost.UserId != toUserId && oldHost.Role == SupportCallParticipantRole.Host)
-        {
-            oldHost.Role = SupportCallParticipantRole.Guest; oldHost.UpdatedAt = DateTime.UtcNow;
-            await calls.UpdateParticipantAsync(oldHost, ct);
-        }
-        call.Version++; await calls.UpdateAsync(call, ct);
     }
 
     public async Task<int> ExpireStaleAsync(DateTime nowUtc, CancellationToken ct = default)
@@ -491,7 +526,12 @@ public sealed class SupportCallService(
         var call = await calls.GetOpenForSessionAsync(sessionId, ct);
         if (call is null) return 0;
         Finish(call, null, reason, DateTime.UtcNow);
-        await calls.UpdateAsync(call, ct);
+        try { await calls.UpdateAsync(call, ct); }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao encerrar chamada {CallId} pela sessão {SessionId}", call.Id, sessionId);
+            return 0;
+        }
         return 1;
     }
 
@@ -502,7 +542,13 @@ public sealed class SupportCallService(
         var p = await calls.GetParticipantByUserAsync(call.Id, userId, ct);
         if (p is null || p.Role == SupportCallParticipantRole.Host) return 0;
         p.Status = SupportCallParticipantStatus.Removed; p.LeftAt = DateTime.UtcNow; p.LeaseExpiresAt = null; p.UpdatedAt = DateTime.UtcNow;
-        call.Version++; await calls.UpdateAsync(call, ct);
+        call.Version++;
+        try { await calls.UpdateAsync(call, ct); }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao remover usuário {UserId} da chamada {CallId}", userId, call.Id);
+            return 0;
+        }
         await TryNotifyAsync(new NotificationPublishRequest(
             EventType: "support_call_removed", Topic: "support-call", Title: "Você saiu da chamada de suporte",
             Message: "Seu acesso a esta chamada foi removido.",
@@ -533,7 +579,12 @@ public sealed class SupportCallService(
     private async Task<Result<SupportCallDto>> EndInternalAsync(SupportCall call, Guid? endedByUserId, string reason, CancellationToken ct)
     {
         Finish(call, endedByUserId, reason, DateTime.UtcNow);
-        await calls.UpdateAsync(call, ct);
+        try { await calls.UpdateAsync(call, ct); }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Conflito concorrente ao encerrar a chamada {CallId}", call.Id);
+            return Fail<SupportCallDto>("concurrent_update");
+        }
         return Result<SupportCallDto>.Success(await MapAsync(call, ct));
     }
 

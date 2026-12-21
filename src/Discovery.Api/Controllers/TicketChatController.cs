@@ -72,16 +72,11 @@ public class TicketChatController(
         if (!await accessGuard.CanAccessTicketAsync(ticketId, ActionType.View, ct))
             return NotFound();
 
-        var result = await mediator.Send(new GetTicketChatHistoryQuery(ticketId, skip, take), ct);
-        if (result.IsFailure) return result.ToActionResult();
+        if (CurrentUserId is not { } userId)
+            return Ok(Array.Empty<TicketChatSessionDto>());
 
-        // Histórico é dado da conversa: só aparece para quem tem vínculo ativo
-        // nela. O Owner permanece ativo após o encerramento para leitura; os
-        // colaboradores são revogados no encerramento.
-        var visible = new List<TicketChatSessionDto>();
-        foreach (var item in result.Value ?? [])
-            if (await chatAccessGuard.HasActiveMembershipAsync(item.Id, CurrentUserId, ct)) visible.Add(item);
-        return Ok(visible);
+        var result = await mediator.Send(new GetTicketChatHistoryQuery(ticketId, skip, take, userId), ct);
+        return result.ToActionResult();
     }
 
     /// <summary>Snapshot incremental das mensagens de uma sessão do chamado.</summary>
@@ -227,7 +222,7 @@ public class TicketChatController(
         if (ownershipError is not null)
             return ownershipError;
 
-        var result = await mediator.Send(new EndTicketChatSessionCommand(sessionId, "support", "support_closed"), ct);
+        var result = await mediator.Send(new EndTicketChatSessionCommand(sessionId, "support", "support_closed", CurrentUserId), ct);
         return result.ToActionResult();
     }
 

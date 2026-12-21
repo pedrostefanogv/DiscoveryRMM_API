@@ -10,10 +10,20 @@ namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 /// </summary>
 internal static class AutomationExecutionScopeGuard
 {
-    public static bool TaskBelongsToClient(AutomationTaskDetailDto task, Guid clientId) =>
-        task.ScopeType == AppApprovalScopeType.Global
-        || task.ScopeClientId == clientId
-        || (task.ScopeType == AppApprovalScopeType.Client && task.ScopeId == clientId);
+    public static bool TaskBelongsToClient(AutomationTaskDetailDto task, Guid clientId, Guid? siteId = null, Guid? agentId = null) =>
+        task.ScopeType switch
+        {
+            AppApprovalScopeType.Global => true,
+            AppApprovalScopeType.Client => task.ScopeId == clientId
+                || (!task.ScopeId.HasValue && task.ScopeClientId == clientId),
+            AppApprovalScopeType.Site => siteId.HasValue
+                && task.ScopeId == siteId.Value
+                && (!task.ScopeClientId.HasValue || task.ScopeClientId == clientId),
+            AppApprovalScopeType.Agent => agentId.HasValue
+                && task.ScopeId == agentId.Value
+                && (!task.ScopeClientId.HasValue || task.ScopeClientId == clientId),
+            _ => false
+        };
 
     public static bool ScriptBelongsToClient(AutomationScriptDetailDto script, Guid clientId) =>
         !script.ClientId.HasValue || script.ClientId == clientId;
