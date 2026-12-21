@@ -377,6 +377,32 @@ public static class SensorChannelCatalog
                 // ad_collect_ok distingue "sem falhas" de "não conseguimos
                 // perguntar" — é o canal que sustenta o Unknown.
                 Channel("ad_collect_ok", "Coleta do AD concluída", SensorChannelUnit.Boolean)
+            ],
+            [SensorType.WindowsUpdateStatus] =
+            [
+                Channel("pending_updates_count", "Updates pendentes", SensorChannelUnit.Count, primary: true),
+                Channel("critical_updates_count", "Updates críticos", SensorChannelUnit.Count),
+                Channel("security_updates_count", "Updates de segurança", SensorChannelUnit.Count),
+                Channel("reboot_required", "Reinício pendente", SensorChannelUnit.Boolean)
+            ],
+            [SensorType.ScheduledTaskStatus] =
+            [
+                Channel("task_ok", "Tarefa saudável", SensorChannelUnit.Boolean, primary: true),
+                Channel("last_result", "Último código de saída", SensorChannelUnit.Count),
+                Channel("missed_runs", "Execuções perdidas", SensorChannelUnit.Count),
+                Channel("last_run_age_minutes", "Idade da última execução (min)", SensorChannelUnit.Count)
+            ],
+            [SensorType.FileAge] =
+            [
+                Channel("file_age_minutes", "Idade do arquivo (min)", SensorChannelUnit.Count, primary: true),
+                Channel("file_exists", "Arquivo presente", SensorChannelUnit.Boolean),
+                Channel("file_size_bytes", "Tamanho (bytes)", SensorChannelUnit.Bytes),
+                Channel("file_count", "Arquivos encontrados", SensorChannelUnit.Count)
+            ],
+            [SensorType.FolderSize] =
+            [
+                Channel("folder_size_bytes", "Tamanho da pasta (bytes)", SensorChannelUnit.Bytes, primary: true),
+                Channel("file_count", "Arquivos na pasta", SensorChannelUnit.Count)
             ]
         };
 
@@ -539,6 +565,13 @@ public static class SensorEvaluator
                 {
                     return Build(SensorStatus.Failing, definition.SeverityWhenFailing,
                         $"HTTP {code} em {definition.Target} (esperado {minStatus}-{maxStatus}).",
+                        declaredStatus, channels, primaryChannel, primaryValue);
+                }
+
+                if (measure.BodyMatched == false)
+                {
+                    return Build(SensorStatus.Failing, definition.SeverityWhenFailing,
+                        $"HTTP {code} em {definition.Target}, mas o conteúdo esperado não foi encontrado no corpo.",
                         declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
@@ -810,6 +843,121 @@ public static class SensorEvaluator
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
+            case SensorType.WindowsUpdateStatus:
+            {
+                if (measure.PendingUpdatesCount is null && measure.RebootRequired is null)
+                {
+                    return Build(SensorStatus.Unknown, null,
+                        "Status do Windows Update indisponível.",
+                        declaredStatus, channels, primaryChannel, primaryValue);
+                }
+
+                var pending = measure.PendingUpdatesCount ?? 0;
+                var critical = measure.CriticalUpdatesCount ?? 0;
+                var reboot = measure.RebootRequired == true;
+                var (status, severity) = (definition.WarningThreshold is not null || definition.CriticalThreshold is not null)
+                    ? ByThresholds(definition, pending)
+                    : critical > 0
+                        ? (SensorStatus.Failing, definition.SeverityWhenFailing)
+                        : pending > 0 || reboot
+                            ? (SensorStatus.Warning, SensorSeverity.Warning)
+                            : (SensorStatus.Passing, (SensorSeverity?)null);
+
+                if (critical > 0 && Rank(SensorStatus.Failing) > Rank(status))
+                {
+                    status = SensorStatus.Failing;
+                    severity = definition.SeverityWhenFailing;
+                }
+                else if (reboot && Rank(SensorStatus.Warning) > Rank(status))
+                {
+                    status = SensorStatus.Warning;
+                    severity = SensorSeverity.Warning;
+                }
+
+                var rebootNote = reboot ? " · reinício pendente" : string.Empty;
+                return Build(status, severity,
+                    $"{pending} update(s) pendente(s) ({critical} crítico(s), {measure.SecurityUpdatesCount ?? 0} segurança){rebootNote}.",
+                    declaredStatus, channels, primaryChannel, primaryValue);
+            }
+
+            case SensorType.ScheduledTaskStatus:
+            {
+                var state = (measure.ScheduledTaskState ?? string.Empty).Trim();
+                if (state.Equals("NotFound", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Build(SensorStatus.Failing, definition.SeverityWhenFailing,
+                        $"Tarefa agendada {definition.Target} não encontrada.",
+                        declaredStatus, channels, primaryChannel, primaryValue);
+                }
+                if (state.Length == 0 && measure.ScheduledTaskLastResult is null)
+                {
+                    return Build(SensorStatus.Unknown, null,
+                        $"Estado da tarefa agendada {definition.Target} indisponível.",
+                        declaredStatus, channels, primaryChannel, primaryValue);
+                }
+
+                var options = SensorOptions.Parse(definition.OptionsJson);
+                var maxAgeMinutes = options.GetInt("maxAgeMinutes", 0);
+                var lastResult = measure.ScheduledTaskLastResult ?? 0;
+                var ok = lastResult is 0 or 267009 or 267011 && !state.Equals("Disabled", StringComparison.OrdinalIgnoreCase);
+
+                var (status, severity) = ok
+                    ? (SensorStatus.Passing, (SensorSeverity?)null)
+                    : (SensorStatus.Failing, definition.SeverityWhenFailing);
+
+                if (maxAgeMinutes > 0 && measure.ScheduledTaskAgeMinutes is double age && age > maxAgeMinutes)
+                {
+                    status = SensorStatus.Failing;
+                    severity = definition.SeverityWhenFailing;
+                }
+                else if (measure.ScheduledTaskMissedRuns is > 0 && Rank(SensorStatus.Warning) > Rank(status))
+                {
+                    status = SensorStatus.Warning;
+                    severity = SensorSeverity.Warning;
+                }
+
+                var label = string.IsNullOrWhiteSpace(state) ? "Unknown" : state;
+                return Build(status, severity,
+                    $"Tarefa {definition.Target}: {label} (resultado {lastResult}, perdidas {measure.ScheduledTaskMissedRuns ?? 0}).",
+                    declaredStatus, channels, primaryChannel, primaryValue);
+            }
+
+            case SensorType.FileAge:
+            {
+                if (measure.FileExists == false)
+                {
+                    return Build(SensorStatus.Failing, definition.SeverityWhenFailing,
+                        $"Arquivo {definition.Target} não encontrado.",
+                        declaredStatus, channels, primaryChannel, primaryValue);
+                }
+                if (measure.FileAgeMinutes is null)
+                {
+                    return Build(SensorStatus.Unknown, null,
+                        $"Idade do arquivo {definition.Target} indisponível.",
+                        declaredStatus, channels, primaryChannel, primaryValue);
+                }
+
+                var (status, severity) = ByThresholds(definition, measure.FileAgeMinutes);
+                return Build(status, severity,
+                    $"{definition.Target}: idade de {FormatNumber(measure.FileAgeMinutes)} min ({measure.FileCount ?? 1} arquivo(s)).",
+                    declaredStatus, channels, primaryChannel, primaryValue);
+            }
+
+            case SensorType.FolderSize:
+            {
+                if (measure.FolderSizeBytes is null)
+                {
+                    return Build(SensorStatus.Unknown, null,
+                        $"Tamanho da pasta {definition.Target} indisponível.",
+                        declaredStatus, channels, primaryChannel, primaryValue);
+                }
+
+                var (status, severity) = ByThresholds(definition, measure.FolderSizeBytes);
+                return Build(status, severity,
+                    $"{definition.Target}: {FormatNumber(measure.FolderSizeBytes)} B ({measure.FileCount ?? 0} arquivo(s)).",
+                    declaredStatus, channels, primaryChannel, primaryValue);
+            }
+
             default:
             {
                 // Sem medição o sensor NÃO está saudável: o coletor não conseguiu
@@ -1003,6 +1151,10 @@ public static class SensorEvaluator
             SensorType.DefenderStatus => "defender_ok",
             SensorType.BitLocker => "bitlocker_on",
             SensorType.ADConsistency => "replication_failures",
+            SensorType.WindowsUpdateStatus => "pending_updates_count",
+            SensorType.ScheduledTaskStatus => "task_ok",
+            SensorType.FileAge => "file_age_minutes",
+            SensorType.FolderSize => "folder_size_bytes",
             _ => null
         };
     }
@@ -1132,6 +1284,35 @@ public static class SensorEvaluator
 
                 break;
             }
+            case SensorType.WindowsUpdateStatus:
+                Add(channels, "pending_updates_count", measure.PendingUpdatesCount);
+                Add(channels, "critical_updates_count", measure.CriticalUpdatesCount);
+                Add(channels, "security_updates_count", measure.SecurityUpdatesCount);
+                Add(channels, "reboot_required", Bool01(measure.RebootRequired));
+                break;
+            case SensorType.ScheduledTaskStatus:
+            {
+                var state = measure.ScheduledTaskState ?? string.Empty;
+                var lastResult = measure.ScheduledTaskLastResult;
+                var taskOk = lastResult is 0 or 267009 or 267011
+                    && !state.Equals("Disabled", StringComparison.OrdinalIgnoreCase)
+                    && !state.Equals("NotFound", StringComparison.OrdinalIgnoreCase);
+                channels["task_ok"] = taskOk ? 1 : 0;
+                Add(channels, "last_result", measure.ScheduledTaskLastResult);
+                Add(channels, "missed_runs", measure.ScheduledTaskMissedRuns);
+                Add(channels, "last_run_age_minutes", measure.ScheduledTaskAgeMinutes);
+                break;
+            }
+            case SensorType.FileAge:
+                Add(channels, "file_age_minutes", measure.FileAgeMinutes);
+                Add(channels, "file_exists", Bool01(measure.FileExists));
+                Add(channels, "file_size_bytes", measure.FileSizeBytes);
+                Add(channels, "file_count", measure.FileCount);
+                break;
+            case SensorType.FolderSize:
+                Add(channels, "folder_size_bytes", measure.FolderSizeBytes);
+                Add(channels, "file_count", measure.FileCount);
+                break;
             case SensorType.Script:
             {
                 var declared = SensorJson.ParseChannels(definition.ChannelsJson)

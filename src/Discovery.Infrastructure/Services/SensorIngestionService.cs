@@ -70,7 +70,12 @@ public sealed class SensorIngestionService(
                 .ToListAsync(cancellationToken);
 
         var stateByKey = existingStates.ToDictionary(s => (s.SensorId, s.TargetKey), s => s);
-        var samplesToProcess = batch.Samples.Take(SensorDefaults.MaxBatchSamples).ToList();
+        // Ordenação cronológica: amostras represadas offline podem chegar fora
+        // de ordem; ordenar garante progressão correta de histerese e sparkline.
+        var samplesToProcess = batch.Samples
+            .Take(SensorDefaults.MaxBatchSamples)
+            .OrderBy(s => s.FinishedAt ?? DateTime.MaxValue)
+            .ToList();
 
         // Carrega os (SensorId, TargetKey, RunId) já persistidos em agent_sensor_samples
         // para este agente: evita violação de ux_sensor_samples_run (23505) quando o
@@ -92,8 +97,23 @@ public sealed class SensorIngestionService(
                 .ToHashSet();
 
         var now = DateTime.UtcNow;
+        var realtimeAlertCutoff = now.AddMinutes(-settings.EffectiveRealtimeAlertWindowMinutes);
         var rejected = new List<AgentSensorRejectedDto>();
         var emissions = new List<AlertEmission>();
+
+        // Mapa do maior timestamp (FinishedAt) presente neste lote por (SensorId, TargetKey):
+        // evita tempestade de alertas/tickets em rajada quando um lote offline traz
+        // falha seguida de recuperação.
+        var latestInBatchByKey = new Dictionary<(Guid SensorId, string TargetKey), DateTime>();
+        foreach (var candidate in samplesToProcess)
+        {
+            if (candidate.FinishedAt is not DateTime rawFinished) continue;
+            var normalized = NormalizeTimestamp(rawFinished, now, out _);
+            if (normalized is not DateTime ts) continue;
+            var key = (candidate.SensorId, Truncate(candidate.TargetKey, 100) ?? string.Empty);
+            if (!latestInBatchByKey.TryGetValue(key, out var existing) || ts > existing)
+                latestInBatchByKey[key] = ts;
+        }
 
         foreach (var sample in samplesToProcess)
         {
@@ -110,6 +130,20 @@ public sealed class SensorIngestionService(
 
             var runId = sample.RunId == Guid.Empty ? Guid.NewGuid() : sample.RunId;
             var targetKey = Truncate(sample.TargetKey, 100) ?? string.Empty;
+
+            var normalizedOccurredAt = NormalizeTimestamp(sample.FinishedAt, now, out var expired);
+            if (expired)
+            {
+                rejected.Add(new AgentSensorRejectedDto
+                {
+                    SensorId = sample.SensorId,
+                    TargetKey = targetKey,
+                    Reason = "sample expired"
+                });
+                continue;
+            }
+            var occurredAt = normalizedOccurredAt ?? now;
+            var capturedAt = now;
 
             stateByKey.TryGetValue((definition.Id, targetKey), out var state);
             if ((state is not null && state.LastRunId == runId)
@@ -131,8 +165,33 @@ public sealed class SensorIngestionService(
                 sample.Channels,
                 targetKey);
 
-            var occurredAt = NormalizeTimestamp(sample.FinishedAt) ?? now;
-            var capturedAt = now;
+            // Backfill fora de ordem: amostra mais antiga que o estado atual já
+            // gravado no banco. Preserva a série histórica em AgentSensorSamples
+            // SEM regredir AgentSensorState, sparkline nem disparar alertas atrasados.
+            var isBackfill = state?.LastRunAt is DateTime lastRunAt && occurredAt < lastRunAt;
+            if (isBackfill)
+            {
+                if (definition.StoreSamples)
+                {
+                    db.AgentSensorSamples.Add(new AgentSensorSample
+                    {
+                        AgentId = agent.Id,
+                        SensorId = definition.Id,
+                        TargetKey = targetKey,
+                        CollectedAt = occurredAt,
+                        CapturedAt = capturedAt,
+                        Status = evaluation.Status,
+                        Severity = evaluation.Severity,
+                        ChannelsJson = SensorJson.WriteChannelsValues(evaluation.Channels),
+                        Message = Truncate(evaluation.Message, 500),
+                        RunId = runId,
+                        ExitCode = sample.Measure.ExitCode
+                    });
+                }
+
+                response.Accepted++;
+                continue;
+            }
 
             if (state is null)
             {
@@ -232,19 +291,31 @@ public sealed class SensorIngestionService(
 
             var effectiveEvaluation = evaluation with { Status = effectiveStatus, Severity = effectiveSeverity };
 
-            var raised = MaybeRaiseAlert(agent, definition, state, effectiveEvaluation, clientId, runId, batch.CorrelationId, occurredAt);
-            if (raised is not null)
+            var hasNewerInBatch = latestInBatchByKey.TryGetValue((definition.Id, targetKey), out var latestBatchAt)
+                && occurredAt < latestBatchAt;
+            var withinRealtimeWindow = occurredAt >= realtimeAlertCutoff;
+            var allowLiveAlerts = !hasNewerInBatch && withinRealtimeWindow;
+            var allowResolveAlert = !hasNewerInBatch && (withinRealtimeWindow || state.LastAlertedAt is not null);
+
+            if (allowLiveAlerts)
             {
-                emissions.Add(new AlertEmission(raised.Value.Event, raised.Value.Transition,
-                    effectiveSeverity ?? definition.SeverityWhenFailing, definition.Name,
-                    agent.Id, definition.Id, clientId, agent.SiteId, effectiveStatus, targetKey));
+                var raised = MaybeRaiseAlert(agent, definition, state, effectiveEvaluation, clientId, runId, batch.CorrelationId, occurredAt);
+                if (raised is not null)
+                {
+                    emissions.Add(new AlertEmission(raised.Value.Event, raised.Value.Transition,
+                        effectiveSeverity ?? definition.SeverityWhenFailing, definition.Name,
+                        agent.Id, definition.Id, clientId, agent.SiteId, effectiveStatus, targetKey));
+                }
             }
 
-            var resolved = MaybeResolveAlert(agent, definition, state, effectiveEvaluation, clientId, runId, batch.CorrelationId, occurredAt, previousStatus);
-            if (resolved is not null)
+            if (allowResolveAlert)
             {
-                emissions.Add(new AlertEmission(resolved, "resolved", SensorSeverity.Info, definition.Name,
-                    agent.Id, definition.Id, clientId, agent.SiteId, effectiveStatus, targetKey));
+                var resolved = MaybeResolveAlert(agent, definition, state, effectiveEvaluation, clientId, runId, batch.CorrelationId, occurredAt, previousStatus);
+                if (resolved is not null)
+                {
+                    emissions.Add(new AlertEmission(resolved, "resolved", SensorSeverity.Info, definition.Name,
+                        agent.Id, definition.Id, clientId, agent.SiteId, effectiveStatus, targetKey));
+                }
             }
 
             if (definition.StoreSamples)
@@ -600,11 +671,17 @@ public sealed class SensorIngestionService(
             : combined[^SensorDefaults.MaxOutputExcerpt..];
     }
 
-    private static DateTime? NormalizeTimestamp(DateTime? value)
+    private static DateTime? NormalizeTimestamp(DateTime? value, DateTime now, out bool expired)
     {
+        expired = false;
         if (value is not DateTime actual) return null;
         var utc = actual.Kind == DateTimeKind.Utc ? actual : DateTime.SpecifyKind(actual, DateTimeKind.Utc);
-        if (utc > DateTime.UtcNow.AddMinutes(5) || utc < DateTime.UtcNow.AddDays(-7)) return null;
+        if (utc < now.AddDays(-7))
+        {
+            expired = true;
+            return null;
+        }
+        if (utc > now.AddMinutes(5)) return null;
         return utc;
     }
 

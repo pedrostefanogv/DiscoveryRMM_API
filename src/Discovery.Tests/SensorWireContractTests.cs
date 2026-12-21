@@ -38,7 +38,12 @@ public class SensorWireContractTests
       "defenderEnabled": true, "defenderRealTimeEnabled": true,
       "signatureAgeDays": 1, "signatureVersion": "1.2.3",
       "bitLockerStatus": "On", "bitLockerEncryptionPercent": 100,
-      "restartAttempted": true, "restartSucceeded": true
+      "restartAttempted": true, "restartSucceeded": true,
+      "bodyMatched": true,
+      "pendingUpdatesCount": 3, "criticalUpdatesCount": 1, "securityUpdatesCount": 2, "rebootRequired": true,
+      "scheduledTaskState": "Ready", "scheduledTaskLastResult": 0, "scheduledTaskLastRunAt": "2026-12-21T10:00:00Z",
+      "scheduledTaskMissedRuns": 1, "scheduledTaskAgeMinutes": 45.5,
+      "fileExists": true, "fileAgeMinutes": 12.5, "fileSizeBytes": 2048, "fileCount": 4, "folderSizeBytes": 8192
     }
     """;
 
@@ -76,6 +81,21 @@ public class SensorWireContractTests
         Check(nameof(AgentSensorMeasureDto.WriteBps), measure.WriteBps);
         Check(nameof(AgentSensorMeasureDto.BusyPercent), measure.BusyPercent);
         Check(nameof(AgentSensorMeasureDto.DiskLatencyMs), measure.DiskLatencyMs);
+        Check(nameof(AgentSensorMeasureDto.BodyMatched), measure.BodyMatched);
+        Check(nameof(AgentSensorMeasureDto.PendingUpdatesCount), measure.PendingUpdatesCount);
+        Check(nameof(AgentSensorMeasureDto.CriticalUpdatesCount), measure.CriticalUpdatesCount);
+        Check(nameof(AgentSensorMeasureDto.SecurityUpdatesCount), measure.SecurityUpdatesCount);
+        Check(nameof(AgentSensorMeasureDto.RebootRequired), measure.RebootRequired);
+        Check(nameof(AgentSensorMeasureDto.ScheduledTaskState), measure.ScheduledTaskState);
+        Check(nameof(AgentSensorMeasureDto.ScheduledTaskLastResult), measure.ScheduledTaskLastResult);
+        Check(nameof(AgentSensorMeasureDto.ScheduledTaskLastRunAt), measure.ScheduledTaskLastRunAt);
+        Check(nameof(AgentSensorMeasureDto.ScheduledTaskMissedRuns), measure.ScheduledTaskMissedRuns);
+        Check(nameof(AgentSensorMeasureDto.ScheduledTaskAgeMinutes), measure.ScheduledTaskAgeMinutes);
+        Check(nameof(AgentSensorMeasureDto.FileExists), measure.FileExists);
+        Check(nameof(AgentSensorMeasureDto.FileAgeMinutes), measure.FileAgeMinutes);
+        Check(nameof(AgentSensorMeasureDto.FileSizeBytes), measure.FileSizeBytes);
+        Check(nameof(AgentSensorMeasureDto.FileCount), measure.FileCount);
+        Check(nameof(AgentSensorMeasureDto.FolderSizeBytes), measure.FolderSizeBytes);
 
         Assert.That(nulls, Is.Empty,
             "Campos do agente que chegaram nulos (nome de fio divergente): " + string.Join(", ", nulls));

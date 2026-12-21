@@ -92,8 +92,9 @@ public class AdConsistencySensorTests
             Assert.That((int)SensorType.CertificateExpiry, Is.EqualTo(16));
             Assert.That((int)SensorType.DefenderStatus, Is.EqualTo(17));
             Assert.That((int)SensorType.BitLocker, Is.EqualTo(18));
-            // O novo é o ÚLTIMO (aditivo).
-            Assert.That(valores[^1], Is.EqualTo(19));
+            Assert.That((int)SensorType.ADConsistency, Is.EqualTo(19));
+            // Novos tipos são apenas aditivos (sem reordenar valores antigos).
+            Assert.That(valores[^1], Is.GreaterThanOrEqualTo(19));
         });
     }
 

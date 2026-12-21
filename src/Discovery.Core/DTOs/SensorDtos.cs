@@ -424,6 +424,8 @@ public class AgentSensorSyncResponse
     public DateTime GeneratedAt { get; set; }
     public int SensorCount { get; set; }
     public int DefaultIntervalSeconds { get; set; }
+    /// <summary>Sinaliza que o servidor descomprime lotes enviados com Content-Encoding: gzip.</summary>
+    public bool SupportsGzip { get; set; }
     public IReadOnlyList<AgentSensorPolicyDto> Sensors { get; set; } = [];
 }
 
@@ -543,6 +545,29 @@ public class AgentSensorMeasureDto
     // Serviço: tentativa de restart (opção restartIfStopped)
     public bool? RestartAttempted { get; set; }
     public bool? RestartSucceeded { get; set; }
+
+    // HttpProbe: verificação opcional de conteúdo no corpo
+    public bool? BodyMatched { get; set; }
+
+    // WindowsUpdateStatus
+    public int? PendingUpdatesCount { get; set; }
+    public int? CriticalUpdatesCount { get; set; }
+    public int? SecurityUpdatesCount { get; set; }
+    public bool? RebootRequired { get; set; }
+
+    // ScheduledTaskStatus
+    public string? ScheduledTaskState { get; set; }
+    public int? ScheduledTaskLastResult { get; set; }
+    public DateTime? ScheduledTaskLastRunAt { get; set; }
+    public int? ScheduledTaskMissedRuns { get; set; }
+    public double? ScheduledTaskAgeMinutes { get; set; }
+
+    // FileAge / FolderSize
+    public bool? FileExists { get; set; }
+    public double? FileAgeMinutes { get; set; }
+    public double? FileSizeBytes { get; set; }
+    public int? FileCount { get; set; }
+    public double? FolderSizeBytes { get; set; }
 }
 
 public class AgentSensorResultDto

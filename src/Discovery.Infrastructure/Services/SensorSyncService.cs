@@ -73,6 +73,7 @@ public sealed class SensorSyncService(
                 GeneratedAt = generatedAt,
                 SensorCount = applicable.Count,
                 DefaultIntervalSeconds = settings.EffectiveDefaultIntervalSeconds,
+                SupportsGzip = true,
                 Sensors = []
             };
         }
@@ -112,6 +113,7 @@ public sealed class SensorSyncService(
             GeneratedAt = generatedAt,
             SensorCount = policies.Count,
             DefaultIntervalSeconds = settings.EffectiveDefaultIntervalSeconds,
+            SupportsGzip = true,
             Sensors = policies
         };
     }

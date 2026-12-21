@@ -428,6 +428,8 @@ builder.Services.AddValidatorsFromAssemblyContaining<Discovery.Api.Validators.Cr
 // OpenAPI + Scalar
 builder.Services.AddOpenApi();
 builder.Services.AddDiscoveryApiVersioning();
+// Suporta lotes comprimidos (ex.: drenagem offline de sensores com Content-Encoding: gzip).
+builder.Services.AddRequestDecompression();
 
 // CQRS infrastructure (MediatR, pipeline behaviors)
 builder.Services.AddDiscoveryCqrs();
@@ -609,6 +611,7 @@ if (scalarEnabled)
 }
 
 app.UseForwardedHeaders();
+app.UseRequestDecompression();
 
 if (!app.Environment.IsDevelopment())
 {

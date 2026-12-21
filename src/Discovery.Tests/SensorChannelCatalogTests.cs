@@ -170,6 +170,10 @@ public class SensorChannelCatalogTests
         m.AdReplicationFailures = 0; m.AdReplicationOk = true;
         m.AdDcdiagFailedTests = 0; m.AdDcdiagOk = true;
         m.AdTimeOffsetSeconds = 0.5; m.AdClockOk = true;
+        // Fase 3
+        m.PendingUpdatesCount = 2; m.CriticalUpdatesCount = 1; m.SecurityUpdatesCount = 1; m.RebootRequired = true;
+        m.ScheduledTaskState = "Ready"; m.ScheduledTaskLastResult = 0; m.ScheduledTaskMissedRuns = 0; m.ScheduledTaskAgeMinutes = 10;
+        m.FileExists = true; m.FileAgeMinutes = 5; m.FileSizeBytes = 1024; m.FileCount = 1; m.FolderSizeBytes = 2048;
         return m;
     }
 }

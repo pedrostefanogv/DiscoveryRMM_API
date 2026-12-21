@@ -30,5 +30,10 @@ public enum SensorType
     // F5 — Consistência de Active Directory (replicação, dcdiag, relógio).
     // Só se aplica a controlador de domínio; em cliente/membro o agente
     // devolve coleta vazia sem erro.
-    ADConsistency = 19
+    ADConsistency = 19,
+    // Fase 3 — Novos sensores nativos Windows.
+    WindowsUpdateStatus = 20,
+    ScheduledTaskStatus = 21,
+    FileAge = 22,
+    FolderSize = 23
 }

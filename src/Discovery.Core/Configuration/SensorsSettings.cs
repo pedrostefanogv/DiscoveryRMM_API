@@ -25,10 +25,18 @@ public class SensorsSettings
     /// <summary>Despacha notificações (e-mail/webhook/in-app) para alertas de sensor.</summary>
     public bool NotifyEnabled { get; set; } = true;
 
+    /// <summary>Janela máxima (minutos) para disparar alertas/auto-tickets em tempo real após a coleta (proteção anti-storm em backfill offline).</summary>
+    public int RealtimeAlertWindowMinutes { get; set; } = 15;
+
     /// <summary>Intervalo efetivo, sempre dentro do range aceito pelo domínio.</summary>
     [JsonIgnore]
     public int EffectiveDefaultIntervalSeconds
         => Math.Clamp(DefaultIntervalSeconds, 30, 86400);
+
+    /// <summary>Janela efetiva de alerta em tempo real (1..1440 min).</summary>
+    [JsonIgnore]
+    public int EffectiveRealtimeAlertWindowMinutes
+        => Math.Clamp(RealtimeAlertWindowMinutes, 1, 1440);
 
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
