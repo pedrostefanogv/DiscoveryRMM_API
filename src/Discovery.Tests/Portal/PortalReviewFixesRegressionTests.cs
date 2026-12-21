@@ -289,6 +289,20 @@ public class PortalReviewFixesRegressionTests
         }
     }
 
+    [Test]
+    public void SsoMetadataHttpClient_ResolvesViaAddHttpClient_WithoutAmbiguousConstructor()
+    {
+        var services = new ServiceCollection();
+        services.AddHttpClient<ISsoMetadataHttpClient, SsoMetadataHttpClient>(client =>
+        {
+            client.Timeout = SsoMetadataHttpClient.RequestTimeout;
+        });
+
+        using var sp = services.BuildServiceProvider();
+        var client = sp.GetRequiredService<ISsoMetadataHttpClient>();
+        Assert.That(client, Is.Not.Null);
+    }
+
     private sealed record PortalEventRecord(Guid ClientId, Guid ClientUserId, string Channel, string EventType, object Data);
 
     private sealed class RecordingAgentMessaging : IAgentMessaging

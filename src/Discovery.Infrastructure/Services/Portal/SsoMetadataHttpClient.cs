@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Discovery.Core.Interfaces.Portal;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Discovery.Infrastructure.Services.Portal;
 
@@ -14,6 +15,7 @@ public sealed class SsoMetadataHttpClient : ISsoMetadataHttpClient
     private readonly HttpClient _httpClient;
     private readonly Func<string, CancellationToken, Task<IPAddress[]>> _dnsResolver;
 
+    [ActivatorUtilitiesConstructor]
     public SsoMetadataHttpClient(HttpClient httpClient)
         : this(httpClient, (host, ct) => Dns.GetHostAddressesAsync(host, ct))
     {
