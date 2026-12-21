@@ -99,22 +99,24 @@ public sealed class SupportCallService(
         var ownerUserId = owner.UserId;
 
         var now = DateTime.UtcNow;
+        var hostInviteExpiresAt = now.AddMinutes(Math.Max(1, _options.InviteTtlMinutes));
         var call = new SupportCall
         {
             Id = Guid.NewGuid(), ChatSessionId = session.Id, TicketId = session.TicketId, AgentId = agentId,
             ClientId = session.ClientId, SiteId = session.SiteId, Status = SupportCallStatus.Active,
-            InitiatedByUserId = ownerUserId, CreatedAt = now, UpdatedAt = now, RingExpiresAt = now,
+            InitiatedByUserId = ownerUserId, CreatedAt = now, UpdatedAt = now, RingExpiresAt = hostInviteExpiresAt,
             AcceptedAt = now, StartedAt = now, Version = 1
         };
         call.Participants.Add(new SupportCallParticipant
         {
             Id = Guid.NewGuid(), CallId = call.Id, UserId = ownerUserId, Role = SupportCallParticipantRole.Host,
-            Status = SupportCallParticipantStatus.Invited, CreatedAt = now, UpdatedAt = now
+            Status = SupportCallParticipantStatus.Invited, CreatedAt = now, UpdatedAt = now, ExpiresAt = hostInviteExpiresAt
         });
         call.Participants.Add(new SupportCallParticipant
         {
             Id = Guid.NewGuid(), CallId = call.Id, AgentId = agentId, Role = SupportCallParticipantRole.EndUser,
-            Status = SupportCallParticipantStatus.Active, CreatedAt = now, UpdatedAt = now, AcceptedAt = now
+            Status = SupportCallParticipantStatus.Active, CreatedAt = now, UpdatedAt = now, AcceptedAt = now,
+            LeaseExpiresAt = now.AddSeconds(Math.Max(15, _options.JoinLeaseSeconds))
         });
         try { await calls.AddAsync(call, ct); }
         catch (DbUpdateException ex)
@@ -247,6 +249,9 @@ public sealed class SupportCallService(
 
         call.Status = SupportCallStatus.Active; call.AcceptedAt = now; call.StartedAt = now; call.Version++;
         endUser.Status = SupportCallParticipantStatus.Active; endUser.AcceptedAt = now; endUser.UpdatedAt = now;
+        // Simétrico ao start do agent: aceitar mas travar antes do join também
+        // precisa de lease para a manutenção encerrar em vez de ficar preso.
+        endUser.LeaseExpiresAt = now.AddSeconds(Math.Max(15, _options.JoinLeaseSeconds));
         try { await calls.UpdateAsync(call, ct); }
         catch (DbUpdateException ex)
         {
@@ -365,6 +370,13 @@ public sealed class SupportCallService(
         if (participant is null) return Fail<SupportCallJoinDto>("not_participant", forbidden: true);
         if (userId is { } uid && !await chatAccess.HasActiveMembershipAsync(call.ChatSessionId, uid, ct))
             return Fail<SupportCallJoinDto>("not_participant", forbidden: true);
+        if (participant.Role == SupportCallParticipantRole.Host && participant.Status == SupportCallParticipantStatus.Invited
+            && call.RingExpiresAt <= DateTime.UtcNow)
+        {
+            Finish(call, null, "host_invite_expired", DateTime.UtcNow);
+            await calls.UpdateAsync(call, ct);
+            return Fail<SupportCallJoinDto>("host_invite_expired");
+        }
         if (participant.Role == SupportCallParticipantRole.Guest && participant.Status == SupportCallParticipantStatus.Invited
             && participant.ExpiresAt is { } exp && exp <= DateTime.UtcNow)
         { participant.Status = SupportCallParticipantStatus.Expired; participant.UpdatedAt = DateTime.UtcNow; await calls.UpdateParticipantAsync(participant, ct); return Fail<SupportCallJoinDto>("invite_expired"); }
@@ -551,6 +563,15 @@ public sealed class SupportCallService(
             await calls.UpdateAsync(call, ct);
         }
         var affected = expired.Count;
+        var expiredHostInvites = await calls.GetExpiredHostInviteCallsAsync(nowUtc, 200, ct);
+        foreach (var call in expiredHostInvites)
+        {
+            if (call.Status != SupportCallStatus.Active) continue;
+            if (!call.Participants.Any(p => p.Role == SupportCallParticipantRole.Host && p.Status == SupportCallParticipantStatus.Invited)) continue;
+            Finish(call, null, "host_invite_expired", nowUtc);
+            await calls.UpdateAsync(call, ct);
+            affected++;
+        }
         var expiredLeases = await calls.GetExpiredLeaseParticipantsAsync(nowUtc, 200, ct);
         foreach (var callId in expiredLeases.Select(p => p.CallId).Distinct())
         {

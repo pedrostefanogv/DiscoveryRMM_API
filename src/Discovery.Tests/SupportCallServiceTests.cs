@@ -468,6 +468,9 @@ public class SupportCallServiceTests
         Assert.That(hostJoin.Value!.Role, Is.EqualTo("Host"));
         var hostRow = await db.SupportCallParticipants.AsNoTracking().SingleAsync(p => p.CallId == call.Id && p.UserId == owner);
         Assert.That(hostRow.Status, Is.EqualTo(SupportCallParticipantStatus.Active));
+        var agentJoin = await svc.JoinAsync(call.Id, null, agentId, CancellationToken.None);
+        Assert.That(agentJoin.IsSuccess, Is.True, agentJoin.IsFailure ? agentJoin.Errors[0].Message : null);
+        Assert.That(agentJoin.Value!.Role, Is.EqualTo("EndUser"));
     }
 
     [Test]
@@ -498,6 +501,133 @@ public class SupportCallServiceTests
 
         Assert.That(db.SupportCalls.Count(), Is.Zero, "nenhum início rejeitado pode deixar chamada pendurada");
         Assert.That(notifications.Requests.Any(n => n.EventType == "support_call_requested"), Is.False);
+    }
+
+    [Test]
+    public async Task AgentStart_EndUserHasInitialLease_AndExpireStaleEndsCallIfAgentNeverJoins()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var before = DateTime.UtcNow;
+
+        var started = await svc.StartFromAgentAsync(agentId, CancellationToken.None);
+
+        Assert.That(started.IsSuccess, Is.True, started.IsFailure ? started.Errors[0].Message : null);
+        var callId = started.Value!.Id;
+        var endUser = await db.SupportCallParticipants.AsNoTracking()
+            .SingleAsync(p => p.CallId == callId && p.Role == SupportCallParticipantRole.EndUser);
+        var host = await db.SupportCallParticipants.AsNoTracking()
+            .SingleAsync(p => p.CallId == callId && p.Role == SupportCallParticipantRole.Host);
+        Assert.Multiple(() =>
+        {
+            Assert.That(endUser.Status, Is.EqualTo(SupportCallParticipantStatus.Active));
+            Assert.That(endUser.LeaseExpiresAt, Is.Not.Null, "EndUser Ativo precisa de lease inicial para a manutenção expirar");
+            Assert.That(endUser.LeaseExpiresAt!.Value, Is.GreaterThanOrEqualTo(before.AddSeconds(110)));
+            Assert.That(endUser.LeaseExpiresAt.Value, Is.LessThanOrEqualTo(DateTime.UtcNow.AddSeconds(130)));
+            Assert.That(host.Status, Is.EqualTo(SupportCallParticipantStatus.Invited));
+            Assert.That(host.LeaseExpiresAt, Is.Null);
+            Assert.That(host.ExpiresAt, Is.EqualTo(started.Value.RingExpiresAt));
+        });
+
+        var affected = await svc.ExpireStaleAsync(endUser.LeaseExpiresAt.Value.AddSeconds(1), CancellationToken.None);
+
+        Assert.That(affected, Is.EqualTo(1));
+        var ended = await new SupportCallRepository(db).GetByIdAsync(callId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(ended!.Status, Is.EqualTo(SupportCallStatus.Ended));
+            Assert.That(ended.EndReason, Is.EqualTo("lease_expired"));
+            Assert.That(ended.Participants.Single(p => p.Role == SupportCallParticipantRole.EndUser).Status, Is.EqualTo(SupportCallParticipantStatus.Left));
+            Assert.That(ended.Participants.Single(p => p.Role == SupportCallParticipantRole.Host).Status, Is.EqualTo(SupportCallParticipantStatus.Expired));
+            Assert.That(ended.Participants.All(p => p.LeaseExpiresAt is null), Is.True);
+        });
+        Assert.That((await svc.GetCurrentForAgentAsync(agentId, CancellationToken.None)).Value!.HasCall, Is.False);
+    }
+
+    [Test]
+    public async Task Accept_EndUserAlsoGetsInitialLease_AndExpiresIfAgentNeverJoins()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var call = (await svc.StartAsync(session.Id, owner, CancellationToken.None)).Value!;
+        await svc.AcceptAsync(call.Id, agentId, CancellationToken.None);
+        var endUser = await db.SupportCallParticipants.AsNoTracking()
+            .SingleAsync(p => p.CallId == call.Id && p.Role == SupportCallParticipantRole.EndUser);
+        Assert.That(endUser.Status, Is.EqualTo(SupportCallParticipantStatus.Active));
+        Assert.That(endUser.LeaseExpiresAt, Is.Not.Null);
+
+        var affected = await svc.ExpireStaleAsync(endUser.LeaseExpiresAt!.Value.AddSeconds(1), CancellationToken.None);
+
+        Assert.That(affected, Is.EqualTo(1));
+        var ended = await new SupportCallRepository(db).GetByIdAsync(call.Id);
+        Assert.That(ended!.Status, Is.EqualTo(SupportCallStatus.Ended));
+        Assert.That(ended.EndReason, Is.EqualTo("lease_expired"));
+    }
+
+    [Test]
+    public async Task AgentStart_HostInviteDeadline_ExpireStaleEndsCallWhileEndUserLeaseIsStillValid()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var started = await svc.StartFromAgentAsync(agentId, CancellationToken.None);
+        var callId = started.Value!.Id;
+        var call = await db.SupportCalls.SingleAsync(c => c.Id == callId);
+        call.RingExpiresAt = DateTime.UtcNow.AddSeconds(-1);
+        await db.SaveChangesAsync();
+
+        var affected = await svc.ExpireStaleAsync(DateTime.UtcNow, CancellationToken.None);
+
+        Assert.That(affected, Is.EqualTo(1));
+        var ended = await new SupportCallRepository(db).GetByIdAsync(callId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(ended!.Status, Is.EqualTo(SupportCallStatus.Ended));
+            Assert.That(ended.EndReason, Is.EqualTo("host_invite_expired"), "Host que nunca entra não pode manter a chamada aberta para sempre");
+            Assert.That(ended.Participants.Single(p => p.Role == SupportCallParticipantRole.Host).Status, Is.EqualTo(SupportCallParticipantStatus.Expired));
+            Assert.That(ended.Participants.Single(p => p.Role == SupportCallParticipantRole.EndUser).Status, Is.EqualTo(SupportCallParticipantStatus.Left));
+        });
+    }
+
+    [Test]
+    public async Task AgentStart_LateHostJoin_IsRejected_AndOwnerInitiatedActiveCallIsNotAffectedByHostDeadline()
+    {
+        using var db = CreateDb();
+        var owner = Guid.NewGuid(); var agentId = Guid.NewGuid();
+        var session = await SeedAsync(db, owner, agentId);
+        var svc = Service(db, Parts(db), new PolicyGate(true));
+        var started = await svc.StartFromAgentAsync(agentId, CancellationToken.None);
+        var callId = started.Value!.Id;
+        var call = await db.SupportCalls.SingleAsync(c => c.Id == callId);
+        call.RingExpiresAt = DateTime.UtcNow.AddSeconds(-1);
+        await db.SaveChangesAsync();
+
+        var lateJoin = await svc.JoinAsync(callId, owner, null, CancellationToken.None);
+
+        Assert.That(lateJoin.IsFailure && lateJoin.Errors[0].Message == "host_invite_expired", Is.True);
+        var ended = await new SupportCallRepository(db).GetByIdAsync(callId);
+        Assert.That(ended!.Status, Is.EqualTo(SupportCallStatus.Ended));
+        Assert.That(ended.EndReason, Is.EqualTo("host_invite_expired"));
+
+        using var db2 = CreateDb();
+        var owner2 = Guid.NewGuid(); var agentId2 = Guid.NewGuid();
+        var session2 = await SeedAsync(db2, owner2, agentId2);
+        var svc2 = Service(db2, Parts(db2), new PolicyGate(true));
+        var normal = (await svc2.StartAsync(session2.Id, owner2, CancellationToken.None)).Value!;
+        await svc2.AcceptAsync(normal.Id, agentId2, CancellationToken.None);
+        var normalCall = await db2.SupportCalls.SingleAsync(c => c.Id == normal.Id);
+        normalCall.RingExpiresAt = DateTime.UtcNow.AddSeconds(-1);
+        await db2.SaveChangesAsync();
+
+        var affected = await svc2.ExpireStaleAsync(DateTime.UtcNow, CancellationToken.None);
+
+        Assert.That(affected, Is.Zero, "fluxo Owner-inicia tem Host Active; o prazo de convite do Host não o atinge");
+        Assert.That((await new SupportCallRepository(db2).GetByIdAsync(normal.Id))!.Status, Is.EqualTo(SupportCallStatus.Active));
     }
 
     private const string TestTurnSecret = "segredo-compartilhado-webrtc-123";

@@ -19,6 +19,7 @@ public interface ISupportCallRepository
     Task UpdateParticipantAsync(SupportCallParticipant participant, CancellationToken cancellationToken = default);
     Task<int> CountSeatsAsync(Guid callId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SupportCall>> GetExpiredRingingAsync(DateTime nowUtc, int limit, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SupportCall>> GetExpiredHostInviteCallsAsync(DateTime nowUtc, int limit, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SupportCallParticipant>> GetExpiredLeaseParticipantsAsync(DateTime nowUtc, int limit, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SupportCall>> GetActiveCallsAsync(int limit, CancellationToken cancellationToken = default);
 }

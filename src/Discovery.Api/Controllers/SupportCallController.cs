@@ -150,6 +150,7 @@ public sealed class SupportCallController(
         "signaling_unavailable" => "Não foi possível emitir a credencial de sinalização da chamada.",
         "stale_generation" => "Esta janela foi substituída por uma sessão mais recente da chamada.",
         "lease_expired" => "O lease da chamada expirou; entre novamente.",
+        "host_invite_expired" => "O prazo para o responsável entrar na chamada expirou.",
         "emergency_disabled" => "As chamadas foram bloqueadas emergencialmente e esta chamada foi encerrada.",
         "call_concurrency" => "Outra chamada foi iniciada ao mesmo tempo. Atualize o estado da conversa.",
         "concurrent_update" => "A chamada foi alterada por outra janela. Atualize o estado e tente novamente.",

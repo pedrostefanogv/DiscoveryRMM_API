@@ -72,6 +72,12 @@ public sealed class SupportCallRepository(DiscoveryDbContext db) : ISupportCallR
         => await db.SupportCalls.Include(c => c.Participants).Where(c => c.Status == SupportCallStatus.Ringing && c.RingExpiresAt <= nowUtc)
             .OrderBy(c => c.RingExpiresAt).Take(Math.Clamp(limit, 1, 500)).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<SupportCall>> GetExpiredHostInviteCallsAsync(DateTime nowUtc, int limit, CancellationToken cancellationToken = default)
+        => await db.SupportCalls.Include(c => c.Participants)
+            .Where(c => c.Status == SupportCallStatus.Active && c.RingExpiresAt <= nowUtc
+                && c.Participants.Any(p => p.Role == SupportCallParticipantRole.Host && p.Status == SupportCallParticipantStatus.Invited))
+            .OrderBy(c => c.RingExpiresAt).Take(Math.Clamp(limit, 1, 500)).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<SupportCallParticipant>> GetExpiredLeaseParticipantsAsync(DateTime nowUtc, int limit, CancellationToken cancellationToken = default)
         => await db.SupportCallParticipants.AsNoTracking()
             .Where(p => p.Status == SupportCallParticipantStatus.Active && p.LeaseExpiresAt != null && p.LeaseExpiresAt <= nowUtc)
