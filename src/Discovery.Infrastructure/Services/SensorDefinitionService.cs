@@ -147,11 +147,34 @@ public sealed class SensorDefinitionService(
         definition.LastUpdatedAt = DateTime.UtcNow;
 
         await ValidateAsync(definition, cancellationToken);
+        await UpdateStateProjectionAsync(definition, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
 
         var scriptNames = await LoadScriptNamesAsync([definition], cancellationToken);
         var scopeNames = await LoadScopeNamesAsync([definition], cancellationToken);
         return ToDto(definition, scriptNames, scopeNames: scopeNames);
+    }
+
+    /// <summary>
+    /// Atualiza a PROJEÇÃO PrimaryChannel/PrimaryValue dos estados existentes
+    /// quando a definição é salva (canal monitorado/legado mudou). Usa o
+    /// ChannelsJson já gravado no estado; NÃO reescreve amostras, eventos,
+    /// rollups nem sparklines (histórico preservado).
+    /// </summary>
+    private async Task UpdateStateProjectionAsync(SensorDefinition definition, CancellationToken cancellationToken)
+    {
+        var states = await db.AgentSensorStates
+            .Where(s => s.SensorId == definition.Id)
+            .ToListAsync(cancellationToken);
+        if (states.Count == 0) return;
+
+        var channel = SensorChannelCatalog.EffectiveChannel(definition);
+        foreach (var state in states)
+        {
+            var channels = SensorJson.ParseChannelsValues(state.ChannelsJson);
+            state.PrimaryChannel = channel;
+            state.PrimaryValue = channel is not null && channels.TryGetValue(channel, out var value) ? value : null;
+        }
     }
 
     public async Task<bool> DeleteAsync(Guid id, string? actor, CancellationToken cancellationToken = default)
@@ -206,6 +229,15 @@ public sealed class SensorDefinitionService(
         definition.ScriptId = request.ScriptId;
 
         if (request.Channels is not null) definition.ChannelsJson = SensorJson.WriteChannels(request.Channels);
+        // PUT: null (ou vazio) LIMPA o override e volta ao isPrimary legado / primário nativo.
+        definition.MonitoredChannel = string.IsNullOrWhiteSpace(request.MonitoredChannel)
+            ? null
+            : request.MonitoredChannel.Trim();
+        if (request.Comparison is null && isCreate && definition.MonitoredChannel is not null
+            && SensorChannelCatalog.Metadata(definition.SensorType, definition.MonitoredChannel) is { } initialChannel)
+        {
+            definition.Comparison = initialChannel.DefaultComparison;
+        }
         if (request.ExtractorsJson is not null) definition.ExtractorsJson = NormalizeJsonOrNull(request.ExtractorsJson);
         if (request.ExitCodeMapJson is not null) definition.ExitCodeMapJson = NormalizeJsonOrNull(request.ExitCodeMapJson);
         if (request.ChartJson is not null) definition.ChartJson = NormalizeJsonOrNull(request.ChartJson);
@@ -262,6 +294,7 @@ public sealed class SensorDefinitionService(
             throw new SensorValidationException("Tipo de sensor inválido.");
 
         ValidateScope(definition);
+        ValidateMonitoredChannel(definition);
 
         if (definition.IntervalSeconds != 0
             && (definition.IntervalSeconds < SensorDefaults.MinIntervalSeconds || definition.IntervalSeconds > SensorDefaults.MaxIntervalSeconds))
@@ -287,6 +320,46 @@ public sealed class SensorDefinitionService(
         ValidateExtractors(definition);
         ValidateExitCodeMap(definition);
         await ValidateKeyUniquenessAsync(definition, cancellationToken);
+    }
+
+    /// <summary>
+    /// Valida o canal monitorado contra o catálogo oficial do tipo: precisa
+    /// existir e ser alertável (thresholdable); Script não aceita override.
+    /// Quando válido, guarda a chave canônica e deriva a unidade do limiar do
+    /// próprio canal (unidade coerente com o valor monitorado).
+    /// </summary>
+    private static void ValidateMonitoredChannel(SensorDefinition definition)
+    {
+        if (string.IsNullOrWhiteSpace(definition.MonitoredChannel))
+        {
+            definition.MonitoredChannel = null;
+            // Ao limpar um override (ou salvar um nativo sem override), a unidade
+            // volta a ser a do canal efetivo quando ele é alertável. Sem isso, um
+            // sensor que estava em free_bytes voltaria a comparar free_percent com
+            // os limiares ainda rotulados em bytes e a série/gráfico ficaria com
+            // a unidade errada.
+            if (definition.SensorType != SensorType.Script
+                && SensorChannelCatalog.Metadata(
+                    definition.SensorType,
+                    SensorChannelCatalog.EffectiveChannel(definition)) is { Thresholdable: true } effective)
+            {
+                definition.ThresholdUnit = effective.Unit;
+            }
+            return;
+        }
+
+        if (definition.SensorType == SensorType.Script)
+            throw new SensorValidationException("Sensor de script não aceita canal monitorado; os canais vêm dos extratores declarados.");
+
+        var meta = SensorChannelCatalog.Metadata(definition.SensorType, definition.MonitoredChannel);
+        if (meta is null)
+            throw new SensorValidationException($"Canal monitorado '{definition.MonitoredChannel}' não existe para o sensor {definition.SensorType}.");
+
+        if (!meta.Thresholdable)
+            throw new SensorValidationException($"O canal '{meta.Key}' não é alertável para o sensor {definition.SensorType}; escolha um canal numérico que governe limiar.");
+
+        definition.MonitoredChannel = meta.Key;
+        definition.ThresholdUnit = meta.Unit;
     }
 
     private static void ValidateScope(SensorDefinition definition)
@@ -670,6 +743,7 @@ public sealed class SensorDefinitionService(
             ScriptId = definition.ScriptId,
             ScriptName = definition.ScriptId is Guid id && scriptNames is not null && scriptNames.TryGetValue(id, out var name) ? name : null,
             Channels = SensorChannelCatalog.Resolve(definition),
+            MonitoredChannel = definition.MonitoredChannel,
             ExtractorsJson = definition.ExtractorsJson,
             ExitCodeMapJson = definition.ExitCodeMapJson,
             ChartJson = definition.ChartJson,

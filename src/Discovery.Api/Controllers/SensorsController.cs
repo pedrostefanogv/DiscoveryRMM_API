@@ -7,6 +7,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
+using Discovery.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -69,6 +70,16 @@ public class SensorsController(
         var summary = await readService.GetFleetSummaryAsync(clientId, siteId, cancellationToken);
         return Ok(summary);
     }
+
+    /// <summary>
+    /// Catálogo oficial de canais por tipo built-in (metadados unit/isPrimary/
+    /// thresholdable/defaultComparison). Somente leitura; é a fonte única para
+    /// a UI montar o seletor de métrica monitorada e aplicar unidade/direção.
+    /// </summary>
+    [HttpGet("channel-catalog")]
+    [RequirePermission(ResourceType.Sensors, ActionType.View, ScopeSource.AccessList)]
+    public IActionResult GetChannelCatalog()
+        => Ok(SensorChannelCatalog.CatalogEntries());
 
     [HttpGet]
     [RequirePermission(ResourceType.Sensors, ActionType.View, ScopeSource.AccessList)]

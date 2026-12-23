@@ -88,7 +88,7 @@ public sealed class SensorSyncService(
             IntervalSeconds = SensorDefaults.EffectiveInterval(definition),
             TimeoutSeconds = definition.TimeoutSeconds,
             OptionsJson = definition.OptionsJson,
-            Channels = SensorJson.ParseChannels(definition.ChannelsJson),
+            Channels = SensorChannelCatalog.Resolve(definition),
             ExtractorsJson = definition.ExtractorsJson,
             ExitCodeMapJson = definition.ExitCodeMapJson,
             Script = definition.ScriptId is Guid scriptId && scripts.TryGetValue(scriptId, out var script)

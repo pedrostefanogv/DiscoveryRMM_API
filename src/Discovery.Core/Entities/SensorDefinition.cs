@@ -53,6 +53,13 @@ public class SensorDefinition
     // ── Canais e extratores (Script) ─────────────────────────────────────
     /// <summary>Canais declarados (JSON array) — ver SensorChannelDefinition.</summary>
     public string? ChannelsJson { get; set; }
+
+    /// <summary>
+    /// Canal monitorado explicitamente escolhido (chave do catálogo oficial do
+    /// tipo). Precede o isPrimary legado de ChannelsJson e o primário nativo.
+    /// Null = sem override (legado/nativo). Script não aceita canal monitorado.
+    /// </summary>
+    public string? MonitoredChannel { get; set; }
     /// <summary>Extratores de métrica (JSON array) — regex/JSON/mdz.</summary>
     public string? ExtractorsJson { get; set; }
     /// <summary>Mapa de exit codes -> status/severidade (JSON array).</summary>

@@ -1,6 +1,7 @@
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Exceptions;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services;
@@ -147,6 +148,358 @@ public class SensorDefinitionServiceTests
         Assert.That(dto!.AgentName, Is.EqualTo("host-01"));
     }
 
+    // ── Canal monitorado: round-trip, herança legada, validação e projeção ──
+
+    [Test]
+    public async Task CreateUpdateAndClear_MonitoredChannel_RoundTrip()
+    {
+        await using var fixture = await CreateFixtureAsync();
+
+        var created = await fixture.Service.CreateAsync(new SensorUpsertRequest
+        {
+            Name = "Disco C:",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 85,
+            CriticalThreshold = 95,
+            ThresholdUnit = SensorChannelUnit.Bytes, // coerção: a unidade vem do canal
+            MonitoredChannel = "used_percent"
+        }, "tester");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(created.MonitoredChannel, Is.EqualTo("used_percent"));
+            Assert.That(created.ThresholdUnit, Is.EqualTo(SensorChannelUnit.Percent), "unidade derivada do canal");
+            Assert.That(created.Comparison, Is.EqualTo(SensorComparison.HigherIsWorse), "direção sugerida do canal no create");
+            Assert.That(created.Channels.Single(c => c.IsPrimary).Key, Is.EqualTo("used_percent"));
+            Assert.That(created.Channels.Any(c => c.Key == "used_bytes" && c.Thresholdable), Is.True);
+        });
+
+        var updated = await fixture.Service.UpdateAsync(created.Id, new SensorUpsertRequest
+        {
+            Name = "Disco C:",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 300,
+            CriticalThreshold = 100,
+            Comparison = SensorComparison.LowerIsWorse,
+            MonitoredChannel = "free_bytes"
+        }, "tester");
+
+        Assert.That(updated, Is.Not.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(updated!.MonitoredChannel, Is.EqualTo("free_bytes"));
+            Assert.That(updated.ThresholdUnit, Is.EqualTo(SensorChannelUnit.Bytes));
+            Assert.That(updated.Channels.Single(c => c.IsPrimary).Key, Is.EqualTo("free_bytes"));
+        });
+
+        var cleared = await fixture.Service.UpdateAsync(created.Id, new SensorUpsertRequest
+        {
+            Name = "Disco C:",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 30,
+            CriticalThreshold = 10,
+            Comparison = SensorComparison.LowerIsWorse,
+            Channels = [],
+            MonitoredChannel = null
+        }, "tester");
+
+        Assert.That(cleared, Is.Not.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cleared!.MonitoredChannel, Is.Null, "null no PUT limpa o override");
+            Assert.That(cleared.Channels.Single(c => c.IsPrimary).Key, Is.EqualTo("free_percent"), "volta ao primário nativo");
+            Assert.That(cleared.ThresholdUnit, Is.EqualTo(SensorChannelUnit.Percent),
+                "ao limpar, a unidade volta a ser a do canal efetivo (free_percent)");
+        });
+
+        fixture.Db.ChangeTracker.Clear();
+        var stored = await fixture.Db.SensorDefinitions.AsNoTracking().SingleAsync(s => s.Id == created.Id);
+        Assert.That(stored.MonitoredChannel, Is.Null);
+    }
+
+    [Test]
+    public async Task ClearMonitoredChannel_ReDerivesUnitBeforeValidatingPercentBounds()
+    {
+        await using var fixture = await CreateFixtureAsync();
+
+        var created = await fixture.Service.CreateAsync(new SensorUpsertRequest
+        {
+            Name = "Disco usado em bytes",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 700,
+            CriticalThreshold = 900,
+            Comparison = SensorComparison.HigherIsWorse,
+            MonitoredChannel = "used_bytes"
+        }, "tester");
+        Assert.That(created.ThresholdUnit, Is.EqualTo(SensorChannelUnit.Bytes));
+
+        // Sem thresholdUnit no request: o canal efetivo volta a free_percent e a
+        // unidade precisa virar Percent antes da validação de faixa 0..100.
+        var invalidAfterClear = await Assert.ThrowsAsync<SensorValidationException>(async () =>
+            await fixture.Service.UpdateAsync(created.Id, new SensorUpsertRequest
+            {
+                Name = "Disco usado em bytes",
+                SensorType = SensorType.DiskSpace,
+                ScopeType = AppApprovalScopeType.Global,
+                Target = "C:",
+                WarningThreshold = 150,
+                CriticalThreshold = 120,
+                Comparison = SensorComparison.LowerIsWorse,
+                MonitoredChannel = null
+            }, "tester"));
+        Assert.That(invalidAfterClear!.Message, Does.Contain("percentual"));
+
+        fixture.Db.ChangeTracker.Clear();
+        var stored = await fixture.Db.SensorDefinitions.AsNoTracking().SingleAsync(s => s.Id == created.Id);
+        Assert.That(stored.MonitoredChannel, Is.EqualTo("used_bytes"), "update rejeitado não persiste");
+        Assert.That(stored.ThresholdUnit, Is.EqualTo(SensorChannelUnit.Bytes));
+    }
+
+    [Test]
+    public async Task ClearMonitoredChannel_FallsBackToLegacyIsPrimary_ThenToNative()
+    {
+        await using var fixture = await CreateFixtureAsync();
+
+        var created = await fixture.Service.CreateAsync(new SensorUpsertRequest
+        {
+            Name = "Disco legado",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 85,
+            CriticalThreshold = 95,
+            Comparison = SensorComparison.HigherIsWorse,
+            Channels =
+            [
+                new SensorChannelDto { Key = "free_percent", Label = "Livre", Unit = SensorChannelUnit.Percent, IsPrimary = false },
+                new SensorChannelDto { Key = "used_percent", Label = "Usado", Unit = SensorChannelUnit.Percent, IsPrimary = true }
+            ]
+        }, "tester");
+
+        Assert.That(created.MonitoredChannel, Is.Null);
+        Assert.That(created.Channels, Has.Count.EqualTo(5), "lista oficial do catálogo, não a declarada");
+        Assert.That(created.Channels.Single(c => c.IsPrimary).Key, Is.EqualTo("used_percent"), "hidrata o isPrimary legado");
+
+        var withMonitored = await fixture.Service.UpdateAsync(created.Id, new SensorUpsertRequest
+        {
+            Name = "Disco legado",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 85,
+            CriticalThreshold = 95,
+            Comparison = SensorComparison.HigherIsWorse,
+            MonitoredChannel = "free_bytes"
+        }, "tester");
+        Assert.That(withMonitored!.Channels.Single(c => c.IsPrimary).Key, Is.EqualTo("free_bytes"));
+
+        var clearedToLegacy = await fixture.Service.UpdateAsync(created.Id, new SensorUpsertRequest
+        {
+            Name = "Disco legado",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 85,
+            CriticalThreshold = 95,
+            Comparison = SensorComparison.HigherIsWorse,
+            MonitoredChannel = null
+        }, "tester");
+        Assert.That(clearedToLegacy!.MonitoredChannel, Is.Null);
+        Assert.That(clearedToLegacy.Channels.Single(c => c.IsPrimary).Key, Is.EqualTo("used_percent"),
+            "sem monitoredChannel, o isPrimary legado volta a governar");
+
+        var clearedChannels = await fixture.Service.UpdateAsync(created.Id, new SensorUpsertRequest
+        {
+            Name = "Disco legado",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 85,
+            CriticalThreshold = 95,
+            Comparison = SensorComparison.HigherIsWorse,
+            Channels = [],
+            MonitoredChannel = null
+        }, "tester");
+        Assert.That(clearedChannels!.Channels.Single(c => c.IsPrimary).Key, Is.EqualTo("free_percent"),
+            "sem legado, cai no primário nativo");
+    }
+
+    [Test]
+    public async Task MonitoredChannel_Validation_RejectsInvalidBooleanAndScript()
+    {
+        await using var fixture = await CreateFixtureAsync();
+
+        var invalid = await Assert.ThrowsAsync<SensorValidationException>(async () =>
+            await fixture.Service.CreateAsync(new SensorUpsertRequest
+            {
+                Name = "Canal inexistente",
+                SensorType = SensorType.DiskSpace,
+                ScopeType = AppApprovalScopeType.Global,
+                WarningThreshold = 15,
+                CriticalThreshold = 10,
+                Comparison = SensorComparison.LowerIsWorse,
+                ThresholdUnit = SensorChannelUnit.Percent,
+                MonitoredChannel = "latency_avg_ms"
+            }, "tester"));
+        Assert.That(invalid!.Message, Does.Contain("não existe"));
+
+        var boolean = await Assert.ThrowsAsync<SensorValidationException>(async () =>
+            await fixture.Service.CreateAsync(new SensorUpsertRequest
+            {
+                Name = "Porta booleana",
+                SensorType = SensorType.TcpPort,
+                ScopeType = AppApprovalScopeType.Global,
+                Target = "127.0.0.1:80",
+                MonitoredChannel = "open"
+            }, "tester"));
+        Assert.That(boolean!.Message, Does.Contain("não é alertável"));
+
+        var script = await Assert.ThrowsAsync<SensorValidationException>(async () =>
+            await fixture.Service.CreateAsync(new SensorUpsertRequest
+            {
+                Name = "Script com canal monitorado",
+                SensorType = SensorType.Script,
+                ScopeType = AppApprovalScopeType.Global,
+                OptionsJson = "{\"inlineContent\":\"echo ok\"}",
+                Channels = [new SensorChannelDto { Key = "x", Label = "X", Unit = SensorChannelUnit.Count, IsPrimary = true }],
+                MonitoredChannel = "x"
+            }, "tester"));
+        Assert.That(script!.Message, Does.Contain("script"));
+
+        // Plano aprovado exclui Processo/BitLocker/ADConsistency do seletor de métrica:
+        var process = await Assert.ThrowsAsync<SensorValidationException>(async () =>
+            await fixture.Service.CreateAsync(new SensorUpsertRequest
+            {
+                Name = "Processo com métrica excluída",
+                SensorType = SensorType.Process,
+                ScopeType = AppApprovalScopeType.Global,
+                Target = "notepad",
+                MonitoredChannel = "count"
+            }, "tester"));
+        Assert.That(process!.Message, Does.Contain("não é alertável"));
+
+        var bitLocker = await Assert.ThrowsAsync<SensorValidationException>(async () =>
+            await fixture.Service.CreateAsync(new SensorUpsertRequest
+            {
+                Name = "BitLocker com métrica excluída",
+                SensorType = SensorType.BitLocker,
+                ScopeType = AppApprovalScopeType.Global,
+                Target = "C:",
+                MonitoredChannel = "encryption_percent"
+            }, "tester"));
+        Assert.That(bitLocker!.Message, Does.Contain("não é alertável"));
+
+        // Regra legada restaurada: Processo continua sem limiares numéricos.
+        var processThresholds = await Assert.ThrowsAsync<SensorValidationException>(async () =>
+            await fixture.Service.CreateAsync(new SensorUpsertRequest
+            {
+                Name = "Processo com limiar",
+                SensorType = SensorType.Process,
+                ScopeType = AppApprovalScopeType.Global,
+                Target = "notepad",
+                WarningThreshold = 1,
+                CriticalThreshold = 2,
+                Comparison = SensorComparison.HigherIsWorse
+            }, "tester"));
+        Assert.That(processThresholds!.Message, Does.Contain("não usam limiares numéricos"));
+    }
+
+    [Test]
+    public async Task Update_RefreshesStateProjection_WithoutRewritingHistory()
+    {
+        await using var fixture = await CreateFixtureAsync();
+
+        var created = await fixture.Service.CreateAsync(new SensorUpsertRequest
+        {
+            Name = "Disco projeção",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 15,
+            CriticalThreshold = 10,
+            Comparison = SensorComparison.LowerIsWorse,
+            ThresholdUnit = SensorChannelUnit.Percent,
+            MonitoredChannel = "free_percent"
+        }, "tester");
+
+        var agentId = fixture.AgentSensor.AgentId!.Value;
+        var oldRunAt = new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+        const string channelsC = "{\"free_percent\":12,\"used_percent\":88,\"free_bytes\":120,\"used_bytes\":880,\"total_bytes\":1000}";
+        const string channelsD = "{\"free_percent\":5,\"used_percent\":95,\"free_bytes\":50,\"used_bytes\":950,\"total_bytes\":1000}";
+
+        fixture.Db.AgentSensorStates.AddRange(
+            new AgentSensorState
+            {
+                Id = Guid.NewGuid(), AgentId = agentId, SensorId = created.Id, TargetKey = "C:",
+                Status = SensorStatus.Warning, Severity = SensorSeverity.Warning, Message = "C:: 12% livre.",
+                ChannelsJson = channelsC, PrimaryChannel = "free_percent", PrimaryValue = 12,
+                TotalRuns = 7, TotalFailures = 2, ConsecutiveFailures = 1,
+                LastRunAt = oldRunAt, UpdatedAt = oldRunAt, CreatedAt = oldRunAt
+            },
+            new AgentSensorState
+            {
+                Id = Guid.NewGuid(), AgentId = agentId, SensorId = created.Id, TargetKey = "D:",
+                Status = SensorStatus.Failing, Severity = SensorSeverity.Critical, Message = "D:: 5% livre.",
+                ChannelsJson = channelsD, PrimaryChannel = "free_percent", PrimaryValue = 5,
+                TotalRuns = 3, TotalFailures = 1, ConsecutiveFailures = 1,
+                LastRunAt = oldRunAt, UpdatedAt = oldRunAt, CreatedAt = oldRunAt
+            });
+        fixture.Db.AgentSensorSamples.Add(new AgentSensorSample
+        {
+            Id = 1, AgentId = agentId, SensorId = created.Id, TargetKey = "C:",
+            CollectedAt = oldRunAt, CapturedAt = oldRunAt, Status = SensorStatus.Warning, Severity = SensorSeverity.Warning,
+            ChannelsJson = channelsC, Message = "C:: 12% livre.", RunId = Guid.NewGuid()
+        });
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var updated = await fixture.Service.UpdateAsync(created.Id, new SensorUpsertRequest
+        {
+            Name = "Disco projeção",
+            SensorType = SensorType.DiskSpace,
+            ScopeType = AppApprovalScopeType.Global,
+            Target = "C:",
+            WarningThreshold = 700,
+            CriticalThreshold = 900,
+            Comparison = SensorComparison.HigherIsWorse,
+            MonitoredChannel = "used_bytes"
+        }, "tester");
+        Assert.That(updated!.MonitoredChannel, Is.EqualTo("used_bytes"));
+        Assert.That(updated.ThresholdUnit, Is.EqualTo(SensorChannelUnit.Bytes));
+
+        fixture.Db.ChangeTracker.Clear();
+        var states = await fixture.Db.AgentSensorStates.AsNoTracking().Where(s => s.SensorId == created.Id).ToListAsync();
+        var c = states.Single(s => s.TargetKey == "C:");
+        var d = states.Single(s => s.TargetKey == "D:");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(c.PrimaryChannel, Is.EqualTo("used_bytes"));
+            Assert.That(c.PrimaryValue, Is.EqualTo(880));
+            Assert.That(d.PrimaryChannel, Is.EqualTo("used_bytes"));
+            Assert.That(d.PrimaryValue, Is.EqualTo(950));
+            Assert.That(c.Message, Is.EqualTo("C:: 12% livre."), "mensagem histórica intacta");
+            Assert.That(c.ChannelsJson, Does.Contain("free_percent"), "canais projetados intactos");
+            Assert.That(c.TotalRuns, Is.EqualTo(7));
+            Assert.That(c.LastRunAt, Is.EqualTo(oldRunAt));
+            Assert.That(c.UpdatedAt, Is.EqualTo(oldRunAt));
+        });
+
+        var samples = await fixture.Db.AgentSensorSamples.AsNoTracking().Where(s => s.SensorId == created.Id).ToListAsync();
+        Assert.That(samples, Has.Count.EqualTo(1));
+        Assert.That(samples[0].ChannelsJson, Does.Contain("free_percent"));
+        Assert.That(samples[0].Message, Is.EqualTo("C:: 12% livre."));
+        Assert.That(samples[0].Status, Is.EqualTo(SensorStatus.Warning));
+    }
+
     private static async Task<SensorFixture> CreateFixtureAsync()
     {
         var options = new DbContextOptionsBuilder<DiscoveryDbContext>()
@@ -270,7 +623,9 @@ public class SensorDefinitionServiceTests
                 typeof(Client),
                 typeof(Site),
                 typeof(Agent),
-                typeof(SensorDefinition)
+                typeof(SensorDefinition),
+                typeof(AgentSensorState),
+                typeof(AgentSensorSample)
             };
 
             foreach (var entityType in typeof(Client).Assembly.GetTypes()

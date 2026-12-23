@@ -50,7 +50,8 @@ public sealed class SensorSeriesService(
 
         var normalizedTarget = targetKey?.Trim() ?? string.Empty;
         var span = toUtc - fromUtc;
-        var declaredKeys = SensorJson.ParseChannels(definition.ChannelsJson).Select(c => c.Key).ToList();
+        // Lista oficial do catálogo para tipos nativos (ChannelsJson não a substitui).
+        var declaredKeys = SensorChannelCatalog.Resolve(definition).Select(c => c.Key).ToList();
 
         IReadOnlyList<string> channelKeys;
         List<SeriesBucket> buckets;

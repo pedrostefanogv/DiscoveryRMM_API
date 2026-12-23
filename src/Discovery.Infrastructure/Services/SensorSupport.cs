@@ -263,8 +263,9 @@ public sealed class SensorExitRules
 
 /// <summary>
 /// Catálogo dos canais numéricos de cada tipo built-in. Fonte única para a UI
-/// (rótulo/unidade do valor e do gráfico) — sem isso o painel não saberia a
-/// unidade de um canal derivado no servidor (ex.: "open" é booleano, não 1).
+/// (rótulo/unidade do valor e do gráfico) e para o resolver do canal efetivo.
+/// Cada canal informa também se é alertável (thresholdable) e a direção
+/// sugerida (defaultComparison) para quando for escolhido como monitorado.
 /// </summary>
 public static class SensorChannelCatalog
 {
@@ -273,21 +274,30 @@ public static class SensorChannelCatalog
         {
             [SensorType.DiskSpace] =
             [
-                Channel("free_percent", "Livre", SensorChannelUnit.Percent, primary: true),
-                Channel("free_bytes", "Livre (bytes)", SensorChannelUnit.Bytes),
-                Channel("used_percent", "Usado", SensorChannelUnit.Percent),
-                // O extrator já emitia total_bytes; sem entrada aqui o gráfico ficava sem rótulo.
+                Channel("free_percent", "Livre (%)", SensorChannelUnit.Percent, primary: true, thresholdable: true, comparison: SensorComparison.LowerIsWorse),
+                Channel("free_bytes", "Livre (bytes)", SensorChannelUnit.Bytes, thresholdable: true, comparison: SensorComparison.LowerIsWorse),
+                Channel("used_percent", "Usado (%)", SensorChannelUnit.Percent, thresholdable: true, comparison: SensorComparison.HigherIsWorse),
+                // Derivado de total_bytes - free_bytes (ver SensorEvaluator.DeriveChannels).
+                Channel("used_bytes", "Usado (bytes)", SensorChannelUnit.Bytes, thresholdable: true, comparison: SensorComparison.HigherIsWorse),
+                // total_bytes é informativo (não governa limiar).
                 Channel("total_bytes", "Total (bytes)", SensorChannelUnit.Bytes)
             ],
-            [SensorType.Cpu] = [Channel("used_percent", "Uso de CPU", SensorChannelUnit.Percent, primary: true)],
+            [SensorType.Cpu] =
+            [
+                Channel("used_percent", "Uso de CPU", SensorChannelUnit.Percent, primary: true, thresholdable: true)
+            ],
             [SensorType.Memory] =
             [
-                Channel("used_percent", "Uso de memória", SensorChannelUnit.Percent, primary: true),
-                Channel("available_bytes", "Disponível", SensorChannelUnit.Bytes),
+                Channel("used_percent", "Uso de memória", SensorChannelUnit.Percent, primary: true, thresholdable: true),
+                Channel("available_bytes", "Disponível", SensorChannelUnit.Bytes, thresholdable: true, comparison: SensorComparison.LowerIsWorse),
                 // Idem DiskSpace: emitido pelo extrator, faltava o rótulo.
                 Channel("total_bytes", "Total (bytes)", SensorChannelUnit.Bytes)
             ],
-            [SensorType.Uptime] = [Channel("uptime_seconds", "Tempo ligado", SensorChannelUnit.Seconds, primary: true)],
+            [SensorType.Uptime] =
+            [
+                // Quanto MENOS tempo ligado, pior (reinício recente costuma anteceder incidente).
+                Channel("uptime_seconds", "Tempo ligado", SensorChannelUnit.Seconds, primary: true, thresholdable: true, comparison: SensorComparison.LowerIsWorse)
+            ],
             [SensorType.Service] = [Channel("running", "Em execução", SensorChannelUnit.Boolean, primary: true)],
             [SensorType.Process] =
             [
@@ -297,66 +307,70 @@ public static class SensorChannelCatalog
             ],
             [SensorType.Ping] =
             [
-                Channel("latency_avg_ms", "Latência média", SensorChannelUnit.Milliseconds, primary: true),
-                Channel("latency_min_ms", "Latência mínima", SensorChannelUnit.Milliseconds),
-                Channel("latency_max_ms", "Latência máxima", SensorChannelUnit.Milliseconds),
-                Channel("jitter_ms", "Jitter", SensorChannelUnit.Milliseconds),
-                Channel("loss_percent", "Perda", SensorChannelUnit.Percent)
+                Channel("latency_avg_ms", "Latência média", SensorChannelUnit.Milliseconds, primary: true, thresholdable: true),
+                Channel("latency_min_ms", "Latência mínima", SensorChannelUnit.Milliseconds, thresholdable: true),
+                Channel("latency_max_ms", "Latência máxima", SensorChannelUnit.Milliseconds, thresholdable: true),
+                Channel("jitter_ms", "Jitter", SensorChannelUnit.Milliseconds, thresholdable: true),
+                Channel("loss_percent", "Perda", SensorChannelUnit.Percent, thresholdable: true)
             ],
             [SensorType.TcpPort] =
             [
                 Channel("open", "Aberta", SensorChannelUnit.Boolean, primary: true),
-                Channel("connect_ms", "Tempo de conexão", SensorChannelUnit.Milliseconds)
+                Channel("connect_ms", "Tempo de conexão", SensorChannelUnit.Milliseconds, thresholdable: true)
             ],
             [SensorType.HttpProbe] =
             [
-                Channel("total_ms", "Tempo total", SensorChannelUnit.Milliseconds, primary: true),
+                Channel("total_ms", "Tempo total", SensorChannelUnit.Milliseconds, primary: true, thresholdable: true),
+                // status_code tem condição estrutural própria (expectedStatusMin/Max).
                 Channel("status_code", "Status HTTP", SensorChannelUnit.Count),
-                Channel("dns_ms", "DNS", SensorChannelUnit.Milliseconds),
-                Channel("connect_ms", "Conexão", SensorChannelUnit.Milliseconds),
-                Channel("tls_ms", "TLS", SensorChannelUnit.Milliseconds),
-                Channel("ttfb_ms", "TTFB", SensorChannelUnit.Milliseconds),
-                Channel("bytes", "Tamanho", SensorChannelUnit.Bytes)
+                Channel("dns_ms", "DNS", SensorChannelUnit.Milliseconds, thresholdable: true),
+                Channel("connect_ms", "Conexão", SensorChannelUnit.Milliseconds, thresholdable: true),
+                Channel("tls_ms", "TLS", SensorChannelUnit.Milliseconds, thresholdable: true),
+                Channel("ttfb_ms", "TTFB", SensorChannelUnit.Milliseconds, thresholdable: true),
+                Channel("bytes", "Tamanho", SensorChannelUnit.Bytes, thresholdable: true)
             ],
             [SensorType.HttpThroughput] =
             [
-                Channel("download_mbps", "Download", SensorChannelUnit.MegabitsPerSecond, primary: true),
+                Channel("download_mbps", "Download", SensorChannelUnit.MegabitsPerSecond, primary: true, thresholdable: true),
+                // O agente atual só mede download; upload_mbps nunca é emitido e,
+                // ofertado como métrica, deixaria o sensor permanentemente Unknown.
                 Channel("upload_mbps", "Upload", SensorChannelUnit.MegabitsPerSecond),
-                Channel("latency_ms", "Latência", SensorChannelUnit.Milliseconds)
+                Channel("latency_ms", "Latência", SensorChannelUnit.Milliseconds, thresholdable: true)
             ],
-            [SensorType.DnsLatency] = [Channel("resolve_ms", "Resolução", SensorChannelUnit.Milliseconds, primary: true)],
+            [SensorType.DnsLatency] = [Channel("resolve_ms", "Resolução", SensorChannelUnit.Milliseconds, primary: true, thresholdable: true)],
             [SensorType.Bandwidth] =
             [
-                Channel("rx_bps", "Recebido", SensorChannelUnit.BytesPerSecond, primary: true),
-                Channel("tx_bps", "Enviado", SensorChannelUnit.BytesPerSecond)
+                Channel("rx_bps", "Recebido", SensorChannelUnit.BytesPerSecond, primary: true, thresholdable: true),
+                Channel("tx_bps", "Enviado", SensorChannelUnit.BytesPerSecond, thresholdable: true)
             ],
             [SensorType.DiskIo] =
             [
-                Channel("busy_percent", "Ocupado", SensorChannelUnit.Percent, primary: true),
-                Channel("read_bps", "Leitura", SensorChannelUnit.BytesPerSecond),
-                Channel("write_bps", "Escrita", SensorChannelUnit.BytesPerSecond),
-                Channel("latency_ms", "Latência", SensorChannelUnit.Milliseconds)
+                Channel("busy_percent", "Ocupado", SensorChannelUnit.Percent, primary: true, thresholdable: true),
+                Channel("read_bps", "Leitura", SensorChannelUnit.BytesPerSecond, thresholdable: true),
+                Channel("write_bps", "Escrita", SensorChannelUnit.BytesPerSecond, thresholdable: true),
+                Channel("latency_ms", "Latência", SensorChannelUnit.Milliseconds, thresholdable: true)
             ],
             [SensorType.EventLogRate] =
             [
-                Channel("event_count", "Eventos", SensorChannelUnit.Count, primary: true),
+                Channel("event_count", "Eventos", SensorChannelUnit.Count, primary: true, thresholdable: true),
+                // Janela é metadado da consulta, não métrica alertável.
                 Channel("window_minutes", "Janela da consulta", SensorChannelUnit.Count)
             ],
             [SensorType.SmartStatus] =
             [
                 Channel("smart_ok", "SMART saudável", SensorChannelUnit.Boolean, primary: true),
-                Channel("temperature_c", "Temperatura", SensorChannelUnit.Celsius),
-                Channel("reallocated_sectors", "Setores realocados", SensorChannelUnit.Count),
-                Channel("power_on_hours", "Horas ligado", SensorChannelUnit.Count)
+                Channel("temperature_c", "Temperatura", SensorChannelUnit.Celsius, thresholdable: true),
+                Channel("reallocated_sectors", "Setores realocados", SensorChannelUnit.Count, thresholdable: true),
+                Channel("power_on_hours", "Horas ligado", SensorChannelUnit.Count, thresholdable: true)
             ],
             [SensorType.CertificateExpiry] =
             [
-                Channel("days_to_expiry", "Dias para expirar", SensorChannelUnit.Days, primary: true)
+                Channel("days_to_expiry", "Dias para expirar", SensorChannelUnit.Days, primary: true, thresholdable: true, comparison: SensorComparison.LowerIsWorse)
             ],
             [SensorType.DefenderStatus] =
             [
                 Channel("defender_ok", "Antivírus ativo", SensorChannelUnit.Boolean, primary: true),
-                Channel("signature_age_days", "Idade da assinatura", SensorChannelUnit.Days)
+                Channel("signature_age_days", "Idade da assinatura", SensorChannelUnit.Days, thresholdable: true)
             ],
             [SensorType.BitLocker] =
             [
@@ -380,50 +394,139 @@ public static class SensorChannelCatalog
             ],
             [SensorType.WindowsUpdateStatus] =
             [
-                Channel("pending_updates_count", "Updates pendentes", SensorChannelUnit.Count, primary: true),
-                Channel("critical_updates_count", "Updates críticos", SensorChannelUnit.Count),
-                Channel("security_updates_count", "Updates de segurança", SensorChannelUnit.Count),
+                Channel("pending_updates_count", "Updates pendentes", SensorChannelUnit.Count, primary: true, thresholdable: true),
+                Channel("critical_updates_count", "Updates críticos", SensorChannelUnit.Count, thresholdable: true),
+                Channel("security_updates_count", "Updates de segurança", SensorChannelUnit.Count, thresholdable: true),
                 Channel("reboot_required", "Reinício pendente", SensorChannelUnit.Boolean)
             ],
             [SensorType.ScheduledTaskStatus] =
             [
                 Channel("task_ok", "Tarefa saudável", SensorChannelUnit.Boolean, primary: true),
                 Channel("last_result", "Último código de saída", SensorChannelUnit.Count),
-                Channel("missed_runs", "Execuções perdidas", SensorChannelUnit.Count),
-                Channel("last_run_age_minutes", "Idade da última execução (min)", SensorChannelUnit.Count)
+                Channel("missed_runs", "Execuções perdidas", SensorChannelUnit.Count, thresholdable: true),
+                Channel("last_run_age_minutes", "Idade da última execução (min)", SensorChannelUnit.Count, thresholdable: true)
             ],
             [SensorType.FileAge] =
             [
-                Channel("file_age_minutes", "Idade do arquivo (min)", SensorChannelUnit.Count, primary: true),
+                Channel("file_age_minutes", "Idade do arquivo (min)", SensorChannelUnit.Count, primary: true, thresholdable: true),
                 Channel("file_exists", "Arquivo presente", SensorChannelUnit.Boolean),
-                Channel("file_size_bytes", "Tamanho (bytes)", SensorChannelUnit.Bytes),
-                Channel("file_count", "Arquivos encontrados", SensorChannelUnit.Count)
+                Channel("file_size_bytes", "Tamanho (bytes)", SensorChannelUnit.Bytes, thresholdable: true),
+                Channel("file_count", "Arquivos encontrados", SensorChannelUnit.Count, thresholdable: true)
             ],
             [SensorType.FolderSize] =
             [
-                Channel("folder_size_bytes", "Tamanho da pasta (bytes)", SensorChannelUnit.Bytes, primary: true),
-                Channel("file_count", "Arquivos na pasta", SensorChannelUnit.Count)
+                Channel("folder_size_bytes", "Tamanho da pasta (bytes)", SensorChannelUnit.Bytes, primary: true, thresholdable: true),
+                Channel("file_count", "Arquivos na pasta", SensorChannelUnit.Count, thresholdable: true)
             ]
         };
 
-    private static SensorChannelDto Channel(string key, string label, SensorChannelUnit unit, bool primary = false)
+    private static SensorChannelDto Channel(
+        string key,
+        string label,
+        SensorChannelUnit unit,
+        bool primary = false,
+        bool thresholdable = false,
+        SensorComparison comparison = SensorComparison.HigherIsWorse)
         => new()
         {
             Key = key,
             Label = label,
             Unit = unit,
             Display = "chart",
-            IsPrimary = primary
+            IsPrimary = primary,
+            Thresholdable = thresholdable,
+            DefaultComparison = comparison
         };
 
+    /// <summary>Catálogo oficial (metadados puros) de um tipo built-in.</summary>
+    public static IReadOnlyList<SensorChannelDto> Catalog(SensorType type)
+        => ByType.TryGetValue(type, out var channels) ? channels : [];
+
     /// <summary>
-    /// Canais efetivos do sensor: os declarados (Script) ou o catálogo do tipo.
+    /// Catálogo oficial de todos os tipos built-in, em ordem do enum, para o
+    /// endpoint somente leitura. Script não tem catálogo (declara os seus).
+    /// </summary>
+    public static IReadOnlyList<SensorChannelCatalogTypeDto> CatalogEntries()
+        => ByType.OrderBy(pair => (int)pair.Key)
+            .Select(pair => new SensorChannelCatalogTypeDto
+            {
+                SensorType = pair.Key,
+                Channels = pair.Value.Select(channel => Copy(channel, channel.IsPrimary)).ToList()
+            })
+            .ToList();
+
+    private static SensorChannelDto Copy(SensorChannelDto channel, bool isPrimary)
+        => new()
+        {
+            Key = channel.Key,
+            Label = channel.Label,
+            Unit = channel.Unit,
+            Display = channel.Display,
+            IsPrimary = isPrimary,
+            Thresholdable = channel.Thresholdable,
+            DefaultComparison = channel.DefaultComparison
+        };
+
+    /// <summary>Metadado oficial de um canal do tipo (trim + case-insensitive). Null se não existe.</summary>
+    public static SensorChannelDto? Metadata(SensorType type, string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key) || !ByType.TryGetValue(type, out var channels)) return null;
+        var trimmed = key.Trim();
+        return channels.FirstOrDefault(c => c.Key.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Chave do primário NATIVO (default do catálogo, sem override algum).</summary>
+    public static string? NativePrimary(SensorType type)
+        => ByType.TryGetValue(type, out var channels)
+            ? channels.FirstOrDefault(c => c.IsPrimary)?.Key
+            : null;
+
+    /// <summary>
+    /// isPrimary legado de ChannelsJson para tipo nativo: só o primeiro canal
+    /// marcado como primário e apenas quando a chave existe no catálogo oficial
+    /// (ChannelsJson não substitui mais a lista oficial de canais do tipo).
+    /// </summary>
+    public static string? LegacyPrimary(SensorDefinition definition)
+    {
+        if (definition.SensorType == SensorType.Script) return null;
+        var declared = SensorJson.ParseChannels(definition.ChannelsJson);
+        var legacy = declared.FirstOrDefault(c => c.IsPrimary)?.Key;
+        return Metadata(definition.SensorType, legacy)?.Key;
+    }
+
+    /// <summary>
+    /// RESOLVER ÚNICO do canal efetivo:
+    /// monitoredChannel &gt; isPrimary legado de ChannelsJson &gt; primário nativo.
+    /// Script continua usando os canais declarados (isPrimary / primeiro), inalterado.
+    /// </summary>
+    public static string? EffectiveChannel(SensorDefinition definition)
+    {
+        if (definition.SensorType == SensorType.Script)
+        {
+            var declared = SensorJson.ParseChannels(definition.ChannelsJson);
+            return declared.FirstOrDefault(c => c.IsPrimary)?.Key ?? declared.FirstOrDefault()?.Key;
+        }
+
+        var monitored = Metadata(definition.SensorType, definition.MonitoredChannel);
+        if (monitored is not null) return monitored.Key;
+
+        return LegacyPrimary(definition) ?? NativePrimary(definition.SensorType);
+    }
+
+    /// <summary>
+    /// Canais efetivos do sensor. Script = canais declarados (inalterado). Para
+    /// tipos nativos a LISTA é sempre a do catálogo oficial (ChannelsJson não a
+    /// substitui); o isPrimary marcado reflete o canal efetivo do resolver.
     /// </summary>
     public static IReadOnlyList<SensorChannelDto> Resolve(SensorDefinition definition)
     {
-        var declared = SensorJson.ParseChannels(definition.ChannelsJson);
-        if (declared.Count > 0) return declared;
-        return ByType.TryGetValue(definition.SensorType, out var channels) ? channels : [];
+        if (definition.SensorType == SensorType.Script) return SensorJson.ParseChannels(definition.ChannelsJson);
+
+        var official = Catalog(definition.SensorType);
+        var effective = EffectiveChannel(definition);
+        return official
+            .Select(channel => Copy(channel, isPrimary: effective is not null && channel.Key.Equals(effective, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
     }
 }
 
@@ -443,6 +546,49 @@ public sealed record SensorEvaluation(
 /// </summary>
 public static class SensorEvaluator
 {
+    /// <summary>
+    /// Canal escolhido EXPLICITAMENTE (monitoredChannel &gt; isPrimary legado) e
+    /// alertável (thresholdable). Null = comportamento legado do tipo (sem override).
+    /// </summary>
+    private static SensorChannelDto? ExplicitThresholdChannel(SensorDefinition definition)
+    {
+        if (definition.SensorType == SensorType.Script) return null;
+        var explicitKey = SensorChannelCatalog.Metadata(definition.SensorType, definition.MonitoredChannel)?.Key
+                          ?? SensorChannelCatalog.LegacyPrimary(definition);
+        if (explicitKey is null) return null;
+        var meta = SensorChannelCatalog.Metadata(definition.SensorType, explicitKey);
+        return meta is { Thresholdable: true } ? meta : null;
+    }
+
+    /// <summary>Valor do canal escolhido para os limiares; sem override cai no campo legado do tipo.</summary>
+    private static double? ThresholdValue(SensorDefinition definition, double? primaryValue, double? legacyValue)
+        => ExplicitThresholdChannel(definition) is not null ? primaryValue : legacyValue;
+
+    /// <summary>Detalhe do canal efetivo para a mensagem (rótulo + valor + unidade do canal).</summary>
+    private static string ChannelDetail(SensorDefinition definition, string? channel, double? value)
+    {
+        var meta = SensorChannelCatalog.Metadata(definition.SensorType, channel);
+        if (meta is null) return string.Empty;
+        return $" · {meta.Label}: {FormatNumber(value)}{UnitSuffix(meta.Unit)}.";
+    }
+
+    /// <summary>Mensagem do DiskSpace com o rótulo/unidade do canal efetivo (percentual ou bytes).</summary>
+    private static string DiskSpaceMessage(string volume, SensorDefinition definition, string? channel, double? value)
+    {
+        var key = (channel ?? string.Empty).Trim().ToLowerInvariant();
+        switch (key)
+        {
+            case "free_percent": return $"{volume}: {FormatNumber(value)}% livre.";
+            case "used_percent": return $"{volume}: {FormatNumber(value)}% usado.";
+            case "free_bytes": return $"{volume}: {FormatNumber(value)} B livres.";
+            case "used_bytes": return $"{volume}: {FormatNumber(value)} B usados.";
+            case "total_bytes": return $"{volume}: total {FormatNumber(value)} B.";
+            default:
+                var meta = SensorChannelCatalog.Metadata(SensorType.DiskSpace, channel);
+                return $"{volume}: {meta?.Label ?? channel ?? "valor"}: {FormatNumber(value)}{UnitSuffix(meta?.Unit ?? definition.ThresholdUnit)}.";
+        }
+    }
+
     public static SensorEvaluation Evaluate(
         SensorDefinition definition,
         AgentSensorMeasureDto measure,
@@ -452,11 +598,43 @@ public static class SensorEvaluator
         IReadOnlyDictionary<string, double>? providedChannels,
         string? targetKey = null)
     {
+        var evaluation = EvaluateCore(definition, measure, error, declaredStatus, declaredMessage, providedChannels, targetKey);
+
+        // "Canal ausente -> Unknown": se o canal efetivo é alertável mas não veio
+        // medição dele, o sensor não pode aparecer saudável (Passing). Condições
+        // estruturais (timeout/erro/volume ausente/sem resposta) já retornaram
+        // outro status e são preservadas.
+        if (definition.SensorType != SensorType.Script
+            && evaluation.Status == SensorStatus.Passing
+            && evaluation.PrimaryValue is null
+            && SensorChannelCatalog.Metadata(definition.SensorType, evaluation.PrimaryChannel) is { Thresholdable: true } meta)
+        {
+            return evaluation with
+            {
+                Status = SensorStatus.Unknown,
+                Severity = null,
+                Message = $"{definition.Name}: sem medição do canal {meta.Label}."
+            };
+        }
+
+        return evaluation;
+    }
+
+    private static SensorEvaluation EvaluateCore(
+        SensorDefinition definition,
+        AgentSensorMeasureDto measure,
+        string? error,
+        string? declaredStatus,
+        string? declaredMessage,
+        IReadOnlyDictionary<string, double>? providedChannels,
+        string? targetKey = null)
+    {
         var channels = DeriveChannels(definition, measure, providedChannels);
-        var primaryChannel = PrimaryChannel(definition);
+        var primaryChannel = SensorChannelCatalog.EffectiveChannel(definition);
         double? primaryValue = primaryChannel is not null && channels.TryGetValue(primaryChannel, out var value)
             ? value
             : null;
+        var explicitThreshold = ExplicitThresholdChannel(definition);
 
         // Timeout de coleta (ping/http/script): falha explícita, não "Unknown".
         if (measure.TimedOut)
@@ -495,8 +673,9 @@ public static class SensorEvaluator
                 var (status, severity) = ByThresholds(definition, primaryValue);
                 // Mensagem com o VOLUME: um sensor "todos os volumes" gera uma
                 // linha por unidade e sem o nome as linhas ficam indistinguíveis.
+                // A unidade/rótulo seguem o canal efetivo (%=percentual; bytes etc.).
                 return Build(status, severity,
-                    $"{volume}: {FormatNumber(primaryValue)}% livre.",
+                    DiskSpaceMessage(volume, definition, primaryChannel, primaryValue),
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
@@ -549,10 +728,12 @@ public static class SensorEvaluator
                         $"Porta {definition.Target} fechada.", declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
-                var (status, severity) = ByThresholds(definition, measure.ConnectMs);
+                var thresholdValue = ThresholdValue(definition, primaryValue, measure.ConnectMs);
+                var (status, severity) = ByThresholds(definition, thresholdValue);
                 return Build(status, severity,
-                    $"Porta {definition.Target} aberta ({FormatNumber(measure.ConnectMs)} ms).",
-                    declaredStatus, channels, primaryChannel, primaryValue ?? measure.ConnectMs);
+                    $"Porta {definition.Target} aberta ({FormatNumber(measure.ConnectMs)} ms)."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, thresholdValue) : string.Empty),
+                    declaredStatus, channels, primaryChannel, primaryValue);
             }
 
             case SensorType.HttpProbe:
@@ -575,10 +756,12 @@ public static class SensorEvaluator
                         declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
-                var (status, severity) = ByThresholds(definition, measure.TotalMs);
+                var thresholdValue = ThresholdValue(definition, primaryValue, measure.TotalMs);
+                var (status, severity) = ByThresholds(definition, thresholdValue);
                 return Build(status, severity,
-                    $"HTTP {code} em {FormatNumber(measure.TotalMs)} ms.",
-                    declaredStatus, channels, primaryChannel, primaryValue ?? measure.TotalMs);
+                    $"HTTP {code} em {FormatNumber(measure.TotalMs)} ms."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, thresholdValue) : string.Empty),
+                    declaredStatus, channels, primaryChannel, primaryValue);
             }
 
             case SensorType.Ping:
@@ -601,16 +784,18 @@ public static class SensorEvaluator
 
                 // Sem latência medida (nem enviados, nem recebidos) o sensor não
                 // mediu nada: Unknown, não Passing. Ver o ramo default abaixo.
-                if (measure.AvgRttMs is null && sent == 0 && replies == 0)
+                if (primaryValue is null && measure.AvgRttMs is null && sent == 0 && replies == 0)
                 {
                     return Build(SensorStatus.Unknown, null,
                         $"{definition.Target}: sem medição.", declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
-                var (status, severity) = ByThresholds(definition, measure.AvgRttMs);
+                var thresholdValue = ThresholdValue(definition, primaryValue, measure.AvgRttMs);
+                var (status, severity) = ByThresholds(definition, thresholdValue);
                 return Build(status, severity,
-                    $"{definition.Target}: {FormatNumber(measure.AvgRttMs)} ms (mín {FormatNumber(measure.LatencyMinMs)}, máx {FormatNumber(measure.LatencyMaxMs)}, jitter {FormatNumber(measure.JitterMs)}).",
-                    declaredStatus, channels, primaryChannel, primaryValue ?? measure.AvgRttMs);
+                    $"{definition.Target}: {FormatNumber(measure.AvgRttMs)} ms (mín {FormatNumber(measure.LatencyMinMs)}, máx {FormatNumber(measure.LatencyMaxMs)}, jitter {FormatNumber(measure.JitterMs)})."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, thresholdValue) : string.Empty),
+                    declaredStatus, channels, primaryChannel, primaryValue);
             }
 
             case SensorType.EventLogRate:
@@ -624,7 +809,8 @@ public static class SensorEvaluator
                         "Contagem de eventos indisponível.", declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
-                var (status, severity) = ByThresholds(definition, measure.EventCount);
+                var thresholdValue = ThresholdValue(definition, primaryValue, measure.EventCount);
+                var (status, severity) = ByThresholds(definition, thresholdValue);
                 var window = measure.EventWindowMinutes is int minutes and > 0 ? minutes : 60;
                 var count = measure.EventCount ?? 0;
                 var last = measure.LastEventAt is DateTime at
@@ -652,9 +838,11 @@ public static class SensorEvaluator
                     _ => (SensorStatus.Unknown, (SensorSeverity?)null)
                 };
 
-                // Temperatura é opcional: se houver limiar configurado e ela
-                // piorar o estado SMART, o pior vence.
-                if (measure.TemperatureC is double temperature
+                // Limiar opcional: sem override, o canal legado é a temperatura
+                // (comportamento antigo). Com canal monitorado alertável, o valor
+                // DELE governa o limiar; o pior entre estado SMART e limiar vence.
+                double? smartThresholdValue = explicitThreshold is not null ? primaryValue : measure.TemperatureC;
+                if (smartThresholdValue is double temperature
                     && (definition.WarningThreshold is not null || definition.CriticalThreshold is not null))
                 {
                     var (tempStatus, tempSeverity) = ByThresholds(definition, temperature);
@@ -666,7 +854,8 @@ public static class SensorEvaluator
                 }
 
                 return Build(status, severity,
-                    $"SMART {smart}{(measure.TemperatureC is double t ? $" · {FormatNumber(t)} °C" : string.Empty)}.",
+                    $"SMART {smart}{(measure.TemperatureC is double t ? $" · {FormatNumber(t)} °C" : string.Empty)}."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, primaryValue) : string.Empty),
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
@@ -678,7 +867,8 @@ public static class SensorEvaluator
                         "Certificado não encontrado ou sem data de validade.", declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
-                var (status, severity) = ByThresholds(definition, measure.DaysToExpiry);
+                var certificateThresholdValue = ThresholdValue(definition, primaryValue, measure.DaysToExpiry);
+                var (status, severity) = ByThresholds(definition, certificateThresholdValue);
                 var subject = string.IsNullOrWhiteSpace(measure.CertificateSubject)
                     ? definition.Target
                     : measure.CertificateSubject;
@@ -701,7 +891,9 @@ public static class SensorEvaluator
                     : (SensorStatus.Failing, definition.SeverityWhenFailing);
 
                 // Assinatura velha é um aviso adicional (quando há limiar).
-                if (measure.SignatureAgeDays is double signatureAge
+                // Com canal monitorado alertável, o valor DELE governa o limiar.
+                var defenderThresholdValue = explicitThreshold is not null ? primaryValue : measure.SignatureAgeDays;
+                if (defenderThresholdValue is double signatureAge
                     && (definition.WarningThreshold is not null || definition.CriticalThreshold is not null))
                 {
                     var (sigStatus, sigSeverity) = ByThresholds(definition, signatureAge);
@@ -721,7 +913,9 @@ public static class SensorEvaluator
                     ? $" · assinatura com {FormatNumber(age)} dia(s)"
                     : string.Empty;
 
-                return Build(status, severity, $"Antivírus: {detail}{signature}.",
+                return Build(status, severity,
+                    $"Antivírus: {detail}{signature}."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, primaryValue) : string.Empty),
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
@@ -845,7 +1039,7 @@ public static class SensorEvaluator
 
             case SensorType.WindowsUpdateStatus:
             {
-                if (measure.PendingUpdatesCount is null && measure.RebootRequired is null)
+                if (measure.PendingUpdatesCount is null && measure.RebootRequired is null && primaryValue is null)
                 {
                     return Build(SensorStatus.Unknown, null,
                         "Status do Windows Update indisponível.",
@@ -855,8 +1049,9 @@ public static class SensorEvaluator
                 var pending = measure.PendingUpdatesCount ?? 0;
                 var critical = measure.CriticalUpdatesCount ?? 0;
                 var reboot = measure.RebootRequired == true;
+                var updateThresholdValue = ThresholdValue(definition, primaryValue, pending);
                 var (status, severity) = (definition.WarningThreshold is not null || definition.CriticalThreshold is not null)
-                    ? ByThresholds(definition, pending)
+                    ? ByThresholds(definition, updateThresholdValue)
                     : critical > 0
                         ? (SensorStatus.Failing, definition.SeverityWhenFailing)
                         : pending > 0 || reboot
@@ -876,7 +1071,8 @@ public static class SensorEvaluator
 
                 var rebootNote = reboot ? " · reinício pendente" : string.Empty;
                 return Build(status, severity,
-                    $"{pending} update(s) pendente(s) ({critical} crítico(s), {measure.SecurityUpdatesCount ?? 0} segurança){rebootNote}.",
+                    $"{pending} update(s) pendente(s) ({critical} crítico(s), {measure.SecurityUpdatesCount ?? 0} segurança){rebootNote}."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, primaryValue) : string.Empty),
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
@@ -916,9 +1112,22 @@ public static class SensorEvaluator
                     severity = SensorSeverity.Warning;
                 }
 
+                // Com canal monitorado alertável, o valor DELE também governa os limiares.
+                if (explicitThreshold is not null
+                    && (definition.WarningThreshold is not null || definition.CriticalThreshold is not null))
+                {
+                    var (taskThresholdStatus, taskThresholdSeverity) = ByThresholds(definition, primaryValue);
+                    if (Rank(taskThresholdStatus) > Rank(status))
+                    {
+                        status = taskThresholdStatus;
+                        severity = taskThresholdSeverity;
+                    }
+                }
+
                 var label = string.IsNullOrWhiteSpace(state) ? "Unknown" : state;
                 return Build(status, severity,
-                    $"Tarefa {definition.Target}: {label} (resultado {lastResult}, perdidas {measure.ScheduledTaskMissedRuns ?? 0}).",
+                    $"Tarefa {definition.Target}: {label} (resultado {lastResult}, perdidas {measure.ScheduledTaskMissedRuns ?? 0})."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, primaryValue) : string.Empty),
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
@@ -930,31 +1139,35 @@ public static class SensorEvaluator
                         $"Arquivo {definition.Target} não encontrado.",
                         declaredStatus, channels, primaryChannel, primaryValue);
                 }
-                if (measure.FileAgeMinutes is null)
+                if (primaryValue is null)
                 {
                     return Build(SensorStatus.Unknown, null,
                         $"Idade do arquivo {definition.Target} indisponível.",
                         declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
-                var (status, severity) = ByThresholds(definition, measure.FileAgeMinutes);
+                var thresholdValue = ThresholdValue(definition, primaryValue, measure.FileAgeMinutes);
+                var (status, severity) = ByThresholds(definition, thresholdValue);
                 return Build(status, severity,
-                    $"{definition.Target}: idade de {FormatNumber(measure.FileAgeMinutes)} min ({measure.FileCount ?? 1} arquivo(s)).",
+                    $"{definition.Target}: idade de {FormatNumber(measure.FileAgeMinutes)} min ({measure.FileCount ?? 1} arquivo(s))."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, thresholdValue) : string.Empty),
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
             case SensorType.FolderSize:
             {
-                if (measure.FolderSizeBytes is null)
+                if (primaryValue is null)
                 {
                     return Build(SensorStatus.Unknown, null,
                         $"Tamanho da pasta {definition.Target} indisponível.",
                         declaredStatus, channels, primaryChannel, primaryValue);
                 }
 
-                var (status, severity) = ByThresholds(definition, measure.FolderSizeBytes);
+                var thresholdValue = ThresholdValue(definition, primaryValue, measure.FolderSizeBytes);
+                var (status, severity) = ByThresholds(definition, thresholdValue);
                 return Build(status, severity,
-                    $"{definition.Target}: {FormatNumber(measure.FolderSizeBytes)} B ({measure.FileCount ?? 0} arquivo(s)).",
+                    $"{definition.Target}: {FormatNumber(measure.FolderSizeBytes)} B ({measure.FileCount ?? 0} arquivo(s))."
+                        + (explicitThreshold is not null ? ChannelDetail(definition, primaryChannel, thresholdValue) : string.Empty),
                     declaredStatus, channels, primaryChannel, primaryValue);
             }
 
@@ -1114,50 +1327,13 @@ public static class SensorEvaluator
         _ => 0
     };
 
+    /// <summary>
+    /// Canal efetivo (compatibilidade): delega ao RESOLVER ÚNICO do catálogo —
+    /// monitoredChannel &gt; isPrimary legado de ChannelsJson &gt; primário nativo;
+    /// Script usa os canais declarados (inalterado).
+    /// </summary>
     public static string? PrimaryChannel(SensorDefinition definition)
-    {
-        // Canais declarados vencem sempre: o usuário pode apontar qual canal de um
-        // tipo nativo é o primário (ex.: usar `used_percent` do disco no lugar do
-        // `free_percent`). Sem declaração, cai no primário nativo do tipo.
-        var declared = SensorJson.ParseChannels(definition.ChannelsJson);
-        if (declared.FirstOrDefault(c => c.IsPrimary)?.Key is { Length: > 0 } explicitPrimary)
-        {
-            return explicitPrimary;
-        }
-
-        if (definition.SensorType == SensorType.Script)
-        {
-            return declared.FirstOrDefault()?.Key;
-        }
-
-        return definition.SensorType switch
-        {
-            SensorType.DiskSpace => "free_percent",
-            SensorType.Cpu => "used_percent",
-            SensorType.Memory => "used_percent",
-            SensorType.Uptime => "uptime_seconds",
-            SensorType.Service => "running",
-            SensorType.Process => "running",
-            SensorType.Ping => "latency_avg_ms",
-            SensorType.TcpPort => "open",
-            SensorType.HttpProbe => "total_ms",
-            SensorType.HttpThroughput => "download_mbps",
-            SensorType.DnsLatency => "resolve_ms",
-            SensorType.Bandwidth => "rx_bps",
-            SensorType.DiskIo => "busy_percent",
-            SensorType.EventLogRate => "event_count",
-            SensorType.SmartStatus => "smart_ok",
-            SensorType.CertificateExpiry => "days_to_expiry",
-            SensorType.DefenderStatus => "defender_ok",
-            SensorType.BitLocker => "bitlocker_on",
-            SensorType.ADConsistency => "replication_failures",
-            SensorType.WindowsUpdateStatus => "pending_updates_count",
-            SensorType.ScheduledTaskStatus => "task_ok",
-            SensorType.FileAge => "file_age_minutes",
-            SensorType.FolderSize => "folder_size_bytes",
-            _ => null
-        };
-    }
+        => SensorChannelCatalog.EffectiveChannel(definition);
 
     /// <summary>Canais built-in derivados da evidência (Script usa os canais já extraídos).</summary>
     public static Dictionary<string, double> DeriveChannels(
@@ -1174,6 +1350,14 @@ public static class SensorEvaluator
                 Add(channels, "free_bytes", measure.FreeBytes);
                 Add(channels, "total_bytes", measure.TotalBytes);
                 Add(channels, "used_percent", measure.UsedPercent);
+                // used_bytes é DERIVADO: total - livre (quando ambos existem).
+                // Fallback: total * usedPercent / 100 quando só o percentual veio.
+                Add(channels, "used_bytes",
+                    measure.TotalBytes is double diskTotal && diskTotal > 0 && measure.FreeBytes is double diskFree
+                        ? Math.Max(0, diskTotal - diskFree)
+                        : measure.TotalBytes is double diskTotalPct && diskTotalPct > 0 && measure.UsedPercent is double diskUsedPct
+                            ? Math.Max(0, diskTotalPct * diskUsedPct / 100d)
+                            : null);
                 break;
             case SensorType.Cpu:
                 Add(channels, "used_percent", measure.UsedPercent);
@@ -1376,9 +1560,19 @@ public static class SensorEvaluator
     private static string Describe(SensorDefinition definition, double? value, string? suffix)
     {
         if (value is not double current) return $"{definition.Name}: sem valor.";
-        var unit = UnitSuffix(definition.ThresholdUnit);
+        // A unidade vem do canal efetivo (catálogo) — coerente com o valor medido
+        // mesmo quando o override legado não ajustou ThresholdUnit. Script fica
+        // com o ThresholdUnit como antes (não tem catálogo).
+        var meta = definition.SensorType == SensorType.Script
+            ? null
+            : SensorChannelCatalog.Metadata(definition.SensorType, SensorChannelCatalog.EffectiveChannel(definition));
+        var unit = UnitSuffix(meta?.Unit ?? definition.ThresholdUnit);
+        var label = meta is not null
+                    && !meta.Key.Equals(SensorChannelCatalog.NativePrimary(definition.SensorType), StringComparison.OrdinalIgnoreCase)
+            ? $" ({meta.Label})"
+            : string.Empty;
         var tail = string.IsNullOrWhiteSpace(suffix) ? string.Empty : $" {suffix}";
-        return $"{definition.Name}: {FormatNumber(current)}{unit}{tail}.";
+        return $"{definition.Name}{label}: {FormatNumber(current)}{unit}{tail}.";
     }
 
     public static string UnitSuffix(SensorChannelUnit unit) => unit switch

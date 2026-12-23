@@ -53,4 +53,17 @@ public class SensorSchemaTests
         Assert.That(index, Is.Not.Null);
         Assert.That(index!.Properties.Select(p => p.Name), Does.Contain("TargetKey"));
     }
+
+    [Test]
+    public void SensorDefinition_MonitoredChannel_MapsToNullableColumn()
+    {
+        using var db = NewContext();
+        var entity = db.Model.FindEntityType(typeof(Discovery.Core.Entities.SensorDefinition));
+        var property = entity?.FindProperty("MonitoredChannel");
+
+        Assert.That(property, Is.Not.Null, "SensorDefinition.MonitoredChannel precisa estar mapeado no EF");
+        Assert.That(property!.GetColumnName(), Is.EqualTo("monitored_channel"));
+        Assert.That(property.GetMaxLength(), Is.EqualTo(100));
+        Assert.That(property.IsNullable, Is.True, "migração aditiva: null = sem override");
+    }
 }

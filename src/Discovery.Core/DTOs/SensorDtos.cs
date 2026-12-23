@@ -16,6 +16,21 @@ public class SensorChannelDto
     /// <summary>chart | gauge | badge | sparkline</summary>
     public string Display { get; set; } = "chart";
     public bool IsPrimary { get; set; }
+    /// <summary>
+    /// True quando o canal pode ser escolhido como métrica monitorada e o seu
+    /// valor numérico governa os limiares. Booleanos e canais apenas informativos
+    /// (total, janela, status HTTP, etc.) são false.
+    /// </summary>
+    public bool Thresholdable { get; set; }
+    /// <summary>Direção sugerida ao escolher este canal como métrica monitorada.</summary>
+    public SensorComparison DefaultComparison { get; set; }
+}
+
+/// <summary>Uma entrada do catálogo oficial de canais (um tipo built-in e seus canais).</summary>
+public class SensorChannelCatalogTypeDto
+{
+    public SensorType SensorType { get; set; }
+    public IReadOnlyList<SensorChannelDto> Channels { get; set; } = [];
 }
 
 /// <summary>Definição completa do sensor (CRUD e listagens).</summary>
@@ -60,6 +75,8 @@ public class SensorDefinitionDto
     public Guid? ScriptId { get; set; }
     public string? ScriptName { get; set; }
     public IReadOnlyList<SensorChannelDto> Channels { get; set; } = [];
+    /// <summary>Canal monitorado explícito (null = usa isPrimary legado ou o primário nativo).</summary>
+    public string? MonitoredChannel { get; set; }
     public string? ExtractorsJson { get; set; }
     public string? ExitCodeMapJson { get; set; }
     public string? ChartJson { get; set; }
@@ -139,6 +156,11 @@ public class SensorUpsertRequest
     public string? OptionsJson { get; set; }
     public Guid? ScriptId { get; set; }
     public IReadOnlyList<SensorChannelDto>? Channels { get; set; }
+    /// <summary>
+    /// Canal monitorado explícito. No PUT null (ou vazio) LIMPA o override e
+    /// volta a usar o isPrimary legado / o primário nativo do tipo.
+    /// </summary>
+    public string? MonitoredChannel { get; set; }
     public string? ExtractorsJson { get; set; }
     public string? ExitCodeMapJson { get; set; }
     public string? ChartJson { get; set; }
@@ -196,6 +218,7 @@ public class SensorItemDto
     public SensorComparison Comparison { get; set; }
 
     public IReadOnlyList<SensorChannelDto> Channels { get; set; } = [];
+    public string? MonitoredChannel { get; set; }
     public IReadOnlyDictionary<string, double> CurrentChannels { get; set; } = new Dictionary<string, double>();
     public string? PrimaryChannel { get; set; }
     public double? PrimaryValue { get; set; }

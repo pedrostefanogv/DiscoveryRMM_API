@@ -96,12 +96,11 @@ public class SensorChannelCatalogTests
     }
 
     /// <summary>
-    /// Canal declarado pelo usuário vence o catálogo embutido, para QUALQUER tipo — não só
-    /// Script. Antes só Script honrava ChannelsJson, então um canal primário declarado num
-    /// sensor nativo era descartado em silêncio pelo servidor.
+    /// Numa definição nativa a LISTA é sempre o catálogo oficial: ChannelsJson não a
+    /// substitui mais. Dele só se lê o isPrimary legado para escolher o canal efetivo.
     /// </summary>
     [Test]
-    public void DeclaredPrimaryChannel_WinsOverBuiltInCatalog_ForNativeType()
+    public void LegacyDeclaredPrimary_SelectsThePrimaryButKeepsOfficialCatalogList()
     {
         var definition = new SensorDefinition
         {
@@ -111,8 +110,12 @@ public class SensorChannelCatalogTests
         };
 
         var resolved = SensorChannelCatalog.Resolve(definition);
-        Assert.That(resolved, Has.Count.EqualTo(2), "canais declarados devem ser preservados");
+        Assert.That(resolved.Select(c => c.Key),
+            Is.EquivalentTo(SensorChannelCatalog.Resolve(new SensorDefinition { SensorType = SensorType.Ping }).Select(c => c.Key)),
+            "a lista oficial do catálogo continua sendo a única lista do tipo nativo");
+        Assert.That(resolved.Count(c => c.IsPrimary), Is.EqualTo(1));
         Assert.That(resolved.Single(c => c.IsPrimary).Key, Is.EqualTo("jitter_ms"));
+        Assert.That(SensorChannelCatalog.EffectiveChannel(definition), Is.EqualTo("jitter_ms"));
     }
 
     /// <summary>Sem canais declarados, o catálogo embutido continua sendo o padrão.</summary>

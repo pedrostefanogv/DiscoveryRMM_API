@@ -44,6 +44,7 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.OptionsJson).HasColumnName("options_json").HasColumnType("jsonb");
             entity.Property(s => s.ScriptId).HasColumnName("script_id");
             entity.Property(s => s.ChannelsJson).HasColumnName("channels_json").HasColumnType("jsonb");
+            entity.Property(s => s.MonitoredChannel).HasColumnName("monitored_channel").HasMaxLength(100);
             entity.Property(s => s.ExtractorsJson).HasColumnName("extractors_json").HasColumnType("jsonb");
             entity.Property(s => s.ExitCodeMapJson).HasColumnName("exit_code_map_json").HasColumnType("jsonb");
             entity.Property(s => s.ChartJson).HasColumnName("chart_json").HasColumnType("jsonb");
