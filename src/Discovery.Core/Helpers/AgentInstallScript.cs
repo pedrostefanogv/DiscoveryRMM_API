@@ -415,10 +415,10 @@ try {
     if ($hasEnrollment) {
         Write-InstallLog -Message ('Instalacao por convite (canal {0}). Servidor: {1}' -f $selectedChannel, $targetServerUrl)
         $payload = @{ rawToken = $rawToken; installerType = $selectedChannel } | ConvertTo-Json -Compress
-        Invoke-Download -Uri ($targetServerUrl + '/api/v1/deploy-tokens/download-installer') -OutFile $tempInstaller -Method 'POST' -Body $payload -MaxAttempts ($selectedRetryCount + 1) -TimeoutSec $selectedDownloadTimeoutSec -RetryIntervalSec $selectedRetryIntervalSec
+        Invoke-Download -Uri ($targetServerUrl + '{{DOWNLOAD_INSTALLER_PATH}}') -OutFile $tempInstaller -Method 'POST' -Body $payload -MaxAttempts ($selectedRetryCount + 1) -TimeoutSec $selectedDownloadTimeoutSec -RetryIntervalSec $selectedRetryIntervalSec
     } else {
         Write-InstallLog -Message ('Instalacao zero-touch (sem convite). Servidor: {0}' -f $targetServerUrl)
-        Invoke-Download -Uri ($targetServerUrl + '/api/v1/download/agent/generic') -OutFile $tempInstaller -MaxAttempts ($selectedRetryCount + 1) -TimeoutSec $selectedDownloadTimeoutSec -RetryIntervalSec $selectedRetryIntervalSec
+        Invoke-Download -Uri ($targetServerUrl + '{{GENERIC_INSTALLER_PATH}}') -OutFile $tempInstaller -MaxAttempts ($selectedRetryCount + 1) -TimeoutSec $selectedDownloadTimeoutSec -RetryIntervalSec $selectedRetryIntervalSec
     }
 
     try {
@@ -471,6 +471,8 @@ exit $exitCode
             ["VERBOSE_DEFAULT"] = settings.VerboseLog ? "$true" : "$false",
             ["SERVER_URL"] = EscapeSingleQuotes(normalizedServerUrl),
             ["SCRIPT_URL"] = EscapeSingleQuotes(normalizedServerUrl + InstallScriptPath),
+            ["DOWNLOAD_INSTALLER_PATH"] = EscapeSingleQuotes(DownloadInstallerPath),
+            ["GENERIC_INSTALLER_PATH"] = EscapeSingleQuotes(GenericInstallerPath),
         };
 
         return PlaceholderPattern.Replace(Template, match =>

@@ -233,4 +233,27 @@ public class AgentInstallScriptTests
         Assert.That(script, Does.Contain($"[string]$ServerUrl = '{ServerUrl}'"));
         Assert.That(script, Does.Not.Contain($"{ServerUrl}//api"));
     }
+
+    [Test]
+    public void Build_ResolvesPublicTokenRoutesFromConstants()
+    {
+        var script = AgentInstallScript.BuildPublic(ServerUrl);
+        var source = File.ReadAllText(AgentInstallScriptSourcePath());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(script, Does.Contain("$targetServerUrl + '" + AgentInstallScript.DownloadInstallerPath + "'"));
+            Assert.That(script, Does.Contain("$targetServerUrl + '" + AgentInstallScript.GenericInstallerPath + "'"));
+            Assert.That(script, Does.Not.Contain("{{"));
+            // O template privado não pode voltar a duplicar a rota em literal:
+            // os placeholders garantem que os constants sejam a fonte única.
+            Assert.That(source, Does.Contain("'{{DOWNLOAD_INSTALLER_PATH}}'"));
+            Assert.That(source, Does.Contain("'{{GENERIC_INSTALLER_PATH}}'"));
+            Assert.That(source, Does.Not.Contain("$targetServerUrl + '/api/v1/deploy-tokens/download-installer'"));
+            Assert.That(source, Does.Not.Contain("$targetServerUrl + '/api/v1/download/agent/generic'"));
+        });
+    }
+
+    private static string AgentInstallScriptSourcePath([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
+        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Discovery.Core", "Helpers", "AgentInstallScript.cs"));
 }

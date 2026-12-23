@@ -88,6 +88,84 @@ public class DeployTokenDeliveryControllerTests
     }
 
     [Test]
+    public void PublicTokenActions_HaveAllowAnonymous_ToBypassGlobalRequireUserAuth()
+    {
+        // O install.ps1 chama as duas rotas sem sessão de usuário. Sem
+        // [AllowAnonymous], o filtro global RequireUserAuthAttribute devolve
+        // 401 "Autenticação necessária." antes da validação do deploy token.
+        var expected = new Dictionary<string, string>
+        {
+            [nameof(DeployTokensController.DownloadInstaller)] = "download-installer",
+            [nameof(DeployTokensController.GetInstallerOptions)] = "installer-options",
+        };
+
+        Assert.That(typeof(DeployTokensController).GetCustomAttribute<AllowAnonymousAttribute>(), Is.Null,
+            "AllowAnonymous não pode ir na classe: as actions administrativas continuam protegidas");
+
+        foreach (var (actionName, template) in expected)
+        {
+            var method = typeof(DeployTokensController).GetMethod(actionName)!;
+
+            Assert.That(method.GetCustomAttribute<AllowAnonymousAttribute>(), Is.Not.Null,
+                $"{actionName} precisa de [AllowAnonymous] para o filtro global liberar o install.ps1");
+            Assert.That(method.GetCustomAttribute<HttpPostAttribute>()?.Template, Is.EqualTo(template), actionName);
+            Assert.That(method.GetCustomAttributes<RequirePermissionAttribute>(), Is.Empty,
+                "A autenticação destas rotas é feita pelo deploy token do corpo, não por sessão");
+        }
+    }
+
+    [Test]
+    public void AdministrativeDeployTokenActions_RemainProtected()
+    {
+        var protectedActions = new[]
+        {
+            nameof(DeployTokensController.GetAll),
+            nameof(DeployTokensController.Create),
+            nameof(DeployTokensController.CreateAndDownload),
+            nameof(DeployTokensController.Deliver),
+            nameof(DeployTokensController.Revoke),
+        };
+
+        foreach (var actionName in protectedActions)
+        {
+            var method = typeof(DeployTokensController).GetMethod(actionName)!;
+            Assert.That(method.GetCustomAttribute<AllowAnonymousAttribute>(), Is.Null,
+                $"{actionName} não pode ficar anônima");
+        }
+    }
+
+    [Test]
+    public async Task DownloadInstaller_WithInvalidToken_ReturnsTokenRejection_NotGlobalAuthMessage()
+    {
+        var controller = BuildController(new StubDeliveryService());
+
+        var result = await controller.DownloadInstaller(
+            new DownloadInstallerRequest { RawToken = "mdz_deploy_invalido", InstallerType = "online" },
+            CancellationToken.None);
+
+        var unauthorized = result as UnauthorizedObjectResult;
+        Assert.That(unauthorized, Is.Not.Null, "token inválido deve continuar retornando 401");
+
+        var body = System.Text.Json.JsonSerializer.Serialize(unauthorized!.Value,
+            new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        Assert.That(body, Does.Contain("Token inválido"), "a validação pelo deploy token continua obrigatória");
+        Assert.That(body, Does.Not.Contain("Autenticação necessária"),
+            "401 do filtro global não pode anteceder a validação do token");
+    }
+
+    [Test]
+    public async Task DownloadInstaller_WithBlankToken_ReturnsBadRequest()
+    {
+        var controller = BuildController(new StubDeliveryService());
+
+        var result = await controller.DownloadInstaller(
+            new DownloadInstallerRequest { RawToken = "  ", InstallerType = "online" },
+            CancellationToken.None);
+
+        Assert.That(result, Is.InstanceOf<BadRequestObjectResult>());
+    }
+
+    [Test]
     public void GetInstallScript_IsAnonymousPublicGet_AndReturnsPlainTextScript()
     {
         var method = typeof(AgentInstallController).GetMethod(nameof(AgentInstallController.GetInstallScript))!;
@@ -131,6 +209,35 @@ public class DeployTokenDeliveryControllerTests
         var status = result as ObjectResult;
         Assert.That(status, Is.Not.Null);
         Assert.That(status!.StatusCode, Is.EqualTo(503));
+    }
+
+    [Test]
+    public async Task GetInstallerOptions_PassesCancellationTokenToTokenValidation()
+    {
+        CancellationToken observed = default;
+        var deployTokenService = F02NullProxy<IDeployTokenService>.Create((method, args) =>
+        {
+            if (method.Name == nameof(IDeployTokenService.GetValidatedAsync))
+            {
+                observed = (CancellationToken)args![1]!;
+                return null; // deixa o proxy devolver Task<DeployToken?> com null
+            }
+            return null;
+        });
+        var controller = new DeployTokensController(
+            F02NullProxy<IMediator>.Create(),
+            deployTokenService,
+            F02NullProxy<IAgentPackageService>.Create(),
+            new StubDeliveryService(),
+            NullLogger<DeployTokensController>.Instance);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+
+        using var cts = new CancellationTokenSource();
+        var result = await controller.GetInstallerOptions(
+            new DownloadInstallerRequest { RawToken = "mdz_deploy_abc", InstallerType = "online" }, cts.Token);
+
+        Assert.That(result, Is.InstanceOf<UnauthorizedObjectResult>());
+        Assert.That(observed, Is.EqualTo(cts.Token));
     }
 
     private static DeployTokensController BuildController(StubDeliveryService delivery)

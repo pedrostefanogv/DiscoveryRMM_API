@@ -75,10 +75,10 @@ public class DeployTokenService : IDeployTokenService
         await _tokenRepo.RevokeAsync(tokenId);
     }
 
-    public async Task<DeployToken?> GetValidatedAsync(string rawToken)
+    public async Task<DeployToken?> GetValidatedAsync(string rawToken, CancellationToken cancellationToken = default)
     {
         var hash = HashToken(rawToken);
-        var token = await _tokenRepo.GetActiveByTokenHashAsync(hash, DateTime.UtcNow);
+        var token = await _tokenRepo.GetActiveByTokenHashAsync(hash, DateTime.UtcNow, cancellationToken);
         if (token is null)
             return null;
 

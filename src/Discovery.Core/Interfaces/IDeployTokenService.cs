@@ -11,7 +11,7 @@ public interface IDeployTokenService
     /// Validates raw token without consuming it and returns only active tokens
     /// (not revoked, not expired and not depleted).
     /// </summary>
-    Task<DeployToken?> GetValidatedAsync(string rawToken);
+    Task<DeployToken?> GetValidatedAsync(string rawToken, CancellationToken cancellationToken = default);
     /// <summary>
     /// Validates that rawToken matches the stored hash for the given token ID, without consuming the token.
     /// Returns the token if valid, null otherwise.

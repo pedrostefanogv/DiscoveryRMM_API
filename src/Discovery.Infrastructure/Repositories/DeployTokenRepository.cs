@@ -25,14 +25,14 @@ public class DeployTokenRepository : IDeployTokenRepository
             .SingleOrDefaultAsync(token => token.TokenHash == tokenHash);
     }
 
-    public async Task<DeployToken?> GetActiveByTokenHashAsync(string tokenHash, DateTime now)
+    public async Task<DeployToken?> GetActiveByTokenHashAsync(string tokenHash, DateTime now, CancellationToken cancellationToken = default)
     {
         return await _db.DeployTokens
             .AsNoTracking()
             .SingleOrDefaultAsync(token => token.TokenHash == tokenHash
                 && token.RevokedAt == null
                 && token.ExpiresAt > now
-                && (token.MaxUses == null || token.UsedCount < token.MaxUses));
+                && (token.MaxUses == null || token.UsedCount < token.MaxUses), cancellationToken);
     }
 
     public async Task<DeployToken> CreateAsync(DeployToken token)

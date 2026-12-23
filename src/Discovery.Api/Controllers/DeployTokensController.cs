@@ -6,6 +6,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;
@@ -109,6 +110,10 @@ public class DeployTokensController : ControllerBase
     /// installerType: "online" = bootstrap (minimal) installer, "offline" = portable ZIP package.
     /// Autenticado pelo próprio token (rota pública por design).
     /// </summary>
+    // [AllowAnonymous] obrigatório: o install.ps1 chama esta rota sem sessão
+    // de usuário; sem isto o filtro global RequireUserAuthAttribute devolve
+    // 401 "Autenticação necessária." antes de validar o deploy token.
+    [AllowAnonymous]
     [HttpPost("download-installer")]
     public async Task<IActionResult> DownloadInstaller([FromBody] DownloadInstallerRequest request, CancellationToken ct)
     {
@@ -116,7 +121,7 @@ public class DeployTokensController : ControllerBase
             return BadRequest(new { message = "Token é obrigatório." });
 
         // Validate token without consuming it (consumption happens later when the agent uses it)
-        var token = await _deployTokenService.GetValidatedAsync(request.RawToken);
+        var token = await _deployTokenService.GetValidatedAsync(request.RawToken, ct);
         if (token is null)
             return Unauthorized(new { message = "Token inválido, expirado, revogado ou sem usos disponíveis." });
 
@@ -153,13 +158,15 @@ public class DeployTokensController : ControllerBase
     /// Used by the frontend to determine which installer types are available.
     /// Autenticado pelo próprio token (rota pública por design).
     /// </summary>
+    // Também é pública por token (mesmo contrato do download-installer).
+    [AllowAnonymous]
     [HttpPost("installer-options")]
-    public async Task<IActionResult> GetInstallerOptions([FromBody] DownloadInstallerRequest request)
+    public async Task<IActionResult> GetInstallerOptions([FromBody] DownloadInstallerRequest request, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.RawToken))
             return BadRequest(new { message = "Token é obrigatório." });
 
-        var token = await _deployTokenService.GetValidatedAsync(request.RawToken);
+        var token = await _deployTokenService.GetValidatedAsync(request.RawToken, ct);
         if (token is null)
             return Unauthorized(new { message = "Token inválido, expirado, revogado ou sem usos disponíveis." });
 

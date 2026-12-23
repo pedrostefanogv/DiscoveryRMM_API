@@ -283,7 +283,7 @@ public class DeployTokenDeliveryServiceTests
             throw new InvalidOperationException("Delivery must not consume the token.");
         }
 
-        public Task<DeployToken?> GetValidatedAsync(string rawToken) => throw new NotSupportedException();
+        public Task<DeployToken?> GetValidatedAsync(string rawToken, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task RevokeTokenAsync(Guid tokenId) => throw new NotSupportedException();
         public Task<(DeployToken Token, string RawToken)> CreateTokenAsync(Guid clientId, Guid siteId, string? description, int? expiresInHours = null, bool multiUse = false) => throw new NotSupportedException();
         public Task<(DeployToken Token, string RawToken)> CreateZeroTouchTokenAsync(Guid clientId, Guid siteId) => throw new NotSupportedException();
@@ -301,7 +301,7 @@ public class DeployTokenDeliveryServiceTests
         }
 
         public Task<DeployToken?> GetByTokenHashAsync(string tokenHash) => throw new NotSupportedException();
-        public Task<DeployToken?> GetActiveByTokenHashAsync(string tokenHash, DateTime now) => throw new NotSupportedException();
+        public Task<DeployToken?> GetActiveByTokenHashAsync(string tokenHash, DateTime now, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<DeployToken> CreateAsync(DeployToken token) => throw new NotSupportedException();
         public Task<DeployToken?> TryUseByTokenHashAsync(string tokenHash, DateTime now) => throw new NotSupportedException();
         public Task RevokeAsync(Guid id) => throw new NotSupportedException();
