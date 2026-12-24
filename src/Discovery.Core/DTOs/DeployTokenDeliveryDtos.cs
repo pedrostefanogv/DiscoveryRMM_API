@@ -55,3 +55,42 @@ public sealed record DeployTokenDeliveryDto(
     string ScriptSha256,
     DeployScriptSettings Defaults,
     DeployScriptLimitsDto Limits);
+
+/// <summary>
+/// Requisição de POST /api/v1/deploy-tokens/{id}/send-email.
+/// Permite enviar o convite de provisionamento (URL do instalador + anexo .dagent
+/// e/ou link/código de registro e/ou comando PowerShell) usando a configuração SMTP
+/// efetiva do escopo do token. Suporta múltiplos destinatários quando o token é multiuso.
+/// </summary>
+public sealed class SendDeployTokenEmailRequestDto
+{
+    public string? RawToken { get; set; }
+    public string? RecipientEmail { get; set; }
+    public IReadOnlyList<string>? Recipients { get; set; }
+    public string? RecipientName { get; set; }
+    public string? CustomMessage { get; set; }
+    public bool AttachDagentFile { get; set; } = true;
+    public bool IncludeDeepLink { get; set; } = true;
+    public bool IncludeInstallCommand { get; set; } = false;
+    public DeployTokenDeliverySettings? Settings { get; set; }
+}
+
+/// <summary>Resultado individual de envio de convite para um destinatário.</summary>
+public sealed record SendDeployTokenEmailItemResultDto(
+    string RecipientEmail,
+    bool Sent,
+    string? Transport,
+    string? MessageId,
+    string? FallbackReason,
+    string? Error,
+    string Message);
+
+/// <summary>Resultado consolidado do envio de convite por e-mail.</summary>
+public sealed record SendDeployTokenEmailResponseDto(
+    int TotalRequested,
+    int SentCount,
+    int FiledropCount,
+    int FailedCount,
+    bool AllSucceeded,
+    string Message,
+    IReadOnlyList<SendDeployTokenEmailItemResultDto> Results);

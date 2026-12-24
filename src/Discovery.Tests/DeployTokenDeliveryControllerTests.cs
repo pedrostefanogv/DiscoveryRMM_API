@@ -123,6 +123,7 @@ public class DeployTokenDeliveryControllerTests
             nameof(DeployTokensController.Create),
             nameof(DeployTokensController.CreateAndDownload),
             nameof(DeployTokensController.Deliver),
+            nameof(DeployTokensController.SendEmail),
             nameof(DeployTokensController.Revoke),
         };
 
@@ -132,6 +133,53 @@ public class DeployTokenDeliveryControllerTests
             Assert.That(method.GetCustomAttribute<AllowAnonymousAttribute>(), Is.Null,
                 $"{actionName} não pode ficar anônima");
         }
+    }
+
+    [Test]
+    public async Task SendEmail_DelegatesToDeliveryService_AndSetsNoStoreHeaders()
+    {
+        var id = Guid.NewGuid();
+        var responseDto = new SendDeployTokenEmailResponseDto(
+            TotalRequested: 1,
+            SentCount: 1,
+            FiledropCount: 0,
+            FailedCount: 0,
+            AllSucceeded: true,
+            Message: "Convite enviado por e-mail para user@example.com.",
+            Results:
+            [
+                new SendDeployTokenEmailItemResultDto("user@example.com", true, "smtp", "msg-1", null, null, "Convite enviado por e-mail para user@example.com.")
+            ]);
+
+        var delivery = new StubDeliveryService
+        {
+            SendEmailResult = Result<SendDeployTokenEmailResponseDto>.Success(responseDto),
+        };
+        var controller = BuildController(delivery);
+        var req = new SendDeployTokenEmailRequestDto { RawToken = "raw", RecipientEmail = "user@example.com" };
+
+        var actionResult = await controller.SendEmail(id, req, CancellationToken.None);
+
+        var ok = actionResult as OkObjectResult;
+        Assert.That(ok, Is.Not.Null);
+        Assert.That(ok!.Value, Is.SameAs(responseDto));
+        Assert.That(delivery.LastId, Is.EqualTo(id));
+        Assert.That(delivery.LastEmailRequest, Is.SameAs(req));
+        Assert.That(controller.Response.Headers.CacheControl.ToString(), Is.EqualTo("no-store"));
+    }
+
+    [Test]
+    public void SendEmail_UsesAuthenticatedPostRoute_AndRequiresDeploymentCreate()
+    {
+        var method = typeof(DeployTokensController).GetMethod(nameof(DeployTokensController.SendEmail))!;
+
+        var post = method.GetCustomAttribute<HttpPostAttribute>();
+        Assert.That(post, Is.Not.Null);
+        Assert.That(post!.Template, Is.EqualTo("{id:guid}/send-email"));
+
+        var permissions = method.GetCustomAttributes<RequirePermissionAttribute>().ToArray();
+        Assert.That(permissions, Has.Length.EqualTo(1));
+        Assert.That(method.GetCustomAttributes<AllowAnonymousAttribute>().Any(), Is.False);
     }
 
     [Test]
@@ -270,10 +318,13 @@ public class DeployTokenDeliveryControllerTests
     {
         public const string PublicScript = "# public script sem segredo";
         public Result<DeployTokenDeliveryDto> Result { get; set; } = Result<DeployTokenDeliveryDto>.Failure(Error.NotFound("nao configurado"));
+        public Result<SendDeployTokenEmailResponseDto> SendEmailResult { get; set; } = Result<SendDeployTokenEmailResponseDto>.Failure(Error.NotFound("nao configurado"));
         public Guid LastId { get; private set; }
         public string? LastRawToken { get; private set; }
         public DeployTokenDeliverySettings? LastSettings { get; private set; }
+        public SendDeployTokenEmailRequestDto? LastEmailRequest { get; private set; }
         public Exception? DeliverException { get; set; }
+        public Exception? SendEmailException { get; set; }
         public Exception? PublicScriptException { get; set; }
 
         public Task<Result<DeployTokenDeliveryDto>> DeliverAsync(Guid tokenId, string? rawToken,
@@ -284,6 +335,15 @@ public class DeployTokenDeliveryControllerTests
             LastRawToken = rawToken;
             LastSettings = settings;
             return Task.FromResult(Result);
+        }
+
+        public Task<Result<SendDeployTokenEmailResponseDto>> SendInviteEmailAsync(Guid tokenId,
+            SendDeployTokenEmailRequestDto request, CancellationToken ct = default)
+        {
+            if (SendEmailException is not null) throw SendEmailException;
+            LastId = tokenId;
+            LastEmailRequest = request;
+            return Task.FromResult(SendEmailResult);
         }
 
         public string BuildPublicInstallScript()

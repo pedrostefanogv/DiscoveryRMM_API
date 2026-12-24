@@ -97,6 +97,29 @@ public class DeployTokensController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Envia o convite de provisionamento por e-mail (URL do instalador + anexo .dagent
+    /// e/ou link/código de registro e/ou comando PowerShell) usando o SMTP efetivo do
+    /// site/cliente/servidor. NÃO consome o token e NÃO persiste o segredo no banco.
+    /// </summary>
+    [HttpPost("{id:guid}/send-email")]
+    [RequirePermission(ResourceType.Deployment, ActionType.Create, ScopeSource.Global)]
+    public async Task<IActionResult> SendEmail(Guid id, [FromBody] SendDeployTokenEmailRequestDto request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _deployTokenDeliveryService.SendInviteEmailAsync(id, request, ct);
+            Response.Headers.CacheControl = "no-store";
+            Response.Headers.Pragma = "no-cache";
+            return result.ToActionResult();
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogError(ex, "Failed to send deploy token invite email for tokenId={TokenId}", id);
+            return StatusCode(503, new { message = "Envio do convite por e-mail indisponível temporariamente. Verifique a URL pública do servidor." });
+        }
+    }
+
     [HttpDelete("{id:guid}")]
     [RequirePermission(ResourceType.Deployment, ActionType.Delete, ScopeSource.Global)]
     public async Task<IActionResult> Revoke(Guid id)

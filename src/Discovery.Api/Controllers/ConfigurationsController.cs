@@ -1089,6 +1089,23 @@ public class ConfigurationsController(
                 ["link.expiresAt"] = "21/12/2026 18:00"
             }
         ),
+        "deploy-invite" => (
+            new EmailTemplate(
+                "Convite de instalação do agente ({{scope.label}}) — {{brand.applicationName}}",
+                "<p>Olá <strong>{{recipient.name}}</strong>,</p><p>Você recebeu um convite para instalar e registrar o agente <strong>{{brand.applicationName}}</strong> no ambiente <strong>{{scope.label}}</strong>.</p><h3 style=\"margin:16px 0 8px 0;font-size:15px;\">1. Baixe e instale o agente</h3><p><a href=\"{{installer.downloadUrl}}\" style=\"display:inline-block;padding:10px 18px;background:{{brand.primaryColor}};color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;\">Baixar instalador do agente</a></p><h3 style=\"margin:16px 0 8px 0;font-size:15px;\">2. Registre o agente com este convite</h3><p>Salve e abra o arquivo anexo <code>{{invite.fileName}}</code> ou utilize o código de inscrição abaixo:</p><pre style=\"padding:10px;background:#f6f8fa;border:1px solid #d1d9e0;border-radius:6px;font-family:Consolas,Menlo,monospace;font-size:12px;\">{{invite.enrollmentCode}}</pre><p style=\"font-size:12px;color:#59636e;\"><strong>Tipo:</strong> {{invite.usageMode}} &middot; <strong>Válido até:</strong> {{invite.expiresAt}}</p>",
+                "Olá {{recipient.name}}, instale o agente em {{installer.downloadUrl}} e abra o anexo {{invite.fileName}} ou use o código {{invite.enrollmentCode}}."),
+            new Dictionary<string, object?>
+            {
+                ["recipient.name"] = "Carlos Pereira",
+                ["scope.label"] = "Empresa Exemplo / Matriz",
+                ["brand.applicationName"] = brandName,
+                ["installer.downloadUrl"] = "https://rmm.exemplo.com/api/v1/download/agent/generic",
+                ["invite.fileName"] = "discovery-agent.dagent",
+                ["invite.enrollmentCode"] = "mdz_deploy_exemplo@rmm.exemplo.com",
+                ["invite.usageMode"] = "Uso único",
+                ["invite.expiresAt"] = "25/12/2026 18:00 UTC"
+            }
+        ),
         _ => (
             new EmailTemplate(
                 "[Chamado #{{ticket.number}}] Novo chamado aberto: {{ticket.title}}",

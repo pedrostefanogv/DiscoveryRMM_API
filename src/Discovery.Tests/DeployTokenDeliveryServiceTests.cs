@@ -1,9 +1,12 @@
+using System.Text;
 using Discovery.Core.Cqrs;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Services;
+using Discovery.Infrastructure.Services.Email;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -245,12 +248,222 @@ public class DeployTokenDeliveryServiceTests
         });
     }
 
+    [Test]
+    public async Task SendInviteEmailAsync_ValidSingleUse_SendsWithDagentAttachmentDownloadUrlAndRedactedOutbox()
+    {
+        var token = NewToken();
+        var tokenService = new StubDeployTokenService { OnGetValidatedById = (id, raw) => id == TokenId && raw == RawToken ? token : null };
+        var emailSender = new StubEmailSender();
+        var settingsResolver = new StubEmailSettingsResolver();
+        var outbox = new StubEmailOutboxService();
+        var logger = new CapturingLogger<DeployTokenDeliveryService>();
+
+        var service = CreateService(
+            tokenService,
+            new StubDeployTokenRepository { ById = token },
+            logger,
+            emailSender: emailSender,
+            emailSettingsResolver: settingsResolver,
+            emailTemplateRenderer: new EmailTemplateRenderer(),
+            emailOutboxService: outbox);
+
+        var result = await service.SendInviteEmailAsync(TokenId, new SendDeployTokenEmailRequestDto
+        {
+            RawToken = RawToken,
+            RecipientEmail = "tecnico@cliente.com.br",
+            RecipientName = "Carlos",
+            CustomMessage = "Instalar no notebook da recepção.",
+            AttachDagentFile = true,
+            IncludeDeepLink = true,
+            IncludeInstallCommand = true,
+        });
+
+        Assert.That(result.IsSuccess, Is.True, string.Join(" | ", result.Errors.Select(e => e.Message)));
+        var dto = result.Value!;
+        var expectedCode = $"{RawToken}@rmm.example.com:8443";
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dto.TotalRequested, Is.EqualTo(1));
+            Assert.That(dto.SentCount, Is.EqualTo(1));
+            Assert.That(dto.FiledropCount, Is.EqualTo(0));
+            Assert.That(dto.FailedCount, Is.EqualTo(0));
+            Assert.That(dto.AllSucceeded, Is.True);
+            Assert.That(tokenService.TryUseCalls, Is.EqualTo(0), "envio por e-mail não pode consumir o token");
+            Assert.That(settingsResolver.ResolvedSiteId, Is.EqualTo(token.SiteId));
+        });
+
+        Assert.That(emailSender.SentMessages, Has.Count.EqualTo(1));
+        var sent = emailSender.SentMessages[0];
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent.To, Is.EqualTo("tecnico@cliente.com.br"));
+            Assert.That(sent.HtmlBody, Does.Contain("https://rmm.example.com:8443/api/v1/download/agent/generic"));
+            Assert.That(sent.HtmlBody, Does.Contain(expectedCode));
+            Assert.That(sent.HtmlBody, Does.Contain("discovery-agent://enroll?v=1&amp;code="));
+            Assert.That(sent.HtmlBody, Does.Contain("Instalar no notebook da recep"));
+            Assert.That(sent.HtmlBody, Does.Contain("install.ps1"));
+            Assert.That(sent.Attachments, Is.Not.Null);
+            Assert.That(sent.Attachments!, Has.Count.EqualTo(1));
+            Assert.That(sent.Attachments![0].FileName, Is.EqualTo("discovery-agent.dagent"));
+            Assert.That(Encoding.UTF8.GetString(sent.Attachments![0].Content), Is.EqualTo(expectedCode));
+        });
+
+        // Outbox audit MUST NOT persist the rawToken, enrollmentCode or deepLink
+        Assert.That(outbox.RecordedMessages, Has.Count.EqualTo(1));
+        var recorded = outbox.RecordedMessages[0];
+        Assert.Multiple(() =>
+        {
+            Assert.That(recorded.HtmlBody, Is.Null);
+            Assert.That(recorded.TextBody, Does.Not.Contain(RawToken));
+            Assert.That(recorded.TextBody, Does.Not.Contain(expectedCode));
+            Assert.That(recorded.TextBody, Does.Not.Contain("discovery-agent://enroll"));
+            Assert.That(recorded.TextBody, Does.Contain(token.TokenPrefix));
+        });
+
+        // Logs MUST NOT contain secrets
+        var allLogs = string.Join("\n", logger.Messages);
+        Assert.Multiple(() =>
+        {
+            Assert.That(allLogs, Does.Not.Contain(RawToken));
+            Assert.That(allLogs, Does.Not.Contain(expectedCode));
+            Assert.That(allLogs, Does.Not.Contain("discovery-agent://enroll"));
+        });
+    }
+
+    [Test]
+    public async Task SendInviteEmailAsync_SingleUseTokenWithMultipleRecipients_ReturnsValidationError()
+    {
+        var token = NewToken(); // MaxUses = 1
+        var tokenService = new StubDeployTokenService { OnGetValidatedById = (_, _) => token };
+        var emailSender = new StubEmailSender();
+        var service = CreateService(tokenService, new StubDeployTokenRepository { ById = token },
+            emailSender: emailSender, emailSettingsResolver: new StubEmailSettingsResolver());
+
+        var result = await service.SendInviteEmailAsync(TokenId, new SendDeployTokenEmailRequestDto
+        {
+            RawToken = RawToken,
+            Recipients = ["a@cliente.com", "b@cliente.com"],
+        });
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Errors.Any(e => e.Code == "Validation" && e.Field == "recipients"), Is.True);
+        Assert.That(emailSender.SentMessages, Is.Empty);
+    }
+
+    [Test]
+    public async Task SendInviteEmailAsync_MultiUseTokenWithMultipleRecipients_DeduplicatesAndSendsToAll()
+    {
+        var token = NewToken();
+        token.MaxUses = null; // multiuso
+        var tokenService = new StubDeployTokenService { OnGetValidatedById = (_, _) => token };
+        var emailSender = new StubEmailSender();
+        var service = CreateService(tokenService, new StubDeployTokenRepository { ById = token },
+            emailSender: emailSender, emailSettingsResolver: new StubEmailSettingsResolver(),
+            emailTemplateRenderer: new EmailTemplateRenderer());
+
+        var result = await service.SendInviteEmailAsync(TokenId, new SendDeployTokenEmailRequestDto
+        {
+            RawToken = RawToken,
+            Recipients = ["a@cliente.com", "b@cliente.com", "A@CLIENTE.COM"],
+            AttachDagentFile = false,
+            IncludeDeepLink = true,
+        });
+
+        Assert.That(result.IsSuccess, Is.True);
+        var dto = result.Value!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(dto.TotalRequested, Is.EqualTo(2));
+            Assert.That(dto.SentCount, Is.EqualTo(2));
+            Assert.That(dto.AllSucceeded, Is.True);
+            Assert.That(emailSender.SentMessages, Has.Count.EqualTo(2));
+            Assert.That(emailSender.SentMessages[0].Attachments, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task SendInviteEmailAsync_InvalidRecipientOrCrlf_RejectsBeforeSending()
+    {
+        var token = NewToken();
+        token.MaxUses = null;
+        var tokenService = new StubDeployTokenService { OnGetValidatedById = (_, _) => token };
+        var emailSender = new StubEmailSender();
+        var service = CreateService(tokenService, new StubDeployTokenRepository { ById = token },
+            emailSender: emailSender, emailSettingsResolver: new StubEmailSettingsResolver());
+
+        var result = await service.SendInviteEmailAsync(TokenId, new SendDeployTokenEmailRequestDto
+        {
+            RawToken = RawToken,
+            Recipients = ["valido@cliente.com", "invalido\r\nBcc:evil@x.com"],
+        });
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Errors.Any(e => e.Code == "Validation" && e.Field == "recipients"), Is.True);
+        Assert.That(emailSender.SentMessages, Is.Empty);
+    }
+
+    [Test]
+    public async Task SendInviteEmailAsync_NoRegistrationArtifactSelected_ReturnsValidationError()
+    {
+        var token = NewToken();
+        var tokenService = new StubDeployTokenService { OnGetValidatedById = (_, _) => token };
+        var emailSender = new StubEmailSender();
+        var service = CreateService(tokenService, new StubDeployTokenRepository { ById = token },
+            emailSender: emailSender, emailSettingsResolver: new StubEmailSettingsResolver());
+
+        var result = await service.SendInviteEmailAsync(TokenId, new SendDeployTokenEmailRequestDto
+        {
+            RawToken = RawToken,
+            RecipientEmail = "a@cliente.com",
+            AttachDagentFile = false,
+            IncludeDeepLink = false,
+            IncludeInstallCommand = false,
+        });
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Errors.Any(e => e.Code == "Validation" && e.Field == "options"), Is.True);
+        Assert.That(emailSender.SentMessages, Is.Empty);
+    }
+
+    [Test]
+    public async Task SendInviteEmailAsync_FiledropTransport_ReportsFiledropCount()
+    {
+        var token = NewToken();
+        var tokenService = new StubDeployTokenService { OnGetValidatedById = (_, _) => token };
+        var emailSender = new StubEmailSender
+        {
+            NextResult = new EmailSendResult(true, FileDropEmailSender.TransportName, "drop-1", null, false, "envio de e-mail desabilitado"),
+        };
+        var service = CreateService(tokenService, new StubDeployTokenRepository { ById = token },
+            emailSender: emailSender, emailSettingsResolver: new StubEmailSettingsResolver());
+
+        var result = await service.SendInviteEmailAsync(TokenId, new SendDeployTokenEmailRequestDto
+        {
+            RawToken = RawToken,
+            RecipientEmail = "a@cliente.com",
+        });
+
+        Assert.That(result.IsSuccess, Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Value!.SentCount, Is.EqualTo(0));
+            Assert.That(result.Value.FiledropCount, Is.EqualTo(1));
+            Assert.That(result.Value.AllSucceeded, Is.True);
+            Assert.That(result.Value.Results[0].Transport, Is.EqualTo(FileDropEmailSender.TransportName));
+        });
+    }
+
     private static DeployTokenDeliveryService CreateService(
         StubDeployTokenService tokenService,
         StubDeployTokenRepository repo,
         CapturingLogger<DeployTokenDeliveryService>? logger = null,
         string? server = "rmm.example.com:8443",
-        string? scheme = "https")
+        string? scheme = "https",
+        IEmailSender? emailSender = null,
+        IEmailSettingsResolver? emailSettingsResolver = null,
+        IEmailTemplateRenderer? emailTemplateRenderer = null,
+        IEmailOutboxService? emailOutboxService = null)
     {
         var values = new Dictionary<string, string?>();
         if (server is not null) values["AgentPackage:PublicApiServer"] = server;
@@ -262,7 +475,55 @@ public class DeployTokenDeliveryServiceTests
             repo,
             new StubServerConfigurationRepository(InstanceId),
             configuration,
-            logger ?? new CapturingLogger<DeployTokenDeliveryService>());
+            logger ?? new CapturingLogger<DeployTokenDeliveryService>(),
+            emailSender,
+            emailSettingsResolver,
+            emailTemplateRenderer,
+            emailOutboxService);
+    }
+
+    private sealed class StubEmailSender : IEmailSender
+    {
+        public List<EmailMessage> SentMessages { get; } = [];
+        public EmailSendResult NextResult { get; set; } = new(true, SmtpEmailSender.TransportName, "msg-1", null, false);
+
+        public Task<EmailSendResult> SendAsync(EmailMessage message, EmailSettings settings, CancellationToken ct = default)
+        {
+            SentMessages.Add(message);
+            return Task.FromResult(NextResult);
+        }
+    }
+
+    private sealed class StubEmailSettingsResolver : IEmailSettingsResolver
+    {
+        public Guid? ResolvedSiteId { get; private set; }
+        public EmailSettings Settings { get; set; } = EmailSettings.Default with { Enabled = true, Host = "smtp.example.com", FromAddress = "noreply@example.com" };
+
+        public Task<EmailSettings> ResolveServerAsync(CancellationToken ct = default) => Task.FromResult(Settings);
+        public Task<EmailSettings> ResolveForClientAsync(Guid clientId, CancellationToken ct = default) => Task.FromResult(Settings);
+        public Task<EmailSettings> ResolveForSiteAsync(Guid siteId, CancellationToken ct = default)
+        {
+            ResolvedSiteId = siteId;
+            return Task.FromResult(Settings);
+        }
+    }
+
+    private sealed class StubEmailOutboxService : IEmailOutboxService
+    {
+        public List<EmailMessage> RecordedMessages { get; } = [];
+
+        public Task<EmailOutboxMessage> EnqueueAsync(EmailMessage message, Guid? clientId = null, Guid? siteId = null, string? source = null, int maxAttempts = 5, CancellationToken ct = default)
+            => throw new NotSupportedException("Deploy invite must not be enqueued with secrets.");
+
+        public Task<EmailOutboxMessage> RecordImmediateResultAsync(EmailMessage message, EmailSendResult result, Guid? clientId = null, Guid? siteId = null, string? source = null, CancellationToken ct = default)
+        {
+            RecordedMessages.Add(message);
+            return Task.FromResult(new EmailOutboxMessage { Id = Guid.NewGuid(), ToAddress = message.To, Subject = message.Subject });
+        }
+
+        public Task<int> ProcessDueBatchAsync(int batchSize = 20, CancellationToken ct = default) => Task.FromResult(0);
+        public Task<EmailOutboxHistoryResponse> ListHistoryAsync(int take = 50, string? status = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<EmailOutboxMessage?> RetryAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class StubDeployTokenService : IDeployTokenService
