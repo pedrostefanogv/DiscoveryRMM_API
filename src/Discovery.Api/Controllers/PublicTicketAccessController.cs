@@ -4,10 +4,10 @@ using Asp.Versioning;
 using Discovery.Core.Cqrs.Tickets.Commands;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Data;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -22,11 +22,10 @@ public sealed class PublicTicketAccessController(
     ITicketAccessLinkService linkService,
     ITicketCommandService ticketCommandService,
     IAttachmentService attachmentService,
-    IDataProtectionProvider dataProtectionProvider,
+    ISecretProtector secretProtector,
     IMediator mediator) : ControllerBase
 {
     private const string UnlockCookiePrefix = "rmm_tkt_unlock_";
-    private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector("Discovery.TicketAccessLink.Unlock.v1");
 
     public sealed record OtpVerifyRequest(string Code);
     public sealed record PublicCommentRequest(string Content);
@@ -85,7 +84,7 @@ public sealed class PublicTicketAccessController(
         if (link is null)
             return NotFound();
 
-        var cookieValue = _protector.Protect($"{link.Id}:{DateTimeOffset.UtcNow.AddHours(12):O}");
+        var cookieValue = secretProtector.Protect($"tkt_unlock:{link.Id}:{DateTimeOffset.UtcNow.AddHours(12):O}");
         Response.Cookies.Append(
             UnlockCookiePrefix + link.Id.ToString("N"),
             cookieValue,
@@ -310,11 +309,14 @@ public sealed class PublicTicketAccessController(
 
         try
         {
-            var payload = _protector.Unprotect(raw);
-            var sep = payload.IndexOf(':');
+            var payload = secretProtector.Unprotect(raw);
+            if (!payload.StartsWith("tkt_unlock:", StringComparison.Ordinal))
+                return false;
+            var rest = payload["tkt_unlock:".Length..];
+            var sep = rest.IndexOf(':');
             if (sep <= 0) return false;
-            var idPart = payload[..sep];
-            var expPart = payload[(sep + 1)..];
+            var idPart = rest[..sep];
+            var expPart = rest[(sep + 1)..];
             return string.Equals(idPart, link.Id.ToString(), StringComparison.OrdinalIgnoreCase)
                 && DateTimeOffset.TryParse(expPart, out var exp)
                 && exp > DateTimeOffset.UtcNow;
