@@ -450,13 +450,49 @@ public sealed class TicketEmailSettingsController(
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(portalOptions.Value.BaseUrl))
-            return (portalOptions.Value.BaseUrl.Trim().TrimEnd('/'), "portal_config");
+        var requestOrigin = ResolveRequestPublicOrigin();
+        var configuredPortalBase = portalOptions.Value.BaseUrl?.Trim().TrimEnd('/');
 
-        if (Request.Host.HasValue)
-            return ($"{Request.Scheme}://{Request.Host.Value}", "request_origin");
+        if (!string.IsNullOrWhiteSpace(configuredPortalBase) && !IsLocalhostUrl(configuredPortalBase))
+            return (configuredPortalBase, "portal_config");
+
+        if (!string.IsNullOrWhiteSpace(requestOrigin))
+            return (requestOrigin, "request_origin");
+
+        if (!string.IsNullOrWhiteSpace(configuredPortalBase))
+            return (configuredPortalBase, "portal_config");
 
         return (null, "none");
+    }
+
+    private string? ResolveRequestPublicOrigin()
+    {
+        var origin = Request.Headers.Origin.FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(origin)
+            && Uri.TryCreate(origin.Trim(), UriKind.Absolute, out var originUri)
+            && (originUri.Scheme is "http" or "https"))
+        {
+            return originUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+        }
+
+        if (Request.Host.HasValue)
+        {
+            var scheme = Request.Headers["X-Forwarded-Proto"].FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(scheme))
+                scheme = Request.Scheme;
+            return $"{scheme}://{Request.Host.Value}".TrimEnd('/');
+        }
+
+        return null;
+    }
+
+    private static bool IsLocalhostUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+        return uri.IsLoopback
+            || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || uri.Host == "127.0.0.1";
     }
 
     private static object BuildPrimaryEmailSummary(EmailSettings primary) => new
