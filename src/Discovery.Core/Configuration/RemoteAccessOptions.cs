@@ -129,7 +129,12 @@ public class RemoteAccessProxyOptions
 public class RemoteAccessQualityOptions
 {
     public string DefaultProfile { get; set; } = "high";
-    public bool AdaptiveEnabled { get; set; } = true;
+    /// <summary>
+    /// Desabilitado por padrão: a adaptação automática de qualidade (10–90%) é
+    /// conduzida diretamente no agente pelo QualityManager (CPU/encodeMs + rede
+    /// WebRTC/NATS). Ativar o loop legado na API causaria comandos concorrentes.
+    /// </summary>
+    public bool AdaptiveEnabled { get; set; } = false;
     public int AdaptiveIntervalSeconds { get; set; } = 5;
     public int AdaptiveHysteresisSeconds { get; set; } = 15;
     public int MinFps { get; set; } = 5;

@@ -28,7 +28,12 @@ public sealed record StartRemoteSessionCommand(
     string? RunAsUsername = null,
     string? RunAsDomain = null,
     string? RunAsPassword = null,
-    bool? RunAsElevate = null
+    bool? RunAsElevate = null,
+    bool? Auto = null,
+    int? ImageQuality = null,
+    int? MaxFps = null,
+    string? BandwidthMode = null,
+    int? BandwidthMaxKbps = null
 ) : ICommand<Result<RemoteSessionResponseDto>>;
 
 public sealed record StopRemoteSessionCommand(

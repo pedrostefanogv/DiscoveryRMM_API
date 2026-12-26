@@ -28,11 +28,23 @@ internal static class RemoteSessionPayloadValidator
     /// <summary>Campos numéricos (kbps) da política de teto de banda.</summary>
     private static readonly string[] BandwidthKbpsFields =
     [
-        "ceilingKbps", "autoMinKbps", "autoMaxKbps", "autoStepKbps", "serverMaxKbps"
+        "ceilingKbps", "autoMinKbps", "autoMaxKbps", "autoStepKbps", "serverMaxKbps", "userAutoCapKbps"
     ];
 
     /// <summary>Esquemas aceitos em URLs de servidor ICE.</summary>
     private static readonly string[] IceUrlPrefixes = ["stun:", "turn:", "turns:"];
+
+    /// <summary>Modos aceitos de codec de vídeo no bloco "video".</summary>
+    private static readonly HashSet<string> VideoCodecModes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "auto", "h264", "av1", "tiles"
+    };
+
+    /// <summary>Campos booleanos aceitos no bloco "video".</summary>
+    private static readonly string[] VideoBooleanFields =
+    [
+        "hardwareEncodeEnabled", "openH264FallbackEnabled", "natsHardwareVideoEnabled", "h264Enabled"
+    ];
 
     /// <summary>Timeouts (segundos) do bloco webrtc.</summary>
     private static readonly string[] WebRtcTimeoutFields =
@@ -312,6 +324,53 @@ internal static class RemoteSessionPayloadValidator
             {
                 validationError = "field 'webrtc.h264Enabled' must be boolean.";
                 return false;
+            }
+        }
+
+        // Bloco "video" compartilhado entre WebRTC e NATS (opcional, aditivo):
+        // { codecMode, hardwareEncodeEnabled, openH264FallbackEnabled,
+        //   natsHardwareVideoEnabled, playoutDelayMaxMs, h264Enabled? }.
+        // Validado aqui e preservado intacto no payload normalizado junto com
+        // a compatibilidade legada de webrtc.h264Enabled.
+        if (payload.TryGetProperty("video", out var video) && video.ValueKind != JsonValueKind.Null)
+        {
+            if (video.ValueKind != JsonValueKind.Object)
+            {
+                validationError = "field 'video' must be an object or null.";
+                return false;
+            }
+
+            if (video.TryGetProperty("codecMode", out var codecMode) && codecMode.ValueKind != JsonValueKind.Null)
+            {
+                if (codecMode.ValueKind != JsonValueKind.String
+                    || !PayloadJsonHelpers.TryReadString(codecMode, out var codecModeText)
+                    || !VideoCodecModes.Contains(codecModeText))
+                {
+                    validationError = "field 'video.codecMode' must be one of: auto, h264, av1, tiles.";
+                    return false;
+                }
+            }
+
+            foreach (var field in VideoBooleanFields)
+            {
+                if (video.TryGetProperty(field, out var flag)
+                    && flag.ValueKind != JsonValueKind.Null
+                    && flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    validationError = $"field 'video.{field}' must be boolean.";
+                    return false;
+                }
+            }
+
+            if (video.TryGetProperty("playoutDelayMaxMs", out var playoutDelay) && playoutDelay.ValueKind != JsonValueKind.Null)
+            {
+                if (playoutDelay.ValueKind != JsonValueKind.Number
+                    || !playoutDelay.TryGetInt32(out var delayMs)
+                    || delayMs is < 0 or > 500)
+                {
+                    validationError = "field 'video.playoutDelayMaxMs' must be an integer between 0 and 500.";
+                    return false;
+                }
             }
         }
 

@@ -168,7 +168,9 @@ builder.Services.AddHostedService<RecordingAssemblerService>();
 // WP3: ingestão NATS + persistência incremental do terminal em NDJSON.
 builder.Services.AddTerminalRecordingIngest();
 builder.Services.AddSingleton<Discovery.Infrastructure.Services.Remote.SessionMetricsStore>();
-builder.Services.AddHostedService<Discovery.Infrastructure.Services.Remote.AdaptiveQualityService>();
+// AdaptiveQualityService não é mais registrado como HostedService: a adaptação
+// automática (10-90%) é conduzida pelo QualityManager no agente (máquina + rede
+// WebRTC/NATS), evitando comandos concorrentes de qualidade vindos da API.
     builder.Services.Configure<RemoteAccessOptions>(builder.Configuration.GetSection("RemoteAccess"));
     builder.Services.AddOptions<Discovery.Core.Configuration.SupportCallMediaOptions>()
         .Bind(builder.Configuration.GetSection(Discovery.Core.Configuration.SupportCallMediaOptions.SectionName))

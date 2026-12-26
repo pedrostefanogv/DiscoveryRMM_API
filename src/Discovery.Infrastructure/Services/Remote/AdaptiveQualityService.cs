@@ -179,7 +179,8 @@ public sealed class AdaptiveQualityService : BackgroundService
             // Não persiste no banco (ImageQuality/MaxFps são [NotMapped] — runtime only)
             // O estado é mantido em _states dictionary
 
-            // Dispara comando quality para o agent com imageQuality e maxFps separados
+            // Dispara comando quality para o agent com imageQuality, maxFps e auto=true
+            // (sem "auto": true o agente entraria em manualMode = true e desligaria o QualityManager).
             var payload = JsonSerializer.Serialize(new
             {
                 action = "quality",
@@ -187,7 +188,8 @@ public sealed class AdaptiveQualityService : BackgroundService
                 quality = quality.ToString().ToLowerInvariant(),
                 codec = session.Codec.ToString().ToLowerInvariant(),
                 imageQuality = jpegQ,
-                maxFps = defaultFps
+                maxFps = defaultFps,
+                auto = true
             });
 
             var wireCommandType = CommandTypeWireMapper.ToWireValue(CommandType.RemoteSessionQuality);

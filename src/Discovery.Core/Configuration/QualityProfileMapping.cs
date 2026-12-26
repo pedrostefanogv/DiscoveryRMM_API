@@ -48,26 +48,14 @@ public static class QualityProfileMapping
     /// <summary>
     /// Valida se codec é compatível com o transporte.
     ///
-    /// H264 NUNCA é válido, em nenhum transporte — inclusive WebRTC. O motivo
-    /// não é o transporte: o encoder AVC está desativado por licença/patente, e o
-    /// WebRTC entra com VP8/VP9 (livres de royalties), que são negociados pelo
-    /// próprio stack de mídia e não passam por este enum.
-    ///
-    /// Rejeitar aqui transforma um pedido inválido em erro EXPLÍCITO em vez de
-    /// cair silenciosamente em outro codec — o operador veria "h264" na UI e
-    /// receberia JPEG sem entender por quê.
+    /// WebRTC e NATS suportam tanto vídeo H.264/AV1 (RTP no WebRTC e HVID/WebCodecs
+    /// no NATS) quanto frames/tiles WebP e JPEG (fallback e dirty-rect).
+    /// HTTP suporta apenas WebP e JPEG.
     /// </summary>
-    public static bool IsCodecValidForTransport(RemoteCodec codec, RemoteTransport transport) => codec switch
+    public static bool IsCodecValidForTransport(RemoteCodec codec, RemoteTransport transport) => (codec, transport) switch
     {
-        // Referência intencional ao membro obsoleto: esta é justamente a
-        // validação que o REJEITA. Não trocar por literal — mantém a ligação
-        // nomeada com o enum caso o membro seja removido no futuro.
-#pragma warning disable CS0618
-        RemoteCodec.H264 => false,
-#pragma warning restore CS0618
-        // JPEG e WebP funcionam tanto no NATS (frames comprimidos pelo agente)
-        // quanto no WebRTC, onde são usados para o primeiro frame/keyframe
-        // enquanto o encoder de vídeo aquece.
-        _ => true
+        (RemoteCodec.Jpeg or RemoteCodec.WebP, RemoteTransport.Webrtc or RemoteTransport.Nats or RemoteTransport.Http) => true,
+        (RemoteCodec.H264 or RemoteCodec.Av1, RemoteTransport.Webrtc or RemoteTransport.Nats) => true,
+        _ => false
     };
 }

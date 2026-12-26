@@ -83,13 +83,26 @@ public sealed class StartRemoteSessionCommandHandler(
         if (!Enum.IsDefined(cmd.Codec))
             return Result<RemoteSessionResponseDto>.Failure(Error.Validation("codec", $"Invalid value: {cmd.Codec}"));
 
-        // Codec obsoleto: o valor H264 continua DEFINIDO no enum (para leitura de
-        // dados históricos), então Enum.IsDefined o aceita. Rejeitamos aqui
-        // explicitamente para que o pedido falhe com erro claro em vez de cair
-        // silenciosamente em outro codec.
         if (!QualityProfileMapping.IsCodecValidForTransport(cmd.Codec, cmd.Transport))
             return Result<RemoteSessionResponseDto>.Failure(Error.Validation("codec",
-                $"Codec {cmd.Codec} is not supported with transport {cmd.Transport}. Use JPEG or WebP."));
+                $"Codec {cmd.Codec} is not supported with transport {cmd.Transport}. WebRTC and NATS support H264, AV1, WebP, and JPEG; HTTP supports WebP and JPEG."));
+
+        string? normalizedBandwidthMode = null;
+        if (!string.IsNullOrWhiteSpace(cmd.BandwidthMode))
+        {
+            normalizedBandwidthMode = cmd.BandwidthMode.Trim().ToLowerInvariant();
+            if (normalizedBandwidthMode is not ("auto" or "hd" or "manual"))
+                return Result<RemoteSessionResponseDto>.Failure(Error.Validation("bandwidthMode",
+                    "bandwidthMode must be one of: auto, hd, manual."));
+        }
+
+        if (cmd.BandwidthMaxKbps is < 0)
+            return Result<RemoteSessionResponseDto>.Failure(Error.Validation("bandwidthMaxKbps",
+                "bandwidthMaxKbps must be a non-negative integer."));
+
+        if (cmd.MaxFps is < 0)
+            return Result<RemoteSessionResponseDto>.Failure(Error.Validation("maxFps",
+                "maxFps must be a non-negative integer."));
 
         var (runAsOk, normalizedRunAs, runAsError) = NormalizeRunAs(cmd.RunAs, cmd.RunAsUsername, cmd.RunAsPassword);
         if (!runAsOk)
@@ -233,6 +246,13 @@ public sealed class StartRemoteSessionCommandHandler(
             natsSubject, session.Id);
 
         var (defaultFps, _, defaultJpegQ, _) = QualityProfileMapping.GetParameters(cmd.Quality);
+        var effectiveAuto = cmd.Auto ?? true;
+        var effectiveImageQuality = cmd.ImageQuality.HasValue
+            ? Math.Clamp(cmd.ImageQuality.Value, 10, 90)
+            : defaultJpegQ;
+        var effectiveMaxFps = cmd.MaxFps.HasValue
+            ? (cmd.MaxFps.Value == 0 ? 0 : Math.Clamp(cmd.MaxFps.Value, 1, 60))
+            : defaultFps;
 
         // Teto absoluto da sessao (startedAt + duracao maxima). Vai no payload de
         // start e na resposta para o viewer limitar as renovacoes.
@@ -304,8 +324,8 @@ public sealed class StartRemoteSessionCommandHandler(
             transport = cmd.Transport.ToString().ToLowerInvariant(),
             quality = cmd.Quality.ToString().ToLowerInvariant(),
             codec = cmd.Codec.ToString().ToLowerInvariant(),
-            imageQuality = defaultJpegQ,
-            maxFps = defaultFps,
+            imageQuality = effectiveImageQuality,
+            maxFps = effectiveMaxFps,
             durationMinutes = cmd.DurationMinutes,
             expiresAtUtc = session.ExpiresAt,
             // Contrato de liveness: cadencia do ping e teto absoluto. O agent
@@ -330,13 +350,11 @@ public sealed class StartRemoteSessionCommandHandler(
             rootPath = cmd.RootPath ?? "C:\\",
             // Monitor para captura de tela (0 = primário). Opcional; agent usa 0 por padrão.
             monitorIndex = cmd.MonitorIndex ?? 0,
-            // Modo auto é o padrão no start (fix card 75%): o agent semeia a
-            // escada 10-90 (de 10 em 10) pela POTÊNCIA DA MÁQUINA no início da
-            // conexão e refina com as netstats do viewer. Sem este flag, o
-            // agent interpretava start como MODO MANUAL com o override do
-            // perfil (unlimited = 75%) e o card nunca saía de 75%.
-            auto = true,
-            bandwidth = BuildBandwidthPayload(options.Value.Quality.Bandwidth),
+            // Propaga o modo pedido pelo cliente no start (default true quando omitido
+            // para compatibilidade), eliminando a condição de corrida entre start
+            // (auto=true) e PUT /quality (HD / manual).
+            auto = effectiveAuto,
+            bandwidth = BuildBandwidthPayload(options.Value.Quality.Bandwidth, normalizedBandwidthMode, cmd.BandwidthMaxKbps),
             // Política de túnel PROXY (kind proxy/all): o agent abre os listeners
             // TCP locais e faz a ponte com os subjects .proxy.req/.proxy.resp/.tunnel.*.
             //
@@ -771,24 +789,56 @@ public sealed class StartRemoteSessionCommandHandler(
         return RemoteAccessWebRtcPolicy.Disabled();
     }
 
-    private static object? BuildBandwidthPayload(RemoteAccessBandwidthOptions? bandwidth)
+    internal static object? BuildBandwidthPayload(
+        RemoteAccessBandwidthOptions? bandwidth,
+        string? requestedMode = null,
+        int? requestedMaxKbps = null)
     {
         if (bandwidth is null) return null;
-        var mode = (bandwidth.DefaultMode ?? "auto").Trim().ToLowerInvariant();
-        int ceilingKbps = mode switch
+
+        var serverMax = bandwidth.ServerMaxKbps;
+        static int ClampServer(int value, int max) => max > 0 && value > max ? max : value;
+
+        var hasRequestedMode = !string.IsNullOrWhiteSpace(requestedMode);
+        var effectiveMode = hasRequestedMode
+            ? requestedMode!.Trim().ToLowerInvariant()
+            : (bandwidth.DefaultMode ?? "auto").Trim().ToLowerInvariant();
+
+        var autoMin = ClampServer(bandwidth.AutoMinKbps, serverMax);
+        var autoMax = ClampServer(bandwidth.AutoMaxKbps, serverMax);
+        var autoStep = ClampServer(bandwidth.AutoStepKbps, serverMax);
+
+        var userAutoCapKbps = 0;
+        if (effectiveMode == "auto" && requestedMaxKbps is > 0)
+        {
+            var cappedRequested = ClampServer(requestedMaxKbps.Value, serverMax);
+            autoMax = autoMax > 0 ? Math.Min(autoMax, cappedRequested) : cappedRequested;
+            if (autoMin > autoMax) autoMin = autoMax;
+            userAutoCapKbps = autoMax;
+        }
+        else if (autoMax < autoMin)
+        {
+            autoMax = autoMin;
+        }
+
+        int ceilingKbps = effectiveMode switch
         {
             "hd" => 0,
-            "manual" => bandwidth.ManualDefaultKbps,
-            _ => bandwidth.AutoStartKbps
+            "manual" => requestedMaxKbps.HasValue
+                ? ClampServer(requestedMaxKbps.Value, serverMax)
+                : ClampServer(bandwidth.ManualDefaultKbps, serverMax),
+            _ => Math.Clamp(ClampServer(bandwidth.AutoStartKbps, serverMax), autoMin, autoMax)
         };
+
         return new
         {
-            mode = bandwidth.DefaultMode,
+            mode = hasRequestedMode ? effectiveMode : bandwidth.DefaultMode,
             ceilingKbps,
-            autoMinKbps = bandwidth.AutoMinKbps,
-            autoMaxKbps = bandwidth.AutoMaxKbps,
-            autoStepKbps = bandwidth.AutoStepKbps,
-            serverMaxKbps = bandwidth.ServerMaxKbps
+            autoMinKbps = autoMin,
+            autoMaxKbps = autoMax,
+            autoStepKbps = autoStep,
+            serverMaxKbps = serverMax,
+            userAutoCapKbps
         };
     }
 
@@ -984,7 +1034,9 @@ public sealed class AckFrameCommandHandler(
 {
     public Task<Result<VoidResult>> Handle(AckFrameCommand cmd, CancellationToken ct)
     {
-        // Alimenta o store de métricas para AdaptiveQualityService
+        // Registra telemetria no store local (somente observabilidade; a adaptação
+        // de qualidade é conduzida pelo QualityManager no agente e não dispara
+        // comandos concorrentes da API).
         metricsStore.RecordFrame(cmd.SessionId, cmd.FrameSeq, cmd.RttMs, cmd.JitterMs, cmd.EstimatedBandwidthKbps);
 
         logger.LogDebug("Frame ack: session {SessionId}, seq {Seq}, rtt {RttMs}ms, bw {Bw}kbps",
@@ -1105,7 +1157,7 @@ public sealed class ChangeRemoteSessionQualityCommandHandler(
         if (!QualityProfileMapping.IsCodecValidForTransport(effectiveCodec, session.Transport))
         {
             return Result<RemoteSessionResponseDto>.Failure(
-                Error.Validation("Codec", $"Codec {effectiveCodec} is not supported with transport {session.Transport}. Use JPEG or WebP (H.264/AVC is disabled by patent; WebRTC negotiates VP8/VP9 internally)."));
+                Error.Validation("Codec", $"Codec {effectiveCodec} is not supported with transport {session.Transport}. WebRTC and NATS support H264, AV1, WebP, and JPEG; HTTP supports WebP and JPEG."));
         }
 
         // Gerencia modo Auto no metrics store
@@ -1255,13 +1307,26 @@ public sealed class ChangeRemoteSessionBandwidthCommandHandler(
         // quando presente; o clamp vem DEPOIS nos dois casos.
         var ceiling = ClampToServerMax(cmd.CeilingKbps, serverMax, "ceilingKbps");
         var autoMin = ClampToServerMax(cmd.AutoMinKbps ?? serverBw.AutoMinKbps, serverMax, "autoMinKbps")!.Value;
-        var autoMax = ClampToServerMax(cmd.AutoMaxKbps ?? serverBw.AutoMaxKbps, serverMax, "autoMaxKbps")!.Value;
-        var autoStep = ClampToServerMax(cmd.AutoStepKbps ?? serverBw.AutoStepKbps, serverMax, "autoStepKbps")!.Value;
+        var serverAutoMax = ClampToServerMax(serverBw.AutoMaxKbps, serverMax, "autoMaxKbps")!.Value;
+        int autoMax;
+        var userAutoCapKbps = 0;
 
-        // Ordena o range ANTES de clampar o ponto de partida do auto: se a
-        // config tiver AutoMin > AutoMax (config errada), um clamp com as
-        // bordas invertidas daria Math.Clamp(min > max) -> ArgumentException.
-        if (autoMax < autoMin) autoMax = autoMin;
+        if (normalized == "auto" && cmd.AutoMaxKbps is > 0)
+        {
+            var cappedRequested = ClampToServerMax(cmd.AutoMaxKbps.Value, serverMax, "autoMaxKbps")!.Value;
+            autoMax = serverAutoMax > 0 ? Math.Min(serverAutoMax, cappedRequested) : cappedRequested;
+            if (autoMin > autoMax) autoMin = autoMax;
+            userAutoCapKbps = autoMax;
+        }
+        else
+        {
+            autoMax = serverAutoMax;
+            // Ordena o range ANTES de clampar o ponto de partida do auto: se a
+            // config tiver AutoMin > AutoMax (config errada), um clamp com as
+            // bordas invertidas daria Math.Clamp(min > max) -> ArgumentException.
+            if (autoMax < autoMin) autoMax = autoMin;
+        }
+        var autoStep = ClampToServerMax(cmd.AutoStepKbps ?? serverBw.AutoStepKbps, serverMax, "autoStepKbps")!.Value;
 
         // O pc do cliente manda no serverMax? Nao: serverMaxKbps e o teto ABSOLUTO
         // do servidor; deixar o cliente altera-lo (inclusive para 0 = sem
@@ -1325,7 +1390,9 @@ public sealed class ChangeRemoteSessionBandwidthCommandHandler(
             autoStepKbps = normalized == "auto" ? autoStep : (int?)null,
             // serverMaxKbps e publicado em QUALQUER modo: e o teto absoluto do
             // servidor (applyServerCap), inclusive em hd.
-            serverMaxKbps = serverMaxForPayload
+            serverMaxKbps = serverMaxForPayload,
+            // Teto opcional escolhido pelo usuario dentro do modo Auto (0 = sem teto do usuario).
+            userAutoCapKbps
         }, PayloadJsonOptions);
 
         var command = new AgentCommand

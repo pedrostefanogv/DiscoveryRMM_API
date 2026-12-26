@@ -275,4 +275,123 @@ public class RemoteSessionWebRtcPayloadValidatorTests
 
         Assert.That(ok, Is.False, error);
     }
+
+    // ── Bloco "video" (compartilhado entre WebRTC e NATS) ───────────────
+
+    private static string StartPayloadWithVideo(string transport, string videoBlock, string? webrtcBlock = null) => $$"""
+        {
+          "action": "start",
+          "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+          "kind": "screen",
+          "transport": "{{transport}}",
+          "quality": "ultra",
+          "codec": "h264",
+          "imageQuality": 90,
+          "maxFps": 30,
+          "durationMinutes": 30,
+          "webrtc": {{webrtcBlock ?? "null"}},
+          "video": {{videoBlock}}
+        }
+        """;
+
+    [TestCase("webrtc")]
+    [TestCase("nats")]
+    public void Video_bloco_valido_e_preservado_com_h264Enabled_legado(string transport)
+    {
+        var webrtcBlock = transport == "webrtc" ? """{"enabled":true,"h264Enabled":true}""" : "null";
+        var payload = StartPayloadWithVideo(transport, """
+            {
+              "codecMode": "auto",
+              "hardwareEncodeEnabled": true,
+              "openH264FallbackEnabled": true,
+              "natsHardwareVideoEnabled": true,
+              "playoutDelayMaxMs": 40
+            }
+            """, webrtcBlock);
+
+        var ok = Validator().TryNormalize(CommandType.RemoteSessionStart, payload, out var normalized, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ok, Is.True, error);
+            using var doc = JsonDocument.Parse(normalized);
+            var video = doc.RootElement.GetProperty("video");
+            Assert.That(video.GetProperty("codecMode").GetString(), Is.EqualTo("auto"));
+            Assert.That(video.GetProperty("hardwareEncodeEnabled").GetBoolean(), Is.True);
+            Assert.That(video.GetProperty("openH264FallbackEnabled").GetBoolean(), Is.True);
+            Assert.That(video.GetProperty("natsHardwareVideoEnabled").GetBoolean(), Is.True);
+            Assert.That(video.GetProperty("playoutDelayMaxMs").GetInt32(), Is.EqualTo(40));
+            if (transport == "webrtc")
+                Assert.That(doc.RootElement.GetProperty("webrtc").GetProperty("h264Enabled").GetBoolean(), Is.True);
+        });
+    }
+
+    [TestCase("auto")]
+    [TestCase("h264")]
+    [TestCase("av1")]
+    [TestCase("tiles")]
+    public void Video_codecMode_aceita_modos_reais(string mode)
+    {
+        var payload = StartPayloadWithVideo("nats", $$"""{"codecMode":"{{mode}}"}""");
+
+        Assert.That(Validator().TryNormalize(CommandType.RemoteSessionStart, payload, out _, out var error),
+            Is.True, error);
+    }
+
+    [Test]
+    public void Video_codecMode_invalido_e_recusado()
+    {
+        var payload = StartPayloadWithVideo("webrtc", """{"codecMode":"vp9"}""");
+
+        var ok = Validator().TryNormalize(CommandType.RemoteSessionStart, payload, out _, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("video.codecMode"));
+        });
+    }
+
+    [Test]
+    public void Video_nao_objeto_e_recusado()
+    {
+        var payload = StartPayloadWithVideo("nats", "\"auto\"");
+
+        var ok = Validator().TryNormalize(CommandType.RemoteSessionStart, payload, out _, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("video"));
+        });
+    }
+
+    [Test]
+    public void Video_boolean_invalido_e_recusado()
+    {
+        var payload = StartPayloadWithVideo("nats", """{"natsHardwareVideoEnabled":"sim"}""");
+
+        var ok = Validator().TryNormalize(CommandType.RemoteSessionStart, payload, out _, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("video.natsHardwareVideoEnabled"));
+        });
+    }
+
+    [TestCase(-1)]
+    [TestCase(501)]
+    public void Video_playoutDelayMaxMs_fora_da_faixa_e_recusado(int delayMs)
+    {
+        var payload = StartPayloadWithVideo("webrtc", $$"""{"playoutDelayMaxMs":{{delayMs}}}""");
+
+        var ok = Validator().TryNormalize(CommandType.RemoteSessionStart, payload, out _, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("video.playoutDelayMaxMs"));
+        });
+    }
 }
