@@ -309,6 +309,7 @@ builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailOutboxService, Discov
 builder.Services.AddHostedService<Discovery.Infrastructure.Services.Email.EmailOutboxBackgroundService>();
 
 // Evolução de chamados por e-mail: outbound + digest + magic link + IMAP inbound + IA segura
+builder.Services.AddSingleton<Discovery.Core.Interfaces.IBackgroundServiceHeartbeat, Discovery.Api.Services.BackgroundServices.BackgroundServiceHeartbeatAdapter>();
 builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketEmailSettingsResolver, Discovery.Infrastructure.Services.Tickets.TicketEmailSettingsResolver>();
 builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketEmailOutboundAiSummarizer, Discovery.Infrastructure.Services.Tickets.TicketEmailOutboundAiSummarizer>();
 builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketAccessLinkService, Discovery.Infrastructure.Services.Tickets.TicketAccessLinkService>();

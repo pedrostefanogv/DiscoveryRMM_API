@@ -11,12 +11,15 @@ namespace Discovery.Infrastructure.Services.Tickets;
 /// </summary>
 public sealed class TicketEmailDigestBackgroundService(
     IServiceScopeFactory scopeFactory,
-    ILogger<TicketEmailDigestBackgroundService> logger) : BackgroundService
+    ILogger<TicketEmailDigestBackgroundService> logger,
+    IBackgroundServiceHeartbeat? heartbeat = null) : BackgroundService
 {
+    private const string ServiceName = "TicketEmailDigestWorker";
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        heartbeat?.MarkStarted(ServiceName);
         using var timer = new PeriodicTimer(PollInterval);
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -25,6 +28,7 @@ public sealed class TicketEmailDigestBackgroundService(
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var service = scope.ServiceProvider.GetRequiredService<ITicketEmailNotificationService>();
                 await service.ProcessDueDigestBatchAsync(20, stoppingToken).ConfigureAwait(false);
+                heartbeat?.Heartbeat(ServiceName);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -45,5 +49,6 @@ public sealed class TicketEmailDigestBackgroundService(
                 break;
             }
         }
+        heartbeat?.MarkStopped(ServiceName);
     }
 }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using Discovery.Core.Configuration;
 using Discovery.Core.Entities;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
@@ -9,6 +10,7 @@ using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Discovery.Infrastructure.Services.Tickets;
 
@@ -20,7 +22,8 @@ public sealed class TicketEmailNotificationService(
     ITicketAccessLinkService accessLinkService,
     ITicketEmailOutboundAiSummarizer aiSummarizer,
     ILogger<TicketEmailNotificationService> logger,
-    IConfiguration? configuration = null) : ITicketEmailNotificationService
+    IConfiguration? configuration = null,
+    IOptions<PortalOptions>? portalOptions = null) : ITicketEmailNotificationService
 {
     public const string EventCreated = "created";
     public const string EventCommentAdded = "comment_added";
@@ -448,19 +451,64 @@ public sealed class TicketEmailNotificationService(
         TicketEmailSettings settings,
         CancellationToken ct)
     {
-        if (settings.LinkMode == TicketEmailLinkMode.Disabled)
-            return null;
-
-        if (settings.LinkMode == TicketEmailLinkMode.PortalSso)
+        var effectiveLinkMode = settings.LinkMode;
+        if (effectiveLinkMode == TicketEmailLinkMode.Disabled
+            && settings.ContentMode == TicketEmailContentMode.AiSummary
+            && settings.AiSummaryIncludePrivateLink)
         {
-            var baseUrl = settings.PublicBaseUrl?.Trim().TrimEnd('/');
-            return string.IsNullOrEmpty(baseUrl)
-                ? $"/portal/tickets/{ticket.Id}"
-                : $"{baseUrl}/portal/tickets/{ticket.Id}";
+            effectiveLinkMode = TicketEmailLinkMode.MagicLink;
         }
 
-        var created = await accessLinkService.CreateOrRenewAsync(ticket, recipientEmail, settings, ct).ConfigureAwait(false);
+        if (effectiveLinkMode == TicketEmailLinkMode.Disabled)
+            return null;
+
+        var resolvedBaseUrl = await ResolvePublicBaseUrlAsync(ticket.ClientId, settings.PublicBaseUrl, ct).ConfigureAwait(false);
+
+        if (effectiveLinkMode == TicketEmailLinkMode.PortalSso)
+        {
+            return string.IsNullOrEmpty(resolvedBaseUrl)
+                ? $"/portal/tickets/{ticket.Id}"
+                : $"{resolvedBaseUrl}/portal/tickets/{ticket.Id}";
+        }
+
+        var effectiveSettings = string.IsNullOrEmpty(resolvedBaseUrl)
+            ? settings
+            : settings with { PublicBaseUrl = resolvedBaseUrl };
+        var created = await accessLinkService.CreateOrRenewAsync(ticket, recipientEmail, effectiveSettings, ct).ConfigureAwait(false);
         return created.Url;
+    }
+
+    private async Task<string?> ResolvePublicBaseUrlAsync(Guid clientId, string? configuredUrl, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredUrl))
+            return configuredUrl.Trim().TrimEnd('/');
+
+        var client = await db.Clients.AsNoTracking()
+            .Where(c => c.Id == clientId)
+            .Select(c => new { c.PortalCustomDomain, c.PortalSlug })
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(client?.PortalCustomDomain))
+        {
+            var domain = client.PortalCustomDomain.Trim().TrimEnd('/');
+            return domain.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || domain.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                ? domain
+                : $"https://{domain}";
+        }
+
+        var portal = portalOptions?.Value;
+        if (!string.IsNullOrWhiteSpace(portal?.WildcardSuffix) && !string.IsNullOrWhiteSpace(client?.PortalSlug))
+        {
+            var suffix = portal.WildcardSuffix.Trim().TrimStart('.');
+            return $"https://{client.PortalSlug.Trim()}.{suffix}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(portal?.BaseUrl))
+            return portal.BaseUrl.Trim().TrimEnd('/');
+
+        return null;
     }
 
     private async Task<ResolvedRequester?> ResolveRequesterAsync(Ticket ticket, CancellationToken ct)

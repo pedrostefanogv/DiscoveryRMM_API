@@ -690,4 +690,79 @@ public sealed class TicketEmailEvolutionTests
             Assert.That(attachmentSvc.UploadCount, Is.EqualTo(1));
         });
     }
+
+    [TestCase("smtp.gmail.com", "imap.gmail.com")]
+    [TestCase("smtp.office365.com", "outlook.office365.com")]
+    [TestCase("smtp.zoho.com.br", "imap.zoho.com.br")]
+    [TestCase("smtp.empresa.com.br", "imap.empresa.com.br")]
+    public void EmailInboundSettingsMerger_DerivesImapHostFromSmtp(string smtp, string expectedImap)
+    {
+        Assert.That(EmailInboundSettingsMerger.DeriveImapHostFromSmtp(smtp), Is.EqualTo(expectedImap));
+    }
+
+    [Test]
+    public async Task NotificationService_AiSummaryIncludesPrivateLinkUsingClientCustomDomain()
+    {
+        await using var db = CreateInMemoryDb();
+        var clientId = Guid.NewGuid();
+        var siteId = Guid.NewGuid();
+        var clientUserId = Guid.NewGuid();
+
+        db.Clients.Add(new Client
+        {
+            Id = clientId,
+            Name = "Empresa ACME",
+            PortalCustomDomain = "suporte.acme.com.br",
+            PortalCustomDomainVerified = true,
+            IsActive = true
+        });
+        var ticket = new Ticket
+        {
+            Id = Guid.NewGuid(),
+            ClientId = clientId,
+            SiteId = siteId,
+            RequesterClientUserId = clientUserId,
+            Title = "VPN lenta",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+        db.Tickets.Add(ticket);
+        db.ClientUsers.Add(new ClientUser
+        {
+            Id = clientUserId,
+            ClientId = clientId,
+            Email = "user@acme.com.br",
+            NormalizedEmail = "user@acme.com.br",
+            FullName = "Usuário ACME",
+            IsActive = true
+        });
+        await db.SaveChangesAsync();
+
+        var resolver = new FakeSettingsResolver(TicketEmailSettings.Default with
+        {
+            NotifyRequesterEnabled = true,
+            TriggerScope = TicketEmailTriggerScope.Always,
+            DeliveryMode = TicketEmailDeliveryMode.Immediate,
+            ContentMode = TicketEmailContentMode.AiSummary,
+            AiSummaryIncludePrivateLink = true,
+            LinkMode = TicketEmailLinkMode.Disabled,
+            PublicBaseUrl = null
+        });
+
+        var outbox = new FakeOutbox();
+        var renderer = new Discovery.Infrastructure.Services.Email.EmailTemplateRenderer();
+        var linkSvc = new TicketAccessLinkService(db, outbox, renderer, NullLogger<TicketAccessLinkService>.Instance);
+        var aiChat = new FakeAiChatService
+        {
+            ResponseContent = """{"summary":"Ajustamos o túnel VPN.","action_required":false,"detected_injection_attempt":false}"""
+        };
+        var summarizer = new TicketEmailOutboundAiSummarizer(aiChat, NullLogger<TicketEmailOutboundAiSummarizer>.Instance);
+        var svc = new TicketEmailNotificationService(
+            db, resolver, outbox, renderer, linkSvc, summarizer, NullLogger<TicketEmailNotificationService>.Instance);
+
+        await svc.NotifyTicketEventAsync(ticket.Id, TicketEmailNotificationService.EventCommentAdded, "Técnico", "Rota ajustada.");
+
+        Assert.That(outbox.Enqueued, Has.Count.EqualTo(1));
+        Assert.That(outbox.Enqueued[0].TextBody, Does.Contain("https://suporte.acme.com.br/public/tickets/"));
+    }
 }

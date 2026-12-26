@@ -12,7 +12,8 @@ namespace Discovery.Infrastructure.Services.Tickets;
 /// </summary>
 public sealed class TicketEmailSettingsResolver(
     DiscoveryDbContext db,
-    ISecretProtector secretProtector) : ITicketEmailSettingsResolver
+    ISecretProtector secretProtector,
+    IEmailSettingsResolver? primaryEmailResolver = null) : ITicketEmailSettingsResolver
 {
     public async Task<TicketEmailSettings> ResolveForScopeAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
         => (await ResolveAllAsync(clientId, siteId, ct).ConfigureAwait(false)).TicketEmail;
@@ -80,6 +81,38 @@ public sealed class TicketEmailSettingsResolver(
                     Username = UnprotectSafe(siteCfg.EmailInboundUsernameEncrypted) ?? inboundSettings.Username,
                     Password = UnprotectSafe(siteCfg.EmailInboundPasswordEncrypted) ?? inboundSettings.Password
                 };
+            }
+        }
+
+        if (inboundSettings.UsePrimaryEmailCredentials && primaryEmailResolver is not null)
+        {
+            try
+            {
+                var primary = siteId.HasValue
+                    ? await primaryEmailResolver.ResolveForSiteAsync(siteId.Value, ct).ConfigureAwait(false)
+                    : effectiveClientId.HasValue
+                        ? await primaryEmailResolver.ResolveForClientAsync(effectiveClientId.Value, ct).ConfigureAwait(false)
+                        : await primaryEmailResolver.ResolveServerAsync(ct).ConfigureAwait(false);
+
+                inboundSettings = inboundSettings with
+                {
+                    Host = string.IsNullOrWhiteSpace(inboundSettings.Host)
+                        ? EmailInboundSettingsMerger.DeriveImapHostFromSmtp(primary.Host)
+                        : inboundSettings.Host,
+                    Username = string.IsNullOrWhiteSpace(inboundSettings.Username)
+                        ? (!string.IsNullOrWhiteSpace(primary.Username) ? primary.Username : primary.FromAddress)
+                        : inboundSettings.Username,
+                    Password = string.IsNullOrWhiteSpace(inboundSettings.Password)
+                        ? primary.Password
+                        : inboundSettings.Password,
+                    ReplyToAddress = string.IsNullOrWhiteSpace(inboundSettings.ReplyToAddress)
+                        ? (!string.IsNullOrWhiteSpace(primary.ReplyTo) ? primary.ReplyTo : primary.FromAddress)
+                        : inboundSettings.ReplyToAddress
+                };
+            }
+            catch
+            {
+                // Falha ao resolver SMTP geral não impede leitura das demais configurações.
             }
         }
 

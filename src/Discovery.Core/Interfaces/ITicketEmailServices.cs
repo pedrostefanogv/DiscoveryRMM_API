@@ -111,3 +111,10 @@ public interface ITicketEmailInboundProcessor
         Guid? scopeSiteId,
         CancellationToken ct = default);
 }
+
+public interface IBackgroundServiceHeartbeat
+{
+    void MarkStarted(string serviceName);
+    void Heartbeat(string serviceName);
+    void MarkStopped(string serviceName);
+}

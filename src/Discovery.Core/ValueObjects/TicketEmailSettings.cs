@@ -69,6 +69,7 @@ public sealed record TicketEmailSettings
     public int SmartFallbackQuietMinutes { get; init; } = 15;
     public TicketEmailContentMode ContentMode { get; init; } = TicketEmailContentMode.NotificationWithLinkOnly;
     public string? AiOutboundSummaryPrompt { get; init; }
+    public bool AiSummaryIncludePrivateLink { get; init; } = true;
     public TicketEmailAiSummaryFallback AiSummaryFallbackMode { get; init; } = TicketEmailAiSummaryFallback.NotificationWithLinkOnly;
     public TicketEmailDeliveryMode DeliveryMode { get; init; } = TicketEmailDeliveryMode.CoalescedDigest;
     public int DigestQuietWindowMinutes { get; init; } = 5;
@@ -116,6 +117,7 @@ public sealed record TicketEmailSettingsOverride
     public int? SmartFallbackQuietMinutes { get; init; }
     public TicketEmailContentMode? ContentMode { get; init; }
     public string? AiOutboundSummaryPrompt { get; init; }
+    public bool? AiSummaryIncludePrivateLink { get; init; }
     public TicketEmailAiSummaryFallback? AiSummaryFallbackMode { get; init; }
     public TicketEmailDeliveryMode? DeliveryMode { get; init; }
     public int? DigestQuietWindowMinutes { get; init; }
@@ -169,6 +171,7 @@ public static class TicketEmailSettingsMerger
             SmartFallbackQuietMinutes = ov.SmartFallbackQuietMinutes ?? b.SmartFallbackQuietMinutes,
             ContentMode = ov.ContentMode ?? b.ContentMode,
             AiOutboundSummaryPrompt = ov.AiOutboundSummaryPrompt is null ? b.AiOutboundSummaryPrompt : ov.AiOutboundSummaryPrompt,
+            AiSummaryIncludePrivateLink = ov.AiSummaryIncludePrivateLink ?? b.AiSummaryIncludePrivateLink,
             AiSummaryFallbackMode = ov.AiSummaryFallbackMode ?? b.AiSummaryFallbackMode,
             DeliveryMode = ov.DeliveryMode ?? b.DeliveryMode,
             DigestQuietWindowMinutes = ov.DigestQuietWindowMinutes ?? b.DigestQuietWindowMinutes,
@@ -186,7 +189,9 @@ public static class TicketEmailSettingsMerger
             MagicLinkAllowComment = ov.MagicLinkAllowComment ?? b.MagicLinkAllowComment,
             MagicLinkAllowAttachments = ov.MagicLinkAllowAttachments ?? b.MagicLinkAllowAttachments,
             MagicLinkAllowReopen = ov.MagicLinkAllowReopen ?? b.MagicLinkAllowReopen,
-            PublicBaseUrl = string.IsNullOrWhiteSpace(ov.PublicBaseUrl) ? b.PublicBaseUrl : ov.PublicBaseUrl.Trim().TrimEnd('/'),
+            PublicBaseUrl = ov.PublicBaseUrl is null
+                ? b.PublicBaseUrl
+                : (string.IsNullOrWhiteSpace(ov.PublicBaseUrl) ? null : ov.PublicBaseUrl.Trim().TrimEnd('/')),
             InboundReplyEnabled = ov.InboundReplyEnabled ?? b.InboundReplyEnabled,
             InboundSenderPolicy = ov.InboundSenderPolicy ?? b.InboundSenderPolicy,
             InboundAllowAttachments = ov.InboundAllowAttachments ?? b.InboundAllowAttachments,

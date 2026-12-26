@@ -10,6 +10,8 @@ namespace Discovery.Core.ValueObjects;
 public sealed record EmailInboundSettings
 {
     public bool Enabled { get; init; } = false;
+    /// <summary>Quando true (padrão), reaproveita usuário, senha, Reply-To e deriva o host IMAP da conta SMTP geral configurada.</summary>
+    public bool UsePrimaryEmailCredentials { get; init; } = true;
     public string? Host { get; init; }
     public int Port { get; init; } = 993;
     public bool UseSsl { get; init; } = true;
@@ -30,6 +32,7 @@ public sealed record EmailInboundSettings
 public sealed record EmailInboundSettingsOverride
 {
     public bool? Enabled { get; init; }
+    public bool? UsePrimaryEmailCredentials { get; init; }
     public string? Host { get; init; }
     public int? Port { get; init; }
     public bool? UseSsl { get; init; }
@@ -58,14 +61,15 @@ public static class EmailInboundSettingsMerger
         return Normalize(new EmailInboundSettings
         {
             Enabled = ov.Enabled ?? b.Enabled,
-            Host = string.IsNullOrWhiteSpace(ov.Host) ? b.Host : ov.Host.Trim(),
+            UsePrimaryEmailCredentials = ov.UsePrimaryEmailCredentials ?? b.UsePrimaryEmailCredentials,
+            Host = ov.Host is null ? b.Host : (string.IsNullOrWhiteSpace(ov.Host) ? null : ov.Host.Trim()),
             Port = ov.Port is > 0 ? ov.Port.Value : b.Port,
             UseSsl = ov.UseSsl ?? b.UseSsl,
             MailboxFolder = string.IsNullOrWhiteSpace(ov.MailboxFolder) ? b.MailboxFolder : ov.MailboxFolder.Trim(),
-            ProcessedFolder = string.IsNullOrWhiteSpace(ov.ProcessedFolder) ? b.ProcessedFolder : ov.ProcessedFolder.Trim(),
+            ProcessedFolder = ov.ProcessedFolder is null ? b.ProcessedFolder : (string.IsNullOrWhiteSpace(ov.ProcessedFolder) ? null : ov.ProcessedFolder.Trim()),
             PollIntervalSeconds = ov.PollIntervalSeconds ?? b.PollIntervalSeconds,
             TimeoutSeconds = ov.TimeoutSeconds ?? b.TimeoutSeconds,
-            ReplyToAddress = string.IsNullOrWhiteSpace(ov.ReplyToAddress) ? b.ReplyToAddress : ov.ReplyToAddress.Trim(),
+            ReplyToAddress = ov.ReplyToAddress is null ? b.ReplyToAddress : (string.IsNullOrWhiteSpace(ov.ReplyToAddress) ? null : ov.ReplyToAddress.Trim()),
             UseSubAddressing = ov.UseSubAddressing ?? b.UseSubAddressing,
             Username = b.Username,
             Password = b.Password
@@ -95,12 +99,36 @@ public static class EmailInboundSettingsMerger
     public static EmailInboundSettings ParseServer(string? json)
         => Merge(EmailInboundSettings.Default, ParseOverride(json));
 
+    public static string? DeriveImapHostFromSmtp(string? smtpHost)
+    {
+        if (string.IsNullOrWhiteSpace(smtpHost))
+            return null;
+
+        var h = smtpHost.Trim().ToLowerInvariant();
+        if (h is "smtp.office365.com" or "smtp-mail.outlook.com" or "smtp.live.com")
+            return "outlook.office365.com";
+        if (h == "smtp.gmail.com" || h == "smtp-relay.gmail.com")
+            return "imap.gmail.com";
+        if (h == "smtp.mail.yahoo.com")
+            return "imap.mail.yahoo.com";
+        if (h == "smtp.zoho.com")
+            return "imap.zoho.com";
+        if (h == "smtp.zoho.com.br")
+            return "imap.zoho.com.br";
+        if (h.StartsWith("smtp.", StringComparison.Ordinal))
+            return "imap." + h[5..];
+        if (h.StartsWith("mail.", StringComparison.Ordinal))
+            return h;
+        return h;
+    }
+
     public static string ToPersistedJson(EmailInboundSettings settings)
     {
         var normalized = Normalize(settings);
         return JsonSerializer.Serialize(new EmailInboundSettingsOverride
         {
             Enabled = normalized.Enabled,
+            UsePrimaryEmailCredentials = normalized.UsePrimaryEmailCredentials,
             Host = normalized.Host,
             Port = normalized.Port,
             UseSsl = normalized.UseSsl,

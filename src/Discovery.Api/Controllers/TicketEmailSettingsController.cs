@@ -1,6 +1,7 @@
 using System.Net;
 using Asp.Versioning;
 using Discovery.Api.Filters;
+using Discovery.Core.Configuration;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
@@ -10,6 +11,7 @@ using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services.Email;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Discovery.Api.Controllers;
 
@@ -20,7 +22,10 @@ public sealed class TicketEmailSettingsController(
     DiscoveryDbContext db,
     ITicketEmailSettingsResolver resolver,
     ITicketAccessLinkService accessLinkService,
-    ISecretProtector secretProtector) : ControllerBase
+    ISecretProtector secretProtector,
+    IEmailSettingsResolver primaryEmailResolver,
+    IOptions<PortalOptions> portalOptions,
+    ITicketEmailOutboundAiSummarizer aiSummarizer) : ControllerBase
 {
     public sealed record UpdateTicketEmailConfigRequest(
         TicketEmailSettingsOverride? TicketEmail,
@@ -30,12 +35,18 @@ public sealed class TicketEmailSettingsController(
         bool ClearInboundPassword = false);
 
     public sealed record TestImapRequest(
-        string Host,
+        string? Host,
         int Port = 993,
         bool UseSsl = true,
         string MailboxFolder = "INBOX",
         string? Username = null,
-        string? Password = null);
+        string? Password = null,
+        Guid? ClientId = null,
+        Guid? SiteId = null);
+
+    public sealed record PreviewAiSummaryRequest(
+        string? CustomPrompt,
+        Guid? SiteId = null);
 
     public sealed record CreateAccessLinkRequest(string? RecipientEmail);
 
@@ -47,14 +58,20 @@ public sealed class TicketEmailSettingsController(
     {
         var server = await db.ServerConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
         var policy = await resolver.ResolveAllAsync(null, null, ct);
+        var explicitInbound = EmailInboundSettingsMerger.ParseServer(server?.EmailInboundSettingsJson);
+        var primaryEmail = await primaryEmailResolver.ResolveServerAsync(ct);
+        var (detectedUrl, detectedSource) = await DetectPublicBaseUrlAsync(null, ct);
 
         return Ok(new
         {
             ticketEmail = policy.TicketEmail,
-            inbound = StripInboundSecrets(policy.Inbound),
+            inbound = StripInboundSecrets(explicitInbound),
             defaultSummaryPrompt = TicketEmailSettings.DefaultOutboundSummaryPrompt,
             inboundUsernameConfigured = !string.IsNullOrWhiteSpace(server?.EmailInboundUsernameEncrypted),
-            inboundPasswordConfigured = !string.IsNullOrWhiteSpace(server?.EmailInboundPasswordEncrypted)
+            inboundPasswordConfigured = !string.IsNullOrWhiteSpace(server?.EmailInboundPasswordEncrypted),
+            detectedPublicBaseUrl = detectedUrl,
+            detectedPublicBaseUrlSource = detectedSource,
+            primaryEmailSummary = BuildPrimaryEmailSummary(primaryEmail)
         });
     }
 
@@ -100,6 +117,8 @@ public sealed class TicketEmailSettingsController(
     {
         var cfg = await db.ClientConfigurations.AsNoTracking().FirstOrDefaultAsync(c => c.ClientId == clientId, ct);
         var effective = await resolver.ResolveAllAsync(clientId, null, ct);
+        var primaryEmail = await primaryEmailResolver.ResolveForClientAsync(clientId, ct);
+        var (detectedUrl, detectedSource) = await DetectPublicBaseUrlAsync(clientId, ct);
 
         return Ok(new
         {
@@ -111,8 +130,12 @@ public sealed class TicketEmailSettingsController(
             },
             overrideTicketEmail = TicketEmailSettingsMerger.ParseOverride(cfg?.TicketEmailSettingsJson),
             overrideInbound = EmailInboundSettingsMerger.ParseOverride(cfg?.EmailInboundSettingsJson),
+            defaultSummaryPrompt = TicketEmailSettings.DefaultOutboundSummaryPrompt,
             inboundUsernameConfigured = !string.IsNullOrWhiteSpace(cfg?.EmailInboundUsernameEncrypted),
-            inboundPasswordConfigured = !string.IsNullOrWhiteSpace(cfg?.EmailInboundPasswordEncrypted)
+            inboundPasswordConfigured = !string.IsNullOrWhiteSpace(cfg?.EmailInboundPasswordEncrypted),
+            detectedPublicBaseUrl = detectedUrl,
+            detectedPublicBaseUrlSource = detectedSource,
+            primaryEmailSummary = BuildPrimaryEmailSummary(primaryEmail)
         });
     }
 
@@ -151,6 +174,9 @@ public sealed class TicketEmailSettingsController(
     {
         var cfg = await db.SiteConfigurations.AsNoTracking().FirstOrDefaultAsync(s => s.SiteId == siteId, ct);
         var effective = await resolver.ResolveAllAsync(null, siteId, ct);
+        var siteClientId = await db.Sites.AsNoTracking().Where(s => s.Id == siteId).Select(s => (Guid?)s.ClientId).FirstOrDefaultAsync(ct);
+        var primaryEmail = await primaryEmailResolver.ResolveForSiteAsync(siteId, ct);
+        var (detectedUrl, detectedSource) = await DetectPublicBaseUrlAsync(siteClientId, ct);
 
         return Ok(new
         {
@@ -162,8 +188,12 @@ public sealed class TicketEmailSettingsController(
             },
             overrideTicketEmail = TicketEmailSettingsMerger.ParseOverride(cfg?.TicketEmailSettingsJson),
             overrideInbound = EmailInboundSettingsMerger.ParseOverride(cfg?.EmailInboundSettingsJson),
+            defaultSummaryPrompt = TicketEmailSettings.DefaultOutboundSummaryPrompt,
             inboundUsernameConfigured = !string.IsNullOrWhiteSpace(cfg?.EmailInboundUsernameEncrypted),
-            inboundPasswordConfigured = !string.IsNullOrWhiteSpace(cfg?.EmailInboundPasswordEncrypted)
+            inboundPasswordConfigured = !string.IsNullOrWhiteSpace(cfg?.EmailInboundPasswordEncrypted),
+            detectedPublicBaseUrl = detectedUrl,
+            detectedPublicBaseUrlSource = detectedSource,
+            primaryEmailSummary = BuildPrimaryEmailSummary(primaryEmail)
         });
     }
 
@@ -200,7 +230,7 @@ public sealed class TicketEmailSettingsController(
     [RequirePermission(ResourceType.ServerConfig, ActionType.Edit, ScopeSource.Global)]
     public async Task<IActionResult> TestImap([FromBody] TestImapRequest request, CancellationToken ct)
     {
-        var current = await resolver.ResolveInboundForScopeAsync(null, null, ct);
+        var current = await resolver.ResolveInboundForScopeAsync(request.ClientId, request.SiteId, ct);
         var effective = new EmailInboundSettings
         {
             Enabled = true,
@@ -213,7 +243,7 @@ public sealed class TicketEmailSettingsController(
         };
 
         if (string.IsNullOrWhiteSpace(effective.Host) || string.IsNullOrWhiteSpace(effective.Username) || string.IsNullOrWhiteSpace(effective.Password))
-            return BadRequest(new { ok = false, error = "Informe host, usuário e senha IMAP para testar a conexão." });
+            return BadRequest(new { ok = false, error = "Informe host, usuário e senha IMAP (ou configure o SMTP geral acima) para testar a conexão." });
 
         if (IsBlockedSsrfHost(effective.Host))
             return BadRequest(new { ok = false, error = "Host IMAP bloqueado por política de segurança (endereço de metadata ou link-local não permitido)." });
@@ -221,12 +251,62 @@ public sealed class TicketEmailSettingsController(
         try
         {
             await ImapTicketIngestionWorker.TestConnectionAsync(effective, ct);
-            return Ok(new { ok = true, message = "Conexão IMAP validada com sucesso." });
+            return Ok(new { ok = true, message = $"Conexão IMAP validada com sucesso em {effective.Host}:{effective.Port}." });
         }
         catch (Exception ex)
         {
-            return Ok(new { ok = false, error = $"Falha ao conectar no servidor IMAP: {ex.Message}" });
+            return Ok(new { ok = false, error = $"Falha ao conectar no servidor IMAP ({effective.Host}:{effective.Port}): {ex.Message}" });
         }
+    }
+
+    [HttpPost("outbound/preview-summary")]
+    [RequirePermission(ResourceType.ServerConfig, ActionType.View, ScopeSource.Global)]
+    public async Task<IActionResult> PreviewAiSummary([FromBody] PreviewAiSummaryRequest request, CancellationToken ct)
+    {
+        var siteId = request.SiteId;
+        if (!siteId.HasValue)
+        {
+            siteId = await db.Sites.AsNoTracking()
+                .Select(s => (Guid?)s.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        if (!siteId.HasValue)
+            return Ok(new { ok = false, error = "Cadastre ao menos um Site para testar o modelo de IA configurado." });
+
+        var sampleUpdates = new List<TicketEmailUpdateItem>
+        {
+            new("comment_added", "Técnico N2", "Identificamos que o serviço de spooler travou após atualização do driver. Reiniciamos o serviço e limpamos a fila.", DateTimeOffset.UtcNow.AddMinutes(-12)),
+            new("state_changed", "Técnico N2", "Status alterado para: Aguardando validação do usuário", DateTimeOffset.UtcNow.AddMinutes(-2))
+        };
+
+        var result = await aiSummarizer.SummarizeAsync(
+            Guid.Empty,
+            siteId,
+            null,
+            "Impressora do financeiro não imprime relatórios",
+            sampleUpdates,
+            request.CustomPrompt,
+            ct);
+
+        if (result.UsedFallback || string.IsNullOrWhiteSpace(result.Summary))
+        {
+            return Ok(new
+            {
+                ok = false,
+                usedFallback = true,
+                fallbackReason = result.FallbackReason,
+                error = $"Não foi possível gerar o resumo ({result.FallbackReason ?? "ia_indisponivel"}). Verifique se a IA está configurada neste servidor/site."
+            });
+        }
+
+        return Ok(new
+        {
+            ok = true,
+            summary = result.Summary,
+            actionRequired = result.ActionRequiredFromUser,
+            usedFallback = false
+        });
     }
 
     [HttpGet("inbound/logs")]
@@ -302,6 +382,12 @@ public sealed class TicketEmailSettingsController(
             return BadRequest(new { error = "O chamado não possui solicitante cadastrado com e-mail." });
 
         var settings = await resolver.ResolveForScopeAsync(ticket.ClientId, ticket.SiteId, ct);
+        if (string.IsNullOrWhiteSpace(settings.PublicBaseUrl))
+        {
+            var (detected, _) = await DetectPublicBaseUrlAsync(ticket.ClientId, ct);
+            if (!string.IsNullOrWhiteSpace(detected))
+                settings = settings with { PublicBaseUrl = detected };
+        }
         var created = await accessLinkService.CreateOrRenewAsync(ticket, recipientEmail, settings, ct);
 
         return Ok(new
@@ -339,9 +425,55 @@ public sealed class TicketEmailSettingsController(
         return false;
     }
 
+    private async Task<(string? Url, string Source)> DetectPublicBaseUrlAsync(Guid? clientId, CancellationToken ct)
+    {
+        if (clientId.HasValue)
+        {
+            var client = await db.Clients.AsNoTracking()
+                .Where(c => c.Id == clientId.Value)
+                .Select(c => new { c.PortalCustomDomain, c.PortalSlug })
+                .FirstOrDefaultAsync(ct);
+
+            if (!string.IsNullOrWhiteSpace(client?.PortalCustomDomain))
+            {
+                var d = client.PortalCustomDomain.Trim().TrimEnd('/');
+                var url = d.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || d.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    ? d
+                    : $"https://{d}";
+                return (url, "client_custom_domain");
+            }
+
+            if (!string.IsNullOrWhiteSpace(portalOptions.Value.WildcardSuffix) && !string.IsNullOrWhiteSpace(client?.PortalSlug))
+            {
+                var suffix = portalOptions.Value.WildcardSuffix.Trim().TrimStart('.');
+                return ($"https://{client.PortalSlug.Trim()}.{suffix}", "portal_wildcard");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(portalOptions.Value.BaseUrl))
+            return (portalOptions.Value.BaseUrl.Trim().TrimEnd('/'), "portal_config");
+
+        if (Request.Host.HasValue)
+            return ($"{Request.Scheme}://{Request.Host.Value}", "request_origin");
+
+        return (null, "none");
+    }
+
+    private static object BuildPrimaryEmailSummary(EmailSettings primary) => new
+    {
+        enabled = primary.Enabled,
+        smtpHost = primary.Host,
+        derivedImapHost = EmailInboundSettingsMerger.DeriveImapHostFromSmtp(primary.Host),
+        fromAddress = primary.FromAddress,
+        replyTo = !string.IsNullOrWhiteSpace(primary.ReplyTo) ? primary.ReplyTo : primary.FromAddress,
+        usernameConfigured = !string.IsNullOrWhiteSpace(primary.Username) || !string.IsNullOrWhiteSpace(primary.FromAddress),
+        passwordConfigured = !string.IsNullOrWhiteSpace(primary.Password)
+    };
+
     private static object StripInboundSecrets(EmailInboundSettings s) => new
     {
         s.Enabled,
+        s.UsePrimaryEmailCredentials,
         s.Host,
         s.Port,
         s.UseSsl,

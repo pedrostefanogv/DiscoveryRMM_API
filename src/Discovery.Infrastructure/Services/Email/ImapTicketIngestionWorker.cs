@@ -1,9 +1,11 @@
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Data;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Search;
 using MailKit.Security;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -13,19 +15,32 @@ namespace Discovery.Infrastructure.Services.Email;
 
 /// <summary>
 /// Worker em segundo plano que lê respostas de e-mail via IMAP (MailKit) para
-/// a caixa configurada no servidor e delega ao ITicketEmailInboundProcessor.
+/// o servidor e quaisquer clientes/sites com caixa IMAP própria configurada,
+/// deduplicando conexões idênticas e delegando ao ITicketEmailInboundProcessor.
 /// </summary>
 public sealed class ImapTicketIngestionWorker(
     IServiceScopeFactory scopeFactory,
-    ILogger<ImapTicketIngestionWorker> logger) : BackgroundService
+    ILogger<ImapTicketIngestionWorker> logger,
+    IBackgroundServiceHeartbeat? heartbeat = null) : BackgroundService
 {
+    private const string ServiceName = "ImapTicketIngestionWorker";
     private const int MaxMessagesPerCycle = 25;
     private const int InlineSignatureMaxBytes = 50 * 1024;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        heartbeat?.MarkStarted(ServiceName);
+
         // Aguarda inicialização da API
-        await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken).ConfigureAwait(false);
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            heartbeat?.MarkStopped(ServiceName);
+            return;
+        }
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -33,20 +48,44 @@ public sealed class ImapTicketIngestionWorker(
             try
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<DiscoveryDbContext>();
                 var resolver = scope.ServiceProvider.GetRequiredService<ITicketEmailSettingsResolver>();
-                var policy = await resolver.ResolveAllAsync(null, null, stoppingToken).ConfigureAwait(false);
+                var processor = scope.ServiceProvider.GetRequiredService<ITicketEmailInboundProcessor>();
 
-                delaySeconds = Math.Clamp(policy.Inbound.PollIntervalSeconds, 15, 3600);
+                var polledMailboxes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                if (policy.TicketEmail.InboundReplyEnabled
-                    && policy.Inbound.Enabled
-                    && !string.IsNullOrWhiteSpace(policy.Inbound.Host)
-                    && !string.IsNullOrWhiteSpace(policy.Inbound.Username)
-                    && !string.IsNullOrWhiteSpace(policy.Inbound.Password))
+                // 1. Escopo Servidor
+                var serverPolicy = await resolver.ResolveAllAsync(null, null, stoppingToken).ConfigureAwait(false);
+                delaySeconds = Math.Clamp(serverPolicy.Inbound.PollIntervalSeconds, 15, 3600);
+                await TryPollScopeAsync(serverPolicy, null, null, polledMailboxes, processor, stoppingToken).ConfigureAwait(false);
+
+                // 2. Escopos Cliente com override próprio de inbound
+                var clientIds = await db.ClientConfigurations.AsNoTracking()
+                    .Where(c => c.EmailInboundSettingsJson != null && c.EmailInboundSettingsJson != "{}")
+                    .Select(c => c.ClientId)
+                    .ToListAsync(stoppingToken)
+                    .ConfigureAwait(false);
+
+                foreach (var clientId in clientIds)
                 {
-                    var processor = scope.ServiceProvider.GetRequiredService<ITicketEmailInboundProcessor>();
-                    await PollMailboxAsync(policy.Inbound, processor, stoppingToken).ConfigureAwait(false);
+                    var policy = await resolver.ResolveAllAsync(clientId, null, stoppingToken).ConfigureAwait(false);
+                    await TryPollScopeAsync(policy, clientId, null, polledMailboxes, processor, stoppingToken).ConfigureAwait(false);
                 }
+
+                // 3. Escopos Site com override próprio de inbound
+                var siteScopes = await db.SiteConfigurations.AsNoTracking()
+                    .Where(s => s.EmailInboundSettingsJson != null && s.EmailInboundSettingsJson != "{}")
+                    .Select(s => new { s.ClientId, s.SiteId })
+                    .ToListAsync(stoppingToken)
+                    .ConfigureAwait(false);
+
+                foreach (var s in siteScopes)
+                {
+                    var policy = await resolver.ResolveAllAsync(s.ClientId, s.SiteId, stoppingToken).ConfigureAwait(false);
+                    await TryPollScopeAsync(policy, s.ClientId, s.SiteId, polledMailboxes, processor, stoppingToken).ConfigureAwait(false);
+                }
+
+                heartbeat?.Heartbeat(ServiceName);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -65,6 +104,40 @@ public sealed class ImapTicketIngestionWorker(
             {
                 break;
             }
+        }
+
+        heartbeat?.MarkStopped(ServiceName);
+    }
+
+    private async Task TryPollScopeAsync(
+        ResolvedTicketEmailPolicy policy,
+        Guid? clientId,
+        Guid? siteId,
+        HashSet<string> polledMailboxes,
+        ITicketEmailInboundProcessor processor,
+        CancellationToken ct)
+    {
+        if (!policy.TicketEmail.InboundReplyEnabled
+            || !policy.Inbound.Enabled
+            || string.IsNullOrWhiteSpace(policy.Inbound.Host)
+            || string.IsNullOrWhiteSpace(policy.Inbound.Username)
+            || string.IsNullOrWhiteSpace(policy.Inbound.Password))
+        {
+            return;
+        }
+
+        var key = $"{policy.Inbound.Host.Trim()}|{policy.Inbound.Port}|{policy.Inbound.Username.Trim()}|{policy.Inbound.MailboxFolder.Trim()}";
+        if (!polledMailboxes.Add(key))
+            return;
+
+        try
+        {
+            await PollMailboxAsync(policy.Inbound, processor, clientId, siteId, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Falha ao ler caixa IMAP {Host}/{Folder} (client={ClientId}, site={SiteId}).",
+                policy.Inbound.Host, policy.Inbound.MailboxFolder, clientId, siteId);
         }
     }
 
@@ -87,6 +160,8 @@ public sealed class ImapTicketIngestionWorker(
     private async Task PollMailboxAsync(
         EmailInboundSettings settings,
         ITicketEmailInboundProcessor processor,
+        Guid? scopeClientId,
+        Guid? scopeSiteId,
         CancellationToken ct)
     {
         using var client = new ImapClient
@@ -116,7 +191,7 @@ public sealed class ImapTicketIngestionWorker(
                 var mime = await inbox.GetMessageAsync(uid, ct).ConfigureAwait(false);
                 var inbound = MapMimeMessage(mime);
 
-                await processor.ProcessAsync(inbound, null, null, ct).ConfigureAwait(false);
+                await processor.ProcessAsync(inbound, scopeClientId, scopeSiteId, ct).ConfigureAwait(false);
 
                 await inbox.AddFlagsAsync(uid, MessageFlags.Seen, true, ct).ConfigureAwait(false);
                 if (processedFolder is not null)
