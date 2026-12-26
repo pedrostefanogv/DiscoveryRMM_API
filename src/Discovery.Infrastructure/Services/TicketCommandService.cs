@@ -35,6 +35,7 @@ public sealed class TicketCommandService : ITicketCommandService
     private readonly ITicketWatcherRepository? _watcherRepository;
     private readonly IAgentMessaging? _agentMessaging;
     private readonly ITicketApprovalRepository? _approvalRepository;
+    private readonly ITicketEmailNotificationService? _ticketEmailNotification;
     private readonly ILogger<TicketCommandService>? _logger;
 
     public TicketCommandService(
@@ -56,7 +57,8 @@ public sealed class TicketCommandService : ITicketCommandService
         ITicketWatcherRepository? watcherRepository = null,
         IAgentMessaging? agentMessaging = null,
         ITicketApprovalRepository? approvalRepository = null,
-        ILogger<TicketCommandService>? logger = null)
+        ILogger<TicketCommandService>? logger = null,
+        ITicketEmailNotificationService? ticketEmailNotification = null)
     {
         _repo = repo;
         _activityLog = activityLog;
@@ -77,6 +79,7 @@ public sealed class TicketCommandService : ITicketCommandService
         _agentMessaging = agentMessaging;
         _approvalRepository = approvalRepository;
         _logger = logger;
+        _ticketEmailNotification = ticketEmailNotification;
     }
 
     public Task<Ticket> CreateTicketAsync(
@@ -209,6 +212,19 @@ public sealed class TicketCommandService : ITicketCommandService
             null, null, null, "Ticket created");
         await _mediator.Publish(new TicketCreatedEvent(ticket.Id, ticket.Title,
             ticket.ClientId, ticket.SiteId, ticket.AssignedToUserId, ticket.CreatedAt), ct);
+
+        if (_ticketEmailNotification is not null)
+        {
+            await _ticketEmailNotification.NotifyTicketEventAsync(
+                ticket.Id,
+                "created",
+                actorName: null,
+                publicContent: ticket.Description,
+                commentId: null,
+                actorUserId: requesterUserId,
+                actorClientUserId: requesterClientUserId,
+                ct: ct);
+        }
 
         // Aprovação automática configurada no template (quando há aprovador padrão definido)
         if (templateId.HasValue && _approvalRepository is not null)
@@ -752,6 +768,19 @@ public sealed class TicketCommandService : ITicketCommandService
                 }
                 catch { /* realtime best-effort */ }
             }
+        }
+
+        if (!isInternal && _ticketEmailNotification is not null)
+        {
+            await _ticketEmailNotification.NotifyTicketEventAsync(
+                ticketId,
+                "comment_added",
+                comment.Author,
+                comment.Content,
+                commentId: comment.Id,
+                actorUserId: userId,
+                actorClientUserId: authorClientUserId,
+                ct: ct);
         }
 
         return comment;

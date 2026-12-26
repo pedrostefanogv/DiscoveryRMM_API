@@ -25,6 +25,7 @@ public class TicketWorkflowService : ITicketWorkflowService
     private readonly IAgentMessaging? _agentMessaging;
     private readonly ITicketRelationRepository? _relationRepository;
     private readonly ITicketApprovalRepository? _approvalRepository;
+    private readonly ITicketEmailNotificationService? _ticketEmailNotification;
 
     public TicketWorkflowService(
         ITicketRepository ticketRepo,
@@ -38,7 +39,8 @@ public class TicketWorkflowService : ITicketWorkflowService
         ITicketWatcherRepository? watcherRepository = null,
         IAgentMessaging? agentMessaging = null,
         ITicketRelationRepository? relationRepository = null,
-        ITicketApprovalRepository? approvalRepository = null)
+        ITicketApprovalRepository? approvalRepository = null,
+        ITicketEmailNotificationService? ticketEmailNotification = null)
     {
         _ticketRepo = ticketRepo;
         _workflowRepo = workflowRepo;
@@ -52,6 +54,7 @@ public class TicketWorkflowService : ITicketWorkflowService
         _agentMessaging = agentMessaging;
         _relationRepository = relationRepository;
         _approvalRepository = approvalRepository;
+        _ticketEmailNotification = ticketEmailNotification;
     }
 
     public async Task<Ticket> TransitionAsync(
@@ -289,6 +292,20 @@ public class TicketWorkflowService : ITicketWorkflowService
                     ct);
             }
             catch { /* realtime best-effort */ }
+        }
+
+        if (updatedTicket is not null && _ticketEmailNotification is not null)
+        {
+            var emailEventType = newState?.IsFinal == true ? "closed" : "state_changed";
+            await _ticketEmailNotification.NotifyTicketEventAsync(
+                updatedTicket.Id,
+                emailEventType,
+                actorName: null,
+                publicContent: $"Status alterado para: {stateLabel}",
+                commentId: null,
+                actorUserId: changedByUserId,
+                actorClientUserId: null,
+                ct: ct);
         }
 
         return updatedTicket!;

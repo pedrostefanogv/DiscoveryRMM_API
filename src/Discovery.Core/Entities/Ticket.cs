@@ -58,6 +58,9 @@ public class Ticket
 
     /// <summary>Método de autenticação usado na abertura pelo ClientUser ("oidc" | "saml2" | "ad_agent_asserted").</summary>
     public string? RequesterAuthMethod { get; set; }
+
+    /// <summary>Chave estável de thread RFC 5322 usada em Message-ID/References/Reply-To.</summary>
+    public string? EmailThreadKey { get; set; }
     
     // SLA Tracking
     public DateTime? SlaExpiresAt { get; set; }

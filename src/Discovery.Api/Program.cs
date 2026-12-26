@@ -308,6 +308,16 @@ builder.Services.AddScoped<Discovery.Infrastructure.Services.Email.EmailSecretCo
 builder.Services.AddScoped<Discovery.Core.Interfaces.IEmailOutboxService, Discovery.Infrastructure.Services.Email.EmailOutboxService>();
 builder.Services.AddHostedService<Discovery.Infrastructure.Services.Email.EmailOutboxBackgroundService>();
 
+// Evolução de chamados por e-mail: outbound + digest + magic link + IMAP inbound + IA segura
+builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketEmailSettingsResolver, Discovery.Infrastructure.Services.Tickets.TicketEmailSettingsResolver>();
+builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketEmailOutboundAiSummarizer, Discovery.Infrastructure.Services.Tickets.TicketEmailOutboundAiSummarizer>();
+builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketAccessLinkService, Discovery.Infrastructure.Services.Tickets.TicketAccessLinkService>();
+builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketEmailNotificationService, Discovery.Infrastructure.Services.Tickets.TicketEmailNotificationService>();
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Tickets.TicketEmailAiAnalyzer>();
+builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketEmailInboundProcessor, Discovery.Infrastructure.Services.Tickets.TicketEmailInboundProcessor>();
+builder.Services.AddHostedService<Discovery.Infrastructure.Services.Tickets.TicketEmailDigestBackgroundService>();
+builder.Services.AddHostedService<Discovery.Infrastructure.Services.Email.ImapTicketIngestionWorker>();
+
 // Opções de processo do subsistema de e-mail. O ContentRoot precisa vir do host:
 // sem ele o diretório da caixa de saída (caminho relativo no appsettings) cairia
 // no diretório ATUAL do processo — funciona por acaso no host ASP.NET Core e

@@ -37,6 +37,8 @@ public class EmailOutboxMessage
     public string? LastError { get; set; }
     public string? FallbackReason { get; set; }
     public string? Source { get; set; }
+    public string? HeadersJson { get; set; }
+    public Guid? TicketId { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }

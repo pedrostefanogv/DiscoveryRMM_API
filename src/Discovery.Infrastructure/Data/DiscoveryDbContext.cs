@@ -45,6 +45,9 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<SiteConfiguration> SiteConfigurations => Set<SiteConfiguration>();
     public DbSet<Ticket> Tickets => Set<Ticket>();
     public DbSet<TicketComment> TicketComments => Set<TicketComment>();
+    public DbSet<TicketAccessLink> TicketAccessLinks => Set<TicketAccessLink>();
+    public DbSet<TicketEmailPendingEvent> TicketEmailPendingEvents => Set<TicketEmailPendingEvent>();
+    public DbSet<EmailInboundLog> EmailInboundLogs => Set<EmailInboundLog>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
     public DbSet<WorkflowState> WorkflowStates => Set<WorkflowState>();
     public DbSet<WorkflowTransition> WorkflowTransitions => Set<WorkflowTransition>();
@@ -279,6 +282,45 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
             b.Property(x => x.Transport).HasMaxLength(32);
             b.Property(x => x.MessageId).HasMaxLength(500);
             b.Property(x => x.Source).HasMaxLength(64);
+            b.Property(x => x.HeadersJson).HasColumnType("jsonb");
+            b.HasIndex(x => x.TicketId);
+        });
+
+        modelBuilder.Entity<TicketAccessLink>(b =>
+        {
+            b.ToTable("ticket_access_links");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.RecipientEmail).HasMaxLength(320).IsRequired();
+            b.Property(x => x.TokenHash).HasMaxLength(128).IsRequired();
+            b.Property(x => x.OtpCodeHash).HasMaxLength(128);
+            b.HasIndex(x => x.TokenHash).IsUnique();
+            b.HasIndex(x => x.TicketId);
+        });
+
+        modelBuilder.Entity<TicketEmailPendingEvent>(b =>
+        {
+            b.ToTable("ticket_email_pending_events");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.RecipientEmail).HasMaxLength(320).IsRequired();
+            b.Property(x => x.RecipientName).HasMaxLength(200);
+            b.Property(x => x.EventType).HasMaxLength(32).IsRequired();
+            b.Property(x => x.ActorName).HasMaxLength(200);
+            b.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            b.HasIndex(x => new { x.Status, x.SendAfterUtc });
+            b.HasIndex(x => new { x.TicketId, x.RecipientEmail, x.Status });
+        });
+
+        modelBuilder.Entity<EmailInboundLog>(b =>
+        {
+            b.ToTable("email_inbound_logs");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.MessageId).HasMaxLength(255).IsRequired();
+            b.Property(x => x.FromAddress).HasMaxLength(320).IsRequired();
+            b.Property(x => x.Subject).HasMaxLength(500);
+            b.Property(x => x.Status).HasMaxLength(48).IsRequired();
+            b.Property(x => x.Reason).HasMaxLength(1000);
+            b.HasIndex(x => x.MessageId).IsUnique();
+            b.HasIndex(x => x.TicketId);
         });
 
         modelBuilder.HasDbFunction(typeof(DiscoveryDbContext).GetMethod(nameof(JsonbAsText), [typeof(string)])!)

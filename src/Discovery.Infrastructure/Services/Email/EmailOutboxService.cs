@@ -34,20 +34,44 @@ public sealed class EmailOutboxService : IEmailOutboxService
         _ => TimeSpan.FromHours(2),
     };
 
-    public async Task<EmailOutboxMessage> EnqueueAsync(
+    public Task<EmailOutboxMessage> EnqueueAsync(
         EmailMessage message,
         Guid? clientId = null,
         Guid? siteId = null,
         string? source = null,
         int maxAttempts = 5,
         CancellationToken ct = default)
+        => EnqueueInternalAsync(message, null, clientId, siteId, source, maxAttempts, ct);
+
+    public Task<EmailOutboxMessage> EnqueueForTicketAsync(
+        EmailMessage message,
+        Guid ticketId,
+        Guid? clientId = null,
+        Guid? siteId = null,
+        string? source = null,
+        int maxAttempts = 5,
+        CancellationToken ct = default)
+        => EnqueueInternalAsync(message, ticketId, clientId, siteId, source, maxAttempts, ct);
+
+    private async Task<EmailOutboxMessage> EnqueueInternalAsync(
+        EmailMessage message,
+        Guid? ticketId,
+        Guid? clientId,
+        Guid? siteId,
+        string? source,
+        int maxAttempts,
+        CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
+        var headersJson = message.Headers is { Count: > 0 }
+            ? System.Text.Json.JsonSerializer.Serialize(message.Headers)
+            : null;
         var entity = new EmailOutboxMessage
         {
             Id = Guid.NewGuid(),
             ClientId = clientId,
             SiteId = siteId,
+            TicketId = ticketId,
             ToAddress = Truncate(message.To, 320),
             ToDisplayName = TruncateNullable(message.ToDisplayName, 200),
             FromAddress = TruncateNullable(message.FromAddress, 320),
@@ -56,6 +80,7 @@ public sealed class EmailOutboxService : IEmailOutboxService
             Subject = Truncate(message.Subject, 500),
             HtmlBody = message.HtmlBody,
             TextBody = message.TextBody,
+            HeadersJson = headersJson,
             Status = EmailOutboxStatus.Pending,
             AttemptCount = 0,
             MaxAttempts = Math.Clamp(maxAttempts, 1, 20),
@@ -213,6 +238,16 @@ public sealed class EmailOutboxService : IEmailOutboxService
                 : item.ClientId.HasValue
                     ? await _settingsResolver.ResolveForClientAsync(item.ClientId.Value, ct).ConfigureAwait(false)
                     : await _settingsResolver.ResolveServerAsync(ct).ConfigureAwait(false);
+            IReadOnlyDictionary<string, string>? headers = null;
+            if (!string.IsNullOrWhiteSpace(item.HeadersJson))
+            {
+                try
+                {
+                    headers = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(item.HeadersJson);
+                }
+                catch { /* header JSON malformado não bloqueia envio */ }
+            }
+
             var msg = new EmailMessage(
                 To: item.ToAddress,
                 Subject: item.Subject,
@@ -221,7 +256,8 @@ public sealed class EmailOutboxService : IEmailOutboxService
                 FromAddress: item.FromAddress ?? settings.FromAddress,
                 FromName: item.FromName ?? settings.FromName,
                 ReplyTo: item.ReplyTo ?? settings.ReplyTo,
-                ToDisplayName: item.ToDisplayName);
+                ToDisplayName: item.ToDisplayName,
+                Headers: headers);
 
             var result = await _emailSender.SendAsync(msg, settings, ct).ConfigureAwait(false);
             ApplySendResult(item, result, now);

@@ -605,4 +605,24 @@ public class ServerConfiguration
     /// <summary>Somente leitura: há token de API de e-mail configurado (sem expor o valor).</summary>
     [NotMapped]
     public bool EmailApiTokenConfigured { get; set; }
+
+    // ============ Evolução de Chamados por E-mail & Inbound (IMAP) ============
+
+    /// <summary>Política JSONB de notificação de chamados, link seguro, inbound e IA.</summary>
+    public string TicketEmailSettingsJson { get; set; } = "{}";
+
+    /// <summary>Configuração JSONB de recebimento IMAP (sem segredos).</summary>
+    public string EmailInboundSettingsJson { get; set; } = "{}";
+
+    [JsonIgnore]
+    public string? EmailInboundUsernameEncrypted { get; set; }
+
+    [JsonIgnore]
+    public string? EmailInboundPasswordEncrypted { get; set; }
+
+    [NotMapped]
+    public bool EmailInboundUsernameConfigured { get; set; }
+
+    [NotMapped]
+    public bool EmailInboundPasswordConfigured { get; set; }
 }

@@ -325,4 +325,21 @@ public class ClientConfiguration
 
     /// <summary>Habilita SSO silencioso via WebView2/PRT no Agent (default efetivo true).</summary>
     public bool? AgentSilentSsoEnabled { get; set; }
+
+    // ============ Evolução de Chamados por E-mail & Inbound (IMAP) ============
+
+    public string? TicketEmailSettingsJson { get; set; }
+    public string? EmailInboundSettingsJson { get; set; }
+
+    [JsonIgnore]
+    public string? EmailInboundUsernameEncrypted { get; set; }
+
+    [JsonIgnore]
+    public string? EmailInboundPasswordEncrypted { get; set; }
+
+    [NotMapped]
+    public bool EmailInboundUsernameConfigured { get; set; }
+
+    [NotMapped]
+    public bool EmailInboundPasswordConfigured { get; set; }
 }

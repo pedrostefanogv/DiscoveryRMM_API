@@ -23,6 +23,16 @@ public interface IEmailOutboxService
         int maxAttempts = 5,
         CancellationToken ct = default);
 
+    Task<EmailOutboxMessage> EnqueueForTicketAsync(
+        EmailMessage message,
+        Guid ticketId,
+        Guid? clientId = null,
+        Guid? siteId = null,
+        string? source = null,
+        int maxAttempts = 5,
+        CancellationToken ct = default)
+        => EnqueueAsync(message, clientId, siteId, source, maxAttempts, ct);
+
     Task<EmailOutboxMessage> RecordImmediateResultAsync(
         EmailMessage message,
         EmailSendResult result,
