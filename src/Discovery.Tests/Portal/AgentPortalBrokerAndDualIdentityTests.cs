@@ -23,7 +23,7 @@ using Discovery.Infrastructure.Repositories;
 using Discovery.Infrastructure.Repositories.Portal;
 using Discovery.Infrastructure.Services;
 using Discovery.Infrastructure.Services.Portal;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
@@ -702,14 +702,23 @@ public class AgentPortalBrokerAndDualIdentityTests
 
     private sealed class DispatchMediator(Func<object, CancellationToken, Task<object>> dispatch) : IMediator
     {
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
-            => dispatch(request, cancellationToken).ContinueWith(t => (TResponse)t.Result, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
-            => dispatch(request, cancellationToken);
+        public async ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+            => (TResponse)await dispatch(request, cancellationToken);
 
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
-            => dispatch(request, cancellationToken)!;
+        public async ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
+            => await dispatch(request, cancellationToken);
+
+        public async ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
+            => await dispatch(request, cancellationToken);
 
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
@@ -717,7 +726,7 @@ public class AgentPortalBrokerAndDualIdentityTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification => ValueTask.CompletedTask;
     }
 }

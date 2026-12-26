@@ -5,7 +5,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -24,7 +24,7 @@ public sealed class MergeTicketsCommandHandler(
     ILogger<MergeTicketsCommandHandler> logger
 ) : IRequestHandler<MergeTicketsCommand, Result<MergeTicketsResult>>
 {
-    public async Task<Result<MergeTicketsResult>> Handle(MergeTicketsCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<MergeTicketsResult>> Handle(MergeTicketsCommand cmd, CancellationToken ct)
     {
         var target = await db.Tickets
             .FirstOrDefaultAsync(t => t.Id == cmd.TargetTicketId && t.DeletedAt == null, ct);

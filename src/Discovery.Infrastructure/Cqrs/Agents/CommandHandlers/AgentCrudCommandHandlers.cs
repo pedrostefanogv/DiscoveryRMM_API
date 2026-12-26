@@ -11,7 +11,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
 
@@ -24,7 +24,7 @@ public sealed class ApproveZeroTouchCommandHandler(
     IAgentMessaging messaging
 ) : IRequestHandler<ApproveZeroTouchCommand, Result<AgentDto>>
 {
-    public async Task<Result<AgentDto>> Handle(ApproveZeroTouchCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentDto>> Handle(ApproveZeroTouchCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -87,7 +87,7 @@ public sealed class CreateAgentCommandHandler(
     IAgentMessaging? messaging = null
 ) : IRequestHandler<CreateAgentCommand, Result<AgentDto>>
 {
-    public async Task<Result<AgentDto>> Handle(CreateAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentDto>> Handle(CreateAgentCommand cmd, CancellationToken ct)
     {
         var site = await siteRepo.GetByIdAsync(cmd.SiteId);
         var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Create);
@@ -163,7 +163,7 @@ public sealed class UpdateAgentCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<UpdateAgentCommand, Result<AgentDto>>
 {
-    public async Task<Result<AgentDto>> Handle(UpdateAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentDto>> Handle(UpdateAgentCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.Id);
         if (agent is null)
@@ -256,7 +256,7 @@ public sealed class DeleteAgentCommandHandler(
     IAgentMessaging? messaging = null
 ) : IRequestHandler<DeleteAgentCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteAgentCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.Id);
         if (agent is null)
@@ -327,7 +327,7 @@ public sealed class RequestAgentDecommissionCommandHandler(
     ILogger<RequestAgentDecommissionCommandHandler> logger
 ) : IRequestHandler<RequestAgentDecommissionCommand, Result<AgentDecommissionDispatchDto>>
 {
-    public async Task<Result<AgentDecommissionDispatchDto>> Handle(RequestAgentDecommissionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentDecommissionDispatchDto>> Handle(RequestAgentDecommissionCommand cmd, CancellationToken ct)
     {
         // IgnoreQueryFilters: o agente acabou de ir para a lixeira (DeletedAt
         // preenchido) e o status Online dele é justamente o que decide o envio.
@@ -379,7 +379,7 @@ public sealed class PurgeAgentCommandHandler(
     IAgentMessaging? messaging = null
 ) : IRequestHandler<PurgeAgentCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(PurgeAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(PurgeAgentCommand cmd, CancellationToken ct)
     {
         var agent = await db.Agents
             .AsNoTracking()
@@ -487,7 +487,7 @@ public sealed class RestoreAgentCommandHandler(
     IAgentMessaging? messaging = null
 ) : IRequestHandler<RestoreAgentCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RestoreAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RestoreAgentCommand cmd, CancellationToken ct)
     {
         var agent = await db.Agents
             .IgnoreQueryFilters()

@@ -6,7 +6,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Services;

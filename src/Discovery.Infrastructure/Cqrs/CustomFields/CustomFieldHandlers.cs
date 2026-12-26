@@ -10,14 +10,14 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.CustomFields;
 
 public sealed class ListCustomFieldsQueryHandler(ICustomFieldService svc, DiscoveryDbContext db) : IRequestHandler<ListCustomFieldsQuery, Result<IReadOnlyList<CustomFieldDto>>>
 {
-    public async Task<Result<IReadOnlyList<CustomFieldDto>>> Handle(ListCustomFieldsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<CustomFieldDto>>> Handle(ListCustomFieldsQuery q, CancellationToken ct)
     {
         var defs = await svc.GetDefinitionsAsync(q.ScopeType, q.IncludeInactive, ct);
 
@@ -53,7 +53,7 @@ public sealed class ListCustomFieldsQueryHandler(ICustomFieldService svc, Discov
 
 public sealed class GetCustomFieldByIdQueryHandler(ICustomFieldService svc, DiscoveryDbContext db) : IRequestHandler<GetCustomFieldByIdQuery, Result<CustomFieldDto>>
 {
-    public async Task<Result<CustomFieldDto>> Handle(GetCustomFieldByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<CustomFieldDto>> Handle(GetCustomFieldByIdQuery q, CancellationToken ct)
     {
         var d = await svc.GetDefinitionByIdAsync(q.Id, ct);
         if (d is null) return Result<CustomFieldDto>.Failure(Error.NotFound($"CustomField {q.Id} not found"));
@@ -68,7 +68,7 @@ public sealed class GetCustomFieldByIdQueryHandler(ICustomFieldService svc, Disc
 
 public sealed class CreateCustomFieldCommandHandler(ICustomFieldService svc, DiscoveryDbContext db) : IRequestHandler<CreateCustomFieldCommand, Result<CustomFieldDto>>
 {
-    public async Task<Result<CustomFieldDto>> Handle(CreateCustomFieldCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CustomFieldDto>> Handle(CreateCustomFieldCommand cmd, CancellationToken ct)
     {
         var options = cmd.Options ?? CustomFieldHandlerHelper.ParseOptionsJson(cmd.OptionsJson);
         var input = new UpsertCustomFieldDefinitionInput(
@@ -112,7 +112,7 @@ public sealed class CreateCustomFieldCommandHandler(ICustomFieldService svc, Dis
 
 public sealed class UpdateCustomFieldCommandHandler(ICustomFieldService svc, DiscoveryDbContext db) : IRequestHandler<UpdateCustomFieldCommand, Result<CustomFieldDto>>
 {
-    public async Task<Result<CustomFieldDto>> Handle(UpdateCustomFieldCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CustomFieldDto>> Handle(UpdateCustomFieldCommand cmd, CancellationToken ct)
     {
         var d = await svc.GetDefinitionByIdAsync(cmd.Id, ct);
         if (d is null) return Result<CustomFieldDto>.Failure(Error.NotFound($"CustomField {cmd.Id} not found"));
@@ -178,7 +178,7 @@ public sealed class UpdateCustomFieldCommandHandler(ICustomFieldService svc, Dis
 
 public sealed class DeactivateCustomFieldCommandHandler(ICustomFieldService svc) : IRequestHandler<DeactivateCustomFieldCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeactivateCustomFieldCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeactivateCustomFieldCommand cmd, CancellationToken ct)
     {
         var ok = await svc.DeactivateDefinitionAsync(cmd.Id, ct);
         return ok ? Result<VoidResult>.Success(VoidResult.Value) : Result<VoidResult>.Failure(Error.NotFound($"CustomField {cmd.Id} not found"));
@@ -191,7 +191,7 @@ public sealed class ListCustomFieldValuesQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<ListCustomFieldValuesQuery, Result<CursorPageDto<CustomFieldResolvedValueDto>>>
 {
-    public async Task<Result<CursorPageDto<CustomFieldResolvedValueDto>>> Handle(ListCustomFieldValuesQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<CustomFieldResolvedValueDto>>> Handle(ListCustomFieldValuesQuery q, CancellationToken ct)
     {
         var denied = await CustomFieldScopeGuard.EnsureScopeAccessAsync(
             db, scopeContext, q.ScopeType, q.EntityId, ActionType.View, ct);
@@ -209,7 +209,7 @@ public sealed class UpsertCustomFieldValueCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<UpsertCustomFieldValueCommand, Result<CustomFieldResolvedValueDto>>
 {
-    public async Task<Result<CustomFieldResolvedValueDto>> Handle(UpsertCustomFieldValueCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CustomFieldResolvedValueDto>> Handle(UpsertCustomFieldValueCommand cmd, CancellationToken ct)
     {
         var denied = await CustomFieldScopeGuard.EnsureScopeAccessAsync(
             db, scopeContext, cmd.ScopeType, cmd.EntityId, ActionType.Edit, ct);

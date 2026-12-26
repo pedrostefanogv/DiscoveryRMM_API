@@ -3,13 +3,13 @@ using Discovery.Core.Cqrs.EscalationRules.Commands;
 using Discovery.Core.Cqrs.EscalationRules.Queries;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.EscalationRules;
 
 public sealed class ListEscalationRulesQueryHandler(IEscalationRuleService svc) : IRequestHandler<ListEscalationRulesQuery, Result<IReadOnlyList<EscalationRuleDto>>>
 {
-    public async Task<Result<IReadOnlyList<EscalationRuleDto>>> Handle(ListEscalationRulesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<EscalationRuleDto>>> Handle(ListEscalationRulesQuery q, CancellationToken ct)
     {
         IReadOnlyList<TicketEscalationRule> rules;
         if (q.WorkflowProfileId.HasValue)
@@ -24,7 +24,7 @@ public sealed class ListEscalationRulesQueryHandler(IEscalationRuleService svc) 
 
 public sealed class GetEscalationRuleByIdQueryHandler(IEscalationRuleService svc) : IRequestHandler<GetEscalationRuleByIdQuery, Result<EscalationRuleDto>>
 {
-    public async Task<Result<EscalationRuleDto>> Handle(GetEscalationRuleByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<EscalationRuleDto>> Handle(GetEscalationRuleByIdQuery q, CancellationToken ct)
     {
         var r = await svc.GetByIdAsync(q.Id, ct);
         if (r is null) return Result<EscalationRuleDto>.Failure(Error.NotFound($"Rule {q.Id} not found"));
@@ -34,7 +34,7 @@ public sealed class GetEscalationRuleByIdQueryHandler(IEscalationRuleService svc
 
 public sealed class CreateEscalationRuleCommandHandler(IEscalationRuleService svc, IConfigurationAuditService audit) : IRequestHandler<CreateEscalationRuleCommand, Result<EscalationRuleDto>>
 {
-    public async Task<Result<EscalationRuleDto>> Handle(CreateEscalationRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<EscalationRuleDto>> Handle(CreateEscalationRuleCommand cmd, CancellationToken ct)
     {
         var r = new TicketEscalationRule { WorkflowProfileId = cmd.WorkflowProfileId, Name = cmd.Name, TriggerAtSlaPercent = cmd.TriggerAtSlaPercent ?? 0, TriggerAtHoursBefore = cmd.TriggerAtHoursBefore ?? 0, ReassignToUserId = cmd.ReassignToUserId, ReassignToDepartmentId = cmd.ReassignToDepartmentId, BumpPriority = cmd.BumpPriority ?? false, NotifyAssignee = cmd.NotifyAssignee, IsActive = true, EscalationCooldownMinutes = cmd.EscalationCooldownMinutes is > 0 ? cmd.EscalationCooldownMinutes.Value : 360, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
         var created = await svc.CreateAsync(r, ct);
@@ -45,7 +45,7 @@ public sealed class CreateEscalationRuleCommandHandler(IEscalationRuleService sv
 
 public sealed class UpdateEscalationRuleCommandHandler(IEscalationRuleService svc, IConfigurationAuditService audit) : IRequestHandler<UpdateEscalationRuleCommand, Result<EscalationRuleDto>>
 {
-    public async Task<Result<EscalationRuleDto>> Handle(UpdateEscalationRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<EscalationRuleDto>> Handle(UpdateEscalationRuleCommand cmd, CancellationToken ct)
     {
         var r = await svc.GetByIdAsync(cmd.Id, ct);
         if (r is null) return Result<EscalationRuleDto>.Failure(Error.NotFound($"Rule {cmd.Id} not found"));
@@ -79,7 +79,7 @@ internal static class EscalationRuleAudit
 
 public sealed class DeleteEscalationRuleCommandHandler(IEscalationRuleService svc, IConfigurationAuditService audit) : IRequestHandler<DeleteEscalationRuleCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteEscalationRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteEscalationRuleCommand cmd, CancellationToken ct)
     {
         await svc.DeleteAsync(cmd.Id, ct);
         await audit.LogChangeAsync("TicketEscalationRule", cmd.Id, "deleted", cmd.Id.ToString(), null);

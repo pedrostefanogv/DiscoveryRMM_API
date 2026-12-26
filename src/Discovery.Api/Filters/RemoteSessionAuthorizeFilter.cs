@@ -20,6 +20,12 @@ public class RemoteSessionAuthorizeAttribute : Attribute, IFilterFactory
     /// </summary>
     public bool AllowPending { get; init; }
 
+    /// <summary>
+    /// Aceita sessões já encerradas (ex.: /renew idempotente que retorna
+    /// sessionActive=false para o viewer parar o keepalive sem receber 401).
+    /// </summary>
+    public bool AllowClosed { get; init; }
+
     public bool IsReusable => false;
 
     public IFilterMetadata CreateInstance(IServiceProvider serviceProvider)
@@ -28,7 +34,8 @@ public class RemoteSessionAuthorizeAttribute : Attribute, IFilterFactory
             serviceProvider.GetRequiredService<ILogger<RemoteSessionAuthorizeFilter>>(),
             serviceProvider.GetRequiredService<Services.RemoteSessionScopeResolver>(),
             RequiredAction,
-            AllowPending);
+            AllowPending,
+            AllowClosed);
 }
 
 internal class RemoteSessionAuthorizeFilter : IAsyncActionFilter
@@ -38,19 +45,22 @@ internal class RemoteSessionAuthorizeFilter : IAsyncActionFilter
     private readonly Services.RemoteSessionScopeResolver _scopeResolver;
     private readonly ActionType _requiredAction;
     private readonly bool _allowPending;
+    private readonly bool _allowClosed;
 
     public RemoteSessionAuthorizeFilter(
         IRemoteSessionManager sessionManager,
         ILogger<RemoteSessionAuthorizeFilter> logger,
         Services.RemoteSessionScopeResolver scopeResolver,
         ActionType requiredAction,
-        bool allowPending)
+        bool allowPending,
+        bool allowClosed = false)
     {
         _sessionManager = sessionManager;
         _logger = logger;
         _scopeResolver = scopeResolver;
         _requiredAction = requiredAction;
         _allowPending = allowPending;
+        _allowClosed = allowClosed;
     }
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
@@ -112,6 +122,18 @@ internal class RemoteSessionAuthorizeFilter : IAsyncActionFilter
         {
             try
             {
+                if (_allowClosed)
+                {
+                    var candidate = await _sessionManager.GetRawSessionAsync(sessionId, context.HttpContext.RequestAborted);
+                    if (candidate is not null &&
+                        candidate.UserId == userId &&
+                        candidate.AgentId == agentId &&
+                        !Discovery.Core.Enums.RemoteSessionStatus.IsOpen(candidate.Status))
+                    {
+                        await next();
+                        return;
+                    }
+                }
                 var session = await _sessionManager.GetForUserAsync(
                     sessionId, userId, _allowPending, context.HttpContext.RequestAborted);
                 if (session is null)

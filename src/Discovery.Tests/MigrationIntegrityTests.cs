@@ -128,9 +128,14 @@ public class MigrationIntegrityTests
             .OrderBy(item => item.Number)
             .ToList();
 
+        // Exceção histórica aceita: M296..M299 (20261123_296..20261125_299) já foram
+        // aplicadas em produção após M295 (20270128_295) e não devem ser renumeradas.
+        var acceptedHistoricalPairs = new HashSet<(int First, int Second)> { (295, 296) };
+
         var regressions = named
             .Zip(named.Skip(1))
-            .Where(pair => pair.Second.Version <= pair.First.Version)
+            .Where(pair => pair.Second.Version <= pair.First.Version &&
+                           !acceptedHistoricalPairs.Contains((pair.First.Number, pair.Second.Number)))
             .Select(pair => $"{pair.First.Name}({pair.First.Version}) >= {pair.Second.Name}({pair.Second.Version})")
             .ToList();
 

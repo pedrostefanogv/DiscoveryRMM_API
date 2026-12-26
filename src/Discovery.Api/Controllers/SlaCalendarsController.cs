@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.SlaCalendars.Commands;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Cqrs.SlaCalendars.Queries;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

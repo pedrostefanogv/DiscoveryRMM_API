@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Patches;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Patches;
 
@@ -23,7 +23,7 @@ public sealed class ApplyAgentPatchOsPolicyCommandHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<ApplyAgentPatchOsPolicyCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(ApplyAgentPatchOsPolicyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PatchDispatchDto>> Handle(ApplyAgentPatchOsPolicyCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -106,7 +106,7 @@ public sealed class RollbackAgentPatchOsPolicyCommandHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<RollbackAgentPatchOsPolicyCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(RollbackAgentPatchOsPolicyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PatchDispatchDto>> Handle(RollbackAgentPatchOsPolicyCommand cmd, CancellationToken ct)
     {
         var state = await patchRepo.GetLatestOsStateAsync(cmd.AgentId, ct);
         if (state is null)

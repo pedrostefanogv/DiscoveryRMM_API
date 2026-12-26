@@ -1,6 +1,6 @@
 using Discovery.Core.Cqrs.Agents.Maintenance.Commands;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Quartz;

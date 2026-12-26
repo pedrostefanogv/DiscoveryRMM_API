@@ -7,7 +7,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -88,7 +88,7 @@ public sealed class StartTicketChatSessionCommandHandler(
     ILogger<StartTicketChatSessionCommandHandler> logger)
     : IRequestHandler<StartTicketChatSessionCommand, Result<TicketChatSessionDto>>
 {
-    public async Task<Result<TicketChatSessionDto>> Handle(StartTicketChatSessionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatSessionDto>> Handle(StartTicketChatSessionCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketQueryService.GetTicketByIdAsync(cmd.TicketId, ct);
         if (ticket is null)
@@ -212,7 +212,7 @@ public sealed class StartAgentSupportChatSessionCommandHandler(
     ILogger<StartAgentSupportChatSessionCommandHandler> logger)
     : IRequestHandler<StartAgentSupportChatSessionCommand, Result<TicketChatSessionDto>>
 {
-    public async Task<Result<TicketChatSessionDto>> Handle(StartAgentSupportChatSessionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatSessionDto>> Handle(StartAgentSupportChatSessionCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepository.GetByIdAsync(cmd.AgentId);
         if (agent is null || agent.DeletedAt is not null)
@@ -358,7 +358,7 @@ public sealed class RetryTicketChatInviteCommandHandler(
     IOptions<TicketChatOptions> options)
     : IRequestHandler<RetryTicketChatInviteCommand, Result<TicketChatSessionDto>>
 {
-    public async Task<Result<TicketChatSessionDto>> Handle(RetryTicketChatInviteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatSessionDto>> Handle(RetryTicketChatInviteCommand cmd, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(cmd.SessionId, ct);
         if (session is null)
@@ -414,7 +414,7 @@ public sealed class RespondTicketChatInviteCommandHandler(
     ILogger<RespondTicketChatInviteCommandHandler> logger)
     : IRequestHandler<RespondTicketChatInviteCommand, Result<TicketChatSessionDto>>
 {
-    public async Task<Result<TicketChatSessionDto>> Handle(RespondTicketChatInviteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatSessionDto>> Handle(RespondTicketChatInviteCommand cmd, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(cmd.SessionId, ct);
 
@@ -545,7 +545,7 @@ public sealed class SendTicketChatMessageCommandHandler(
     ITicketChatParticipantRepository? participantRepository = null)
     : IRequestHandler<SendTicketChatMessageCommand, Result<TicketChatMessageDto>>
 {
-    public async Task<Result<TicketChatMessageDto>> Handle(SendTicketChatMessageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatMessageDto>> Handle(SendTicketChatMessageCommand cmd, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(cmd.SessionId, ct);
         if (session is null)
@@ -697,7 +697,7 @@ public sealed class EndTicketChatSessionCommandHandler(
     ISupportCallService? supportCallService = null)
     : IRequestHandler<EndTicketChatSessionCommand, Result<TicketChatSessionDto>>
 {
-    public async Task<Result<TicketChatSessionDto>> Handle(EndTicketChatSessionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatSessionDto>> Handle(EndTicketChatSessionCommand cmd, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(cmd.SessionId, ct);
         if (session is null)
@@ -783,7 +783,7 @@ public sealed class RequestTicketChatAssistedActionCommandHandler(
     IChatUserNameResolver userNameResolver)
     : IRequestHandler<RequestTicketChatAssistedActionCommand, Result<TicketChatMessageDto>>
 {
-    public async Task<Result<TicketChatMessageDto>> Handle(RequestTicketChatAssistedActionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatMessageDto>> Handle(RequestTicketChatAssistedActionCommand cmd, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(cmd.SessionId, ct);
         if (session is null)
@@ -841,7 +841,7 @@ public sealed class LinkSupportChatToTicketCommandHandler(
     IChatUserNameResolver userNameResolver)
     : IRequestHandler<LinkSupportChatToTicketCommand, Result<TicketChatSessionDto>>
 {
-    public async Task<Result<TicketChatSessionDto>> Handle(LinkSupportChatToTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatSessionDto>> Handle(LinkSupportChatToTicketCommand cmd, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(cmd.SessionId, ct);
         if (session is null)
@@ -930,7 +930,7 @@ public sealed class TransferTicketChatSessionCommandHandler(
     ISupportCallService? supportCallService = null)
     : IRequestHandler<TransferTicketChatSessionCommand, Result<TicketChatSessionDto>>
 {
-    public async Task<Result<TicketChatSessionDto>> Handle(TransferTicketChatSessionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatSessionDto>> Handle(TransferTicketChatSessionCommand cmd, CancellationToken ct)
     {
         if (cmd.TargetUserId == Guid.Empty)
             return Result<TicketChatSessionDto>.Failure(Error.Validation("targetUserId", "Técnico de destino é obrigatório."));

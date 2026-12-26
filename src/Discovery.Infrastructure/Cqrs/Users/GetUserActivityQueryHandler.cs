@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Users.Queries;
 using Discovery.Core.DTOs.Users;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Users;
@@ -20,7 +20,7 @@ public sealed class GetUserActivityQueryHandler(
     DiscoveryDbContext db
 ) : IRequestHandler<GetUserActivityQuery, Result<UserActivityResponseDto>>
 {
-    public async Task<Result<UserActivityResponseDto>> Handle(GetUserActivityQuery q, CancellationToken ct)
+    public async ValueTask<Result<UserActivityResponseDto>> Handle(GetUserActivityQuery q, CancellationToken ct)
     {
         var user = await db.Users
             .AsNoTracking()

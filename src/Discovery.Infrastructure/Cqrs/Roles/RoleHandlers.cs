@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.Roles.Queries;
 using Discovery.Core.Entities.Identity;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Roles;
 
@@ -82,7 +82,7 @@ public sealed class CreateRoleCommandHandler(
     IRoleService service
 ) : IRequestHandler<CreateRoleCommand, Result<RoleDto>>
 {
-    public async Task<Result<RoleDto>> Handle(CreateRoleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RoleDto>> Handle(CreateRoleCommand cmd, CancellationToken ct)
     {
         var role = new Role
         {
@@ -101,7 +101,7 @@ public sealed class UpdateRoleCommandHandler(
     IPermissionService permissions
 ) : IRequestHandler<UpdateRoleCommand, Result<RoleDto>>
 {
-    public async Task<Result<RoleDto>> Handle(UpdateRoleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RoleDto>> Handle(UpdateRoleCommand cmd, CancellationToken ct)
     {
         var role = await service.GetByIdAsync(cmd.Id, ct);
         if (role is null)
@@ -138,7 +138,7 @@ public sealed class DeleteRoleCommandHandler(
     IPermissionService permissions
 ) : IRequestHandler<DeleteRoleCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteRoleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteRoleCommand cmd, CancellationToken ct)
     {
         var role = await service.GetByIdAsync(cmd.Id, ct);
         if (role is null)
@@ -160,7 +160,7 @@ public sealed class ListRolesQueryHandler(
     IRoleService service
 ) : IRequestHandler<ListRolesQuery, Result<IReadOnlyList<RoleDto>>>
 {
-    public async Task<Result<IReadOnlyList<RoleDto>>> Handle(ListRolesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<RoleDto>>> Handle(ListRolesQuery q, CancellationToken ct)
     {
         var roles = await service.GetAllAsync(ct);
         return Result<IReadOnlyList<RoleDto>>.Success(
@@ -172,7 +172,7 @@ public sealed class GetRoleByIdQueryHandler(
     IRoleService service
 ) : IRequestHandler<GetRoleByIdQuery, Result<RoleDto>>
 {
-    public async Task<Result<RoleDto>> Handle(GetRoleByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<RoleDto>> Handle(GetRoleByIdQuery q, CancellationToken ct)
     {
         var role = await service.GetByIdAsync(q.Id, ct);
         return role is null
@@ -187,7 +187,7 @@ public sealed class ListRolePermissionsQueryHandler(
     IRoleService service
 ) : IRequestHandler<ListRolePermissionsQuery, Result<IReadOnlyList<PermissionDto>>>
 {
-    public async Task<Result<IReadOnlyList<PermissionDto>>> Handle(ListRolePermissionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<PermissionDto>>> Handle(ListRolePermissionsQuery q, CancellationToken ct)
     {
         if (await service.GetByIdAsync(q.RoleId, ct) is null)
             return Result<IReadOnlyList<PermissionDto>>.Failure(Error.NotFound($"Role {q.RoleId} not found"));
@@ -202,7 +202,7 @@ public sealed class ListPermissionsCatalogQueryHandler(
     IRoleService service
 ) : IRequestHandler<ListPermissionsCatalogQuery, Result<IReadOnlyList<PermissionDto>>>
 {
-    public async Task<Result<IReadOnlyList<PermissionDto>>> Handle(ListPermissionsCatalogQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<PermissionDto>>> Handle(ListPermissionsCatalogQuery q, CancellationToken ct)
     {
         var permissions = await service.GetAllPermissionsAsync(ct);
         return Result<IReadOnlyList<PermissionDto>>.Success(
@@ -215,7 +215,7 @@ public sealed class AddRolePermissionCommandHandler(
     IPermissionService permissions
 ) : IRequestHandler<AddRolePermissionCommand, Result<PermissionDto>>
 {
-    public async Task<Result<PermissionDto>> Handle(AddRolePermissionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PermissionDto>> Handle(AddRolePermissionCommand cmd, CancellationToken ct)
     {
         var role = await service.GetByIdAsync(cmd.RoleId, ct);
         if (role is null)
@@ -259,7 +259,7 @@ public sealed class RemoveRolePermissionCommandHandler(
     IPermissionService permissions
 ) : IRequestHandler<RemoveRolePermissionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RemoveRolePermissionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RemoveRolePermissionCommand cmd, CancellationToken ct)
     {
         var role = await service.GetByIdAsync(cmd.RoleId, ct);
         if (role is null)
@@ -368,7 +368,7 @@ public sealed class AddRolePermissionsCommandHandler(
     IRoleService service
 ) : IRequestHandler<AddRolePermissionsCommand, Result<BulkAssignPermissionsResultDto>>
 {
-    public async Task<Result<BulkAssignPermissionsResultDto>> Handle(
+    public async ValueTask<Result<BulkAssignPermissionsResultDto>> Handle(
         AddRolePermissionsCommand cmd, CancellationToken ct)
     {
         var requested = BulkRolePermissions.Normalize(cmd.PermissionIds);
@@ -424,7 +424,7 @@ public sealed class RemoveRolePermissionsCommandHandler(
     IRoleService service
 ) : IRequestHandler<RemoveRolePermissionsCommand, Result<BulkRemovePermissionsResultDto>>
 {
-    public async Task<Result<BulkRemovePermissionsResultDto>> Handle(
+    public async ValueTask<Result<BulkRemovePermissionsResultDto>> Handle(
         RemoveRolePermissionsCommand cmd, CancellationToken ct)
     {
         var requested = BulkRolePermissions.Normalize(cmd.PermissionIds);

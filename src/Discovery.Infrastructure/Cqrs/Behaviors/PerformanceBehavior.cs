@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Behaviors;
@@ -10,17 +10,17 @@ namespace Discovery.Infrastructure.Cqrs.Behaviors;
 public sealed class PerformanceBehavior<TRequest, TResponse>(
     ILogger<PerformanceBehavior<TRequest, TResponse>> logger
 ) : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : notnull
+    where TRequest : IMessage
 {
     private const long WarningThresholdMs = 500;
 
-    public async Task<TResponse> Handle(
+    public async ValueTask<TResponse> Handle(
         TRequest request,
-        RequestHandlerDelegate<TResponse> next,
+        MessageHandlerDelegate<TRequest, TResponse> next,
         CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
-        var response = await next();
+        var response = await next(request, cancellationToken);
         stopwatch.Stop();
 
         if (stopwatch.ElapsedMilliseconds > WarningThresholdMs)

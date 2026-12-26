@@ -6,7 +6,7 @@ using Discovery.Core.DTOs.Mfa;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Api.Filters;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

@@ -11,7 +11,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -179,7 +179,7 @@ public sealed class ListP2pPreloadCampaignsQueryHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<ListP2pPreloadCampaignsQuery, Result<IReadOnlyList<P2pPreloadCampaignDto>>>
 {
-    public async Task<Result<IReadOnlyList<P2pPreloadCampaignDto>>> Handle(ListP2pPreloadCampaignsQuery query, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<P2pPreloadCampaignDto>>> Handle(ListP2pPreloadCampaignsQuery query, CancellationToken ct)
     {
         var q = db.P2pPreloadCampaigns.AsNoTracking().AsQueryable();
         if (query.ClientId.HasValue) q = q.Where(c => c.ClientId == query.ClientId.Value);
@@ -221,7 +221,7 @@ public sealed class RetryPendingP2pCampaignCommandHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<RetryPendingP2pCampaignCommand, Result<AutomationScopeDispatchResultDto>>
 {
-    public async Task<Result<AutomationScopeDispatchResultDto>> Handle(RetryPendingP2pCampaignCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationScopeDispatchResultDto>> Handle(RetryPendingP2pCampaignCommand cmd, CancellationToken ct)
     {
         var campaign = await db.P2pPreloadCampaigns.FirstOrDefaultAsync(c => c.Id == cmd.CampaignId, ct);
         if (campaign is null)
@@ -350,7 +350,7 @@ public sealed class CancelP2pPreloadCampaignCommandHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<CancelP2pPreloadCampaignCommand, Result<P2pPreloadCampaignDto>>
 {
-    public async Task<Result<P2pPreloadCampaignDto>> Handle(CancelP2pPreloadCampaignCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<P2pPreloadCampaignDto>> Handle(CancelP2pPreloadCampaignCommand cmd, CancellationToken ct)
     {
         var c = await db.P2pPreloadCampaigns.FirstOrDefaultAsync(x => x.Id == cmd.CampaignId, ct);
         if (c is null)
@@ -383,7 +383,7 @@ public sealed class ConvertP2pCampaignToPolicyCommandHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<ConvertP2pCampaignToPolicyCommand, Result<AutomationTaskDetailDto>>
 {
-    public async Task<Result<AutomationTaskDetailDto>> Handle(ConvertP2pCampaignToPolicyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationTaskDetailDto>> Handle(ConvertP2pCampaignToPolicyCommand cmd, CancellationToken ct)
     {
         var c = await db.P2pPreloadCampaigns.FirstOrDefaultAsync(x => x.Id == cmd.CampaignId, ct);
         if (c is null)
@@ -475,7 +475,7 @@ public sealed class UpdateP2pPreloadCampaignCommandHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<UpdateP2pPreloadCampaignCommand, Result<P2pPreloadCampaignDto>>
 {
-    public async Task<Result<P2pPreloadCampaignDto>> Handle(UpdateP2pPreloadCampaignCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<P2pPreloadCampaignDto>> Handle(UpdateP2pPreloadCampaignCommand cmd, CancellationToken ct)
     {
         var c = await db.P2pPreloadCampaigns.FirstOrDefaultAsync(x => x.Id == cmd.CampaignId, ct);
         if (c is null)
@@ -543,7 +543,7 @@ public sealed class DeleteP2pPreloadCampaignCommandHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<DeleteP2pPreloadCampaignCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteP2pPreloadCampaignCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteP2pPreloadCampaignCommand cmd, CancellationToken ct)
     {
         var c = await db.P2pPreloadCampaigns.FirstOrDefaultAsync(x => x.Id == cmd.CampaignId, ct);
         if (c is null)
@@ -569,7 +569,7 @@ public sealed class GetP2pCampaignDetailQueryHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<GetP2pCampaignDetailQuery, Result<P2pPreloadCampaignDetailDto>>
 {
-    public async Task<Result<P2pPreloadCampaignDetailDto>> Handle(GetP2pCampaignDetailQuery query, CancellationToken ct)
+    public async ValueTask<Result<P2pPreloadCampaignDetailDto>> Handle(GetP2pCampaignDetailQuery query, CancellationToken ct)
     {
         var c = await db.P2pPreloadCampaigns.AsNoTracking().FirstOrDefaultAsync(x => x.Id == query.CampaignId, ct);
         if (c is null)
@@ -645,7 +645,7 @@ public sealed class ListP2pPreloadHistoryQueryHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<ListP2pPreloadHistoryQuery, Result<IReadOnlyList<P2pPreloadHistoryItemDto>>>
 {
-    public async Task<Result<IReadOnlyList<P2pPreloadHistoryItemDto>>> Handle(ListP2pPreloadHistoryQuery query, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<P2pPreloadHistoryItemDto>>> Handle(ListP2pPreloadHistoryQuery query, CancellationToken ct)
     {
         var limit = Math.Clamp(query.Limit <= 0 ? 50 : query.Limit, 1, 100);
         var q = db.AgentCommands

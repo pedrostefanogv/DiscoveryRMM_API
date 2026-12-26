@@ -3,13 +3,13 @@ using Discovery.Core.Cqrs.WorkflowState.Commands;
 using Discovery.Core.Cqrs.WorkflowState.Queries;
 using CoreEntities = Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.WorkflowState;
 
 public sealed class ListWorkflowStatesQueryHandler(IWorkflowRepository repo) : IRequestHandler<ListWorkflowStatesQuery, Result<IReadOnlyList<WorkflowStateDto>>>
 {
-    public async Task<Result<IReadOnlyList<WorkflowStateDto>>> Handle(ListWorkflowStatesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<WorkflowStateDto>>> Handle(ListWorkflowStatesQuery q, CancellationToken ct)
     {
         var states = await repo.GetStatesAsync(q.ClientId);
         return Result<IReadOnlyList<WorkflowStateDto>>.Success(states.Select(WorkflowMapping.MapState).ToList().AsReadOnly());
@@ -18,7 +18,7 @@ public sealed class ListWorkflowStatesQueryHandler(IWorkflowRepository repo) : I
 
 public sealed class ListWorkflowTransitionsQueryHandler(IWorkflowRepository repo) : IRequestHandler<ListWorkflowTransitionsQuery, Result<IReadOnlyList<WorkflowTransitionDto>>>
 {
-    public async Task<Result<IReadOnlyList<WorkflowTransitionDto>>> Handle(ListWorkflowTransitionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<WorkflowTransitionDto>>> Handle(ListWorkflowTransitionsQuery q, CancellationToken ct)
     {
         var trans = await repo.GetTransitionsAsync(q.ClientId);
         return Result<IReadOnlyList<WorkflowTransitionDto>>.Success(trans.Select(t => new WorkflowTransitionDto(t.Id, t.ClientId, t.FromStateId, t.ToStateId, t.Name ?? string.Empty, t.CreatedAt)).ToList().AsReadOnly());
@@ -27,7 +27,7 @@ public sealed class ListWorkflowTransitionsQueryHandler(IWorkflowRepository repo
 
 public sealed class GetWorkflowStateByIdQueryHandler(IWorkflowRepository repo) : IRequestHandler<GetWorkflowStateByIdQuery, Result<WorkflowStateDto>>
 {
-    public async Task<Result<WorkflowStateDto>> Handle(GetWorkflowStateByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<WorkflowStateDto>> Handle(GetWorkflowStateByIdQuery q, CancellationToken ct)
     {
         var s = await repo.GetStateByIdAsync(q.Id);
         if (s is null) return Result<WorkflowStateDto>.Failure(Error.NotFound($"State {q.Id} not found"));
@@ -39,7 +39,7 @@ public sealed class CreateWorkflowStateCommandHandler(
     IWorkflowRepository repo,
     IConfigurationAuditService? audit = null) : IRequestHandler<CreateWorkflowStateCommand, Result<WorkflowStateDto>>
 {
-    public async Task<Result<WorkflowStateDto>> Handle(CreateWorkflowStateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<WorkflowStateDto>> Handle(CreateWorkflowStateCommand cmd, CancellationToken ct)
     {
         var name = cmd.Name?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(name))
@@ -73,7 +73,7 @@ public sealed class UpdateWorkflowStateCommandHandler(
     IWorkflowRepository repo,
     IConfigurationAuditService? audit = null) : IRequestHandler<UpdateWorkflowStateCommand, Result<WorkflowStateDto>>
 {
-    public async Task<Result<WorkflowStateDto>> Handle(UpdateWorkflowStateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<WorkflowStateDto>> Handle(UpdateWorkflowStateCommand cmd, CancellationToken ct)
     {
         var s = await repo.GetStateByIdAsync(cmd.Id);
         if (s is null) return Result<WorkflowStateDto>.Failure(Error.NotFound($"State {cmd.Id} not found"));
@@ -113,7 +113,7 @@ public sealed class DeleteWorkflowStateCommandHandler(
     IWorkflowRepository repo,
     IConfigurationAuditService? audit = null) : IRequestHandler<DeleteWorkflowStateCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteWorkflowStateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteWorkflowStateCommand cmd, CancellationToken ct)
     {
         var existing = await repo.GetStateByIdAsync(cmd.Id);
         if (existing is null)
@@ -135,7 +135,7 @@ public sealed class CreateWorkflowTransitionCommandHandler(
     IWorkflowRepository repo,
     IConfigurationAuditService? audit = null) : IRequestHandler<CreateWorkflowTransitionCommand, Result<WorkflowTransitionDto>>
 {
-    public async Task<Result<WorkflowTransitionDto>> Handle(CreateWorkflowTransitionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<WorkflowTransitionDto>> Handle(CreateWorkflowTransitionCommand cmd, CancellationToken ct)
     {
         if (cmd.FromStateId == cmd.ToStateId)
             return Result<WorkflowTransitionDto>.Failure(Error.Validation("ToStateId", "A origem e o destino não podem ser o mesmo estado."));
@@ -167,7 +167,7 @@ public sealed class DeleteWorkflowTransitionCommandHandler(
     IWorkflowRepository repo,
     IConfigurationAuditService? audit = null) : IRequestHandler<DeleteWorkflowTransitionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteWorkflowTransitionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteWorkflowTransitionCommand cmd, CancellationToken ct)
     {
         await repo.DeleteTransitionAsync(cmd.Id);
         if (audit is not null)

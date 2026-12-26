@@ -6,7 +6,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Options;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
@@ -241,7 +241,7 @@ public sealed class RunAutomationTaskForScopeCommandHandler(
     IOptionsMonitor<NatsCommandRedeliveryOptions> redeliveryOptions
 ) : IRequestHandler<RunAutomationTaskForScopeCommand, Result<AutomationScopeDispatchResultDto>>
 {
-    public async Task<Result<AutomationScopeDispatchResultDto>> Handle(RunAutomationTaskForScopeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationScopeDispatchResultDto>> Handle(RunAutomationTaskForScopeCommand cmd, CancellationToken ct)
     {
         var (scope, scopeError) = await AutomationScopeResolver.ResolveAsync(
             agentRepo, siteRepo, clientRepo, cmd.ClientId, cmd.SiteId, ct);
@@ -305,7 +305,7 @@ public sealed class RunAutomationScriptForScopeCommandHandler(
     IOptionsMonitor<NatsCommandRedeliveryOptions> redeliveryOptions
 ) : IRequestHandler<RunAutomationScriptForScopeCommand, Result<AutomationScopeDispatchResultDto>>
 {
-    public async Task<Result<AutomationScopeDispatchResultDto>> Handle(RunAutomationScriptForScopeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationScopeDispatchResultDto>> Handle(RunAutomationScriptForScopeCommand cmd, CancellationToken ct)
     {
         var (scope, scopeError) = await AutomationScopeResolver.ResolveAsync(
             agentRepo, siteRepo, clientRepo, cmd.ClientId, cmd.SiteId, ct);
@@ -386,7 +386,7 @@ public sealed class ForceAutomationSyncForScopeCommandHandler(
     IOptionsMonitor<NatsCommandRedeliveryOptions> redeliveryOptions
 ) : IRequestHandler<ForceAutomationSyncForScopeCommand, Result<AutomationScopeDispatchResultDto>>
 {
-    public async Task<Result<AutomationScopeDispatchResultDto>> Handle(ForceAutomationSyncForScopeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationScopeDispatchResultDto>> Handle(ForceAutomationSyncForScopeCommand cmd, CancellationToken ct)
     {
         var (scope, scopeError) = await AutomationScopeResolver.ResolveAsync(
             agentRepo, siteRepo, clientRepo, cmd.ClientId, cmd.SiteId, ct);

@@ -5,6 +5,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Discovery.Infrastructure.Repositories;
 
@@ -26,8 +27,46 @@ public class LogRepository : ILogRepository
         entry.Id = IdGenerator.NewId();
         entry.CreatedAt = DateTime.UtcNow;
 
-        _db.Logs.Add(entry);
-        await _db.SaveChangesAsync();
+        const int maxFkRetries = 3;
+        for (var attempt = 0; attempt <= maxFkRetries; attempt++)
+        {
+            _db.Logs.Add(entry);
+            try
+            {
+                await _db.SaveChangesAsync();
+                break;
+            }
+            catch (DbUpdateException ex) when (attempt < maxFkRetries && ex.InnerException is PostgresException { SqlState: "23503" } pgEx)
+            {
+                // Desanexa para nunca envenenar o ChangeTracker do DbContext da request.
+                _db.Entry(entry).State = EntityState.Detached;
+
+                // Postgres reporta apenas uma violação de FK por INSERT; o loop trata
+                // múltiplos campos inválidos (ex.: ClientId e SiteId simultaneamente).
+                switch (pgEx.ConstraintName)
+                {
+                    case "fk_logs_client" when entry.ClientId.HasValue:
+                        entry.ClientId = null;
+                        break;
+                    case "fk_logs_site" when entry.SiteId.HasValue:
+                        entry.SiteId = null;
+                        break;
+                    case "fk_logs_agent" when entry.AgentId.HasValue:
+                        entry.AgentId = null;
+                        break;
+                    default:
+                        entry.ClientId = null;
+                        entry.SiteId = null;
+                        entry.AgentId = null;
+                        break;
+                }
+            }
+            catch
+            {
+                _db.Entry(entry).State = EntityState.Detached;
+                throw;
+            }
+        }
 
         // Publish dashboard event de forma resiliente — falhas de NATS não devem quebrar a request.
         // Isso pode acontecer quando o agent é órfão (clientId nulo) ou o NATS está indisponível.

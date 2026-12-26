@@ -5,7 +5,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -30,7 +30,7 @@ public sealed class CancelAutomationExecutionCommandHandler(
 {
     private const string CancelReason = "Cancelada pelo operador.";
 
-    public async Task<Result<AutomationExecutionDto>> Handle(CancelAutomationExecutionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationExecutionDto>> Handle(CancelAutomationExecutionCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)

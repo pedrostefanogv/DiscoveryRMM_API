@@ -199,12 +199,21 @@ internal static class AgentQueryHelper
 
     internal static async Task<Dictionary<Guid, int>> GetOnlineGraceSecondsBySiteAsync(IConfigurationResolver configResolver, IEnumerable<Guid> siteIds)
     {
-        var ids = siteIds.Distinct().ToList();
-        var tasks = ids.Select(async siteId =>
+        // Sequencial de propósito: IConfigurationResolver usa DbContext scoped em cache miss
+        // do Redis, e Task.WhenAll dispararia operações concorrentes no mesmo DbContext.
+        var result = new Dictionary<Guid, int>();
+        foreach (var siteId in siteIds.Distinct())
         {
-            try { var r = await configResolver.ResolveForSiteAsync(siteId); return (siteId, grace: Math.Max(MinimumLiveMetricsGraceSeconds, r.AgentOnlineGraceSeconds)); }
-            catch { return (siteId, grace: MinimumLiveMetricsGraceSeconds); }
-        });
-        return (await Task.WhenAll(tasks)).ToDictionary(e => e.siteId, e => e.grace);
+            try
+            {
+                var r = await configResolver.ResolveForSiteAsync(siteId);
+                result[siteId] = Math.Max(MinimumLiveMetricsGraceSeconds, r.AgentOnlineGraceSeconds);
+            }
+            catch
+            {
+                result[siteId] = MinimumLiveMetricsGraceSeconds;
+            }
+        }
+        return result;
     }
 }

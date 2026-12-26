@@ -1,16 +1,16 @@
-﻿using Discovery.Core.Cqrs;
+using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.DeployTokens.Commands;
 using Discovery.Core.Cqrs.DeployTokens.Queries;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.DeployTokens;
 
 public sealed class ListDeployTokensQueryHandler(IDeployTokenRepository repo) : IRequestHandler<ListDeployTokensQuery, Result<IReadOnlyList<DeployTokenDto>>>
 {
-    public async Task<Result<IReadOnlyList<DeployTokenDto>>> Handle(ListDeployTokensQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<DeployTokenDto>>> Handle(ListDeployTokensQuery q, CancellationToken ct)
     {
         var tokens = await repo.GetByClientSiteAsync(q.ClientId, q.SiteId);
         var items = tokens.Select(t => new DeployTokenDto(t.Id, t.ClientId, t.SiteId, t.TokenPrefix, null, t.Description, t.CreatedAt, t.ExpiresAt, t.IsRevoked, t.IsExpired, t.UsedCount)).ToList().AsReadOnly();
@@ -20,7 +20,7 @@ public sealed class ListDeployTokensQueryHandler(IDeployTokenRepository repo) : 
 
 public sealed class CreateDeployTokenCommandHandler(IDeployTokenService svc, ILoggingService loggingService) : IRequestHandler<CreateDeployTokenCommand, Result<DeployTokenDto>>
 {
-    public async Task<Result<DeployTokenDto>> Handle(CreateDeployTokenCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<DeployTokenDto>> Handle(CreateDeployTokenCommand cmd, CancellationToken ct)
     {
         var (token, rawToken) = await svc.CreateTokenAsync(cmd.ClientId, cmd.SiteId, cmd.Description, cmd.ExpiresInHours, cmd.MultiUse);
 
@@ -44,7 +44,7 @@ public sealed class CreateDeployTokenAndDownloadHandler(
     ILogger<CreateDeployTokenAndDownloadHandler> logger)
     : IRequestHandler<CreateDeployTokenAndDownloadCommand, Result<DeployTokenDownloadResult>>
 {
-    public async Task<Result<DeployTokenDownloadResult>> Handle(CreateDeployTokenAndDownloadCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<DeployTokenDownloadResult>> Handle(CreateDeployTokenAndDownloadCommand cmd, CancellationToken ct)
     {
         var (token, rawToken) = await deployTokenService.CreateTokenAsync(
             cmd.ClientId, cmd.SiteId, cmd.Description, cmd.ExpiresInHours, cmd.MultiUse);
@@ -89,7 +89,7 @@ public sealed class CreateDeployTokenAndDownloadHandler(
 
 public sealed class RevokeDeployTokenCommandHandler(IDeployTokenService svc, ILoggingService loggingService) : IRequestHandler<RevokeDeployTokenCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RevokeDeployTokenCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RevokeDeployTokenCommand cmd, CancellationToken ct)
     {
         await svc.RevokeTokenAsync(cmd.TokenId);
 

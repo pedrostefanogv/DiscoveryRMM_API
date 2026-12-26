@@ -4,14 +4,14 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Reports;
 
 public sealed class ListReportSchedulesQueryHandler(IReportScheduleRepository repo)
     : IRequestHandler<ListReportSchedulesQuery, Result<IReadOnlyList<ReportScheduleDto>>>
 {
-    public async Task<Result<IReadOnlyList<ReportScheduleDto>>> Handle(ListReportSchedulesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ReportScheduleDto>>> Handle(ListReportSchedulesQuery q, CancellationToken ct)
     {
         var schedules = await repo.GetAllAsync(q.ClientId, q.IsActive);
         return Result<IReadOnlyList<ReportScheduleDto>>.Success(schedules.Select(Map).ToList());
@@ -55,7 +55,7 @@ public sealed class ListReportSchedulesQueryHandler(IReportScheduleRepository re
 public sealed class GetReportScheduleQueryHandler(IReportScheduleRepository repo)
     : IRequestHandler<GetReportScheduleQuery, Result<ReportScheduleDto>>
 {
-    public async Task<Result<ReportScheduleDto>> Handle(GetReportScheduleQuery q, CancellationToken ct)
+    public async ValueTask<Result<ReportScheduleDto>> Handle(GetReportScheduleQuery q, CancellationToken ct)
     {
         var schedule = await repo.GetByIdAsync(q.Id, q.ClientId);
         if (schedule is null)
@@ -70,7 +70,7 @@ public sealed class CreateReportScheduleCommandHandler(
     IReportTemplateRepository templates)
     : IRequestHandler<CreateReportScheduleCommand, Result<ReportScheduleDto>>
 {
-    public async Task<Result<ReportScheduleDto>> Handle(CreateReportScheduleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ReportScheduleDto>> Handle(CreateReportScheduleCommand cmd, CancellationToken ct)
     {
         if (cmd.Frequency is < 0 or > 2)
             return Result<ReportScheduleDto>.Failure(Error.Validation("frequency", "Frequencia invalida (0=diario, 1=semanal, 2=mensal)."));
@@ -116,7 +116,7 @@ public sealed class CreateReportScheduleCommandHandler(
 public sealed class UpdateReportScheduleCommandHandler(IReportScheduleRepository schedules)
     : IRequestHandler<UpdateReportScheduleCommand, Result<ReportScheduleDto>>
 {
-    public async Task<Result<ReportScheduleDto>> Handle(UpdateReportScheduleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ReportScheduleDto>> Handle(UpdateReportScheduleCommand cmd, CancellationToken ct)
     {
         var schedule = await schedules.GetByIdAsync(cmd.Id, cmd.ClientId);
         if (schedule is null)
@@ -172,7 +172,7 @@ public sealed class UpdateReportScheduleCommandHandler(IReportScheduleRepository
 public sealed class DeleteReportScheduleCommandHandler(IReportScheduleRepository schedules)
     : IRequestHandler<DeleteReportScheduleCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteReportScheduleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteReportScheduleCommand cmd, CancellationToken ct)
     {
         var deleted = await schedules.DeleteAsync(cmd.Id, cmd.ClientId);
         if (!deleted)

@@ -12,7 +12,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -230,18 +230,27 @@ public class BugfixVerification20261207Tests
 
     private sealed class ThrowingMediator : IMediator
     {
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
             => throw new AssertionException("IMediator should not be called when ITicketQueryService is injected.");
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
             => throw new AssertionException("IMediator should not be called.");
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
             => throw new AssertionException("IMediator should not be called.");
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
-        public Task Publish(object notification, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification => ValueTask.CompletedTask;
     }
 
     private sealed class CapturingHttpHandler(string responseBody) : HttpMessageHandler

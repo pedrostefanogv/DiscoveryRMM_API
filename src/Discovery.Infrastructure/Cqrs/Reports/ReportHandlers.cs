@@ -6,7 +6,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Reports;
 
@@ -14,7 +14,7 @@ namespace Discovery.Infrastructure.Cqrs.Reports;
 public sealed class ListReportsQueryHandler(IReportExecutionRepository executions)
     : IRequestHandler<ListReportsQuery, Result<IReadOnlyList<ReportExecutionDto>>>
 {
-    public async Task<Result<IReadOnlyList<ReportExecutionDto>>> Handle(ListReportsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ReportExecutionDto>>> Handle(ListReportsQuery q, CancellationToken ct)
     {
         var items = q.ForcedClientIds is { Count: > 0 }
             ? await executions.GetRecentByClientIdsAsync(q.ForcedClientIds, q.Limit)
@@ -46,14 +46,14 @@ public sealed class ListReportsQueryHandler(IReportExecutionRepository execution
 public sealed class GetReportDatasetCatalogQueryHandler(IReportDatasetCatalogProvider provider)
     : IRequestHandler<GetReportDatasetCatalogQuery, Result<IReadOnlyList<ReportDatasetCatalogItemDto>>>
 {
-    public Task<Result<IReadOnlyList<ReportDatasetCatalogItemDto>>> Handle(GetReportDatasetCatalogQuery q, CancellationToken ct)
-        => Task.FromResult(Result<IReadOnlyList<ReportDatasetCatalogItemDto>>.Success(provider.GetAll()));
+    public ValueTask<Result<IReadOnlyList<ReportDatasetCatalogItemDto>>> Handle(GetReportDatasetCatalogQuery q, CancellationToken ct)
+        => ValueTask.FromResult(Result<IReadOnlyList<ReportDatasetCatalogItemDto>>.Success(provider.GetAll()));
 }
 
 public sealed class GetReportExecutionQueryHandler(IReportExecutionRepository executions)
     : IRequestHandler<GetReportExecutionQuery, Result<ReportExecutionDto>>
 {
-    public async Task<Result<ReportExecutionDto>> Handle(GetReportExecutionQuery q, CancellationToken ct)
+    public async ValueTask<Result<ReportExecutionDto>> Handle(GetReportExecutionQuery q, CancellationToken ct)
     {
         var execution = await executions.GetByIdAsync(q.ExecutionId, q.ClientId);
         if (execution is null)
@@ -67,7 +67,7 @@ public sealed class GetReportExecutionQueryHandler(IReportExecutionRepository ex
 public sealed class ListReportTemplatesQueryHandler(IReportTemplateRepository repo)
     : IRequestHandler<ListReportTemplatesQuery, Result<IReadOnlyList<ReportTemplateDto>>>
 {
-    public async Task<Result<IReadOnlyList<ReportTemplateDto>>> Handle(ListReportTemplatesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ReportTemplateDto>>> Handle(ListReportTemplatesQuery q, CancellationToken ct)
     {
         // DatasetType invalido e ignorado em vez de vazar um enum indefinido.
         var datasetType = q.DatasetType.HasValue && Enum.IsDefined(typeof(ReportDatasetType), q.DatasetType.Value)
@@ -90,7 +90,7 @@ public sealed class ListReportTemplatesQueryHandler(IReportTemplateRepository re
 public sealed class GetReportTemplateByIdQueryHandler(IReportTemplateRepository repo)
     : IRequestHandler<GetReportTemplateByIdQuery, Result<ReportTemplateDto>>
 {
-    public async Task<Result<ReportTemplateDto>> Handle(GetReportTemplateByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<ReportTemplateDto>> Handle(GetReportTemplateByIdQuery q, CancellationToken ct)
     {
         var t = await repo.GetByIdAsync(q.Id, q.ClientId);
         if (t is null)
@@ -109,7 +109,7 @@ public sealed class CreateReportTemplateCommandHandler(
     IReportDatasetCatalogProvider catalog)
     : IRequestHandler<CreateReportTemplateCommand, Result<ReportTemplateDto>>
 {
-    public async Task<Result<ReportTemplateDto>> Handle(CreateReportTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ReportTemplateDto>> Handle(CreateReportTemplateCommand cmd, CancellationToken ct)
     {
         if (!Enum.IsDefined(typeof(ReportDatasetType), cmd.DatasetType))
             return Result<ReportTemplateDto>.Failure(Error.Validation(
@@ -170,7 +170,7 @@ public sealed class UpdateReportTemplateCommandHandler(
     IReportDatasetCatalogProvider catalog)
     : IRequestHandler<UpdateReportTemplateCommand, Result<ReportTemplateDto>>
 {
-    public async Task<Result<ReportTemplateDto>> Handle(UpdateReportTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ReportTemplateDto>> Handle(UpdateReportTemplateCommand cmd, CancellationToken ct)
     {
         var t = await repo.GetByIdAsync(cmd.Id, cmd.ClientId);
         if (t is null)
@@ -235,7 +235,7 @@ public sealed class UpdateReportTemplateCommandHandler(
 public sealed class DeleteReportTemplateCommandHandler(IReportTemplateRepository repo)
     : IRequestHandler<DeleteReportTemplateCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteReportTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteReportTemplateCommand cmd, CancellationToken ct)
     {
         var template = await repo.GetByIdAsync(cmd.Id, cmd.ClientId);
         if (template is null)
@@ -280,7 +280,7 @@ public sealed class RunReportNowCommandHandler(IReportTemplateRepository templat
         return null;
     }
 
-    public async Task<Result<RunReportResultDto>> Handle(RunReportNowCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RunReportResultDto>> Handle(RunReportNowCommand cmd, CancellationToken ct)
     {
         var template = await templateRepo.GetByIdAsync(cmd.TemplateId, cmd.ClientId);
         if (template is null)
@@ -356,7 +356,7 @@ public sealed class PreviewReportCommandHandler(
     IReportDatasetCatalogProvider catalog)
     : IRequestHandler<PreviewReportCommand, Result<ReportPreviewResultDto>>
 {
-    public async Task<Result<ReportPreviewResultDto>> Handle(PreviewReportCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ReportPreviewResultDto>> Handle(PreviewReportCommand cmd, CancellationToken ct)
     {
         ReportTemplate? template;
         try

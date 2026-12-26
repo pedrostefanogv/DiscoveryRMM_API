@@ -1,5 +1,5 @@
 using Discovery.Core.Cqrs.Search.Queries;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

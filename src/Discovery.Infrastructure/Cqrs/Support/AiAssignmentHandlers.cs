@@ -5,7 +5,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Support;
@@ -51,7 +51,7 @@ public sealed class GetDepartmentAssignmentTeamMetricsQueryHandler(
     IDepartmentTeamResolver? teamResolver = null)
     : IRequestHandler<GetDepartmentAssignmentTeamMetricsQuery, Result<IReadOnlyList<DepartmentMemberProfileDto>>>
 {
-    public async Task<Result<IReadOnlyList<DepartmentMemberProfileDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<DepartmentMemberProfileDto>>> Handle(
         GetDepartmentAssignmentTeamMetricsQuery q, CancellationToken ct)
     {
         var departmentClientId = await db.Departments.AsNoTracking()
@@ -161,7 +161,7 @@ public sealed class UpdateDepartmentMemberProfileCommandHandler(
     IDepartmentTeamResolver? teamResolver = null)
     : IRequestHandler<UpdateDepartmentMemberProfileCommand, Result<DepartmentMemberProfileDto>>
 {
-    public async Task<Result<DepartmentMemberProfileDto>> Handle(
+    public async ValueTask<Result<DepartmentMemberProfileDto>> Handle(
         UpdateDepartmentMemberProfileCommand cmd, CancellationToken ct)
     {
         if (cmd.SkillLevel.HasValue && cmd.SkillLevel is < 1 or > 5)
@@ -239,14 +239,14 @@ public sealed class UpdateDepartmentMemberProfileCommandHandler(
 public sealed class RefreshTechnicianMetricsCommandHandler(ITechnicianMetricsService metricsService)
     : IRequestHandler<RefreshTechnicianMetricsCommand, Result<int>>
 {
-    public async Task<Result<int>> Handle(RefreshTechnicianMetricsCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<int>> Handle(RefreshTechnicianMetricsCommand cmd, CancellationToken ct)
         => Result<int>.Success(await metricsService.RefreshSnapshotsAsync(null, cmd.DepartmentId, ct));
 }
 
 public sealed class GetTicketAssignmentDecisionQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<GetTicketAssignmentDecisionQuery, Result<TicketAssignmentDecisionDto>>
 {
-    public async Task<Result<TicketAssignmentDecisionDto>> Handle(
+    public async ValueTask<Result<TicketAssignmentDecisionDto>> Handle(
         GetTicketAssignmentDecisionQuery q, CancellationToken ct)
     {
         var decision = await db.TicketAssignmentDecisions.AsNoTracking()
@@ -264,7 +264,7 @@ public sealed class GetTicketAssignmentDecisionQueryHandler(DiscoveryDbContext d
 public sealed class ListTicketAssignmentDecisionsQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<ListTicketAssignmentDecisionsQuery, Result<IReadOnlyList<TicketAssignmentDecisionDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketAssignmentDecisionDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<TicketAssignmentDecisionDto>>> Handle(
         ListTicketAssignmentDecisionsQuery q, CancellationToken ct)
     {
         var page = Math.Max(1, q.Page);
@@ -292,7 +292,7 @@ public sealed class ListTicketAssignmentDecisionsQueryHandler(DiscoveryDbContext
 public sealed class PreviewTicketAssignmentCommandHandler(IAiTicketTriageService triageService)
     : IRequestHandler<PreviewTicketAssignmentCommand, Result<TicketAssignmentResultDto>>
 {
-    public async Task<Result<TicketAssignmentResultDto>> Handle(
+    public async ValueTask<Result<TicketAssignmentResultDto>> Handle(
         PreviewTicketAssignmentCommand cmd, CancellationToken ct)
     {
         var result = await triageService.PreviewAsync(cmd.TicketId, ct);
@@ -305,7 +305,7 @@ public sealed class PreviewTicketAssignmentCommandHandler(IAiTicketTriageService
 public sealed class ApplyTicketAssignmentCommandHandler(IAiTicketTriageService triageService)
     : IRequestHandler<ApplyTicketAssignmentCommand, Result<TicketAssignmentResultDto>>
 {
-    public async Task<Result<TicketAssignmentResultDto>> Handle(
+    public async ValueTask<Result<TicketAssignmentResultDto>> Handle(
         ApplyTicketAssignmentCommand cmd, CancellationToken ct)
     {
         var result = await triageService.ApplyAsync(cmd.TicketId, cmd.TriggeredByUserId, ct);

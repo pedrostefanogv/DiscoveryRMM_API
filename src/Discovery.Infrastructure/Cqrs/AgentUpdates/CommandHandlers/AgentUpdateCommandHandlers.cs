@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.AgentUpdates.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.AgentUpdates.CommandHandlers;
@@ -13,7 +13,7 @@ public sealed class RefreshAgentBuildCommandHandler(
     IAgentUpdateService agentUpdateService
 ) : IRequestHandler<RefreshAgentBuildCommand, Result<AgentBuildDto>>
 {
-    public async Task<Result<AgentBuildDto>> Handle(RefreshAgentBuildCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentBuildDto>> Handle(RefreshAgentBuildCommand cmd, CancellationToken ct)
     {
         var artifactType = Enum.TryParse<AgentReleaseArtifactType>(cmd.ArtifactType, true, out var at)
             ? at : AgentReleaseArtifactType.Installer;
@@ -33,7 +33,7 @@ public sealed class ForceAgentUpdateCommandHandler(
     IAgentUpdateService agentUpdateService
 ) : IRequestHandler<ForceAgentUpdateCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ForceAgentUpdateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ForceAgentUpdateCommand cmd, CancellationToken ct)
     {
         var request = new ForceAgentUpdateRequest(TargetVersion: cmd.Version ?? cmd.Channel);
         await agentUpdateService.TriggerForceUpdateAsync(cmd.AgentId, request, null, ct);
@@ -44,7 +44,7 @@ public sealed class ForceAgentUpdateCommandHandler(
 public sealed class SyncAgentRepositoryCommandHandler(
 ) : IRequestHandler<SyncAgentRepositoryCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(SyncAgentRepositoryCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(SyncAgentRepositoryCommand cmd, CancellationToken ct)
     {
         // O AgentPackageService não tem um método de sync de repositório específico no contrato.
         // O sync é tipicamente orquestrado externamente. Retornamos sucesso pois o fluxo
@@ -57,7 +57,7 @@ public sealed class SyncAndBuildAgentCommandHandler(
     IAgentPackageService agentPackageService
 ) : IRequestHandler<SyncAndBuildAgentCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(SyncAndBuildAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(SyncAndBuildAgentCommand cmd, CancellationToken ct)
     {
         await agentPackageService.PrebuildBaseBinaryAsync(forceRebuild: true, ct);
         return Result<VoidResult>.Success(VoidResult.Value);
@@ -71,7 +71,7 @@ public sealed class RebuildAgentCommandHandler(
     ILogger<RebuildAgentCommandHandler> logger
 ) : IRequestHandler<RebuildAgentCommand, Result<AgentBuildDto>>
 {
-    public async Task<Result<AgentBuildDto>> Handle(RebuildAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentBuildDto>> Handle(RebuildAgentCommand cmd, CancellationToken ct)
     {
         logger.LogInformation("Agent rebuild: starting binary build from source...");
         await agentPackageService.PrebuildBaseBinaryAsync(forceRebuild: true, ct);

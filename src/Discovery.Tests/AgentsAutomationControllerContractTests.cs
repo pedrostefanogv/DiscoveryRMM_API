@@ -9,7 +9,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -248,6 +248,15 @@ public class AgentsAutomationControllerContractTests
 
     private sealed class CapturingMediator : IMediator
     {
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public object? LastRequest { get; private set; }
 
         /// <summary>Todos os requests enviados, na ordem (para checar pós-commit).</summary>
@@ -255,26 +264,26 @@ public class AgentsAutomationControllerContractTests
 
         public Func<object, object>? Responder { get; set; }
 
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             LastRequest = request;
             Requests.Add(request!);
             var response = Responder?.Invoke(request!);
-            return Task.FromResult((TResponse)(response ?? default(TResponse))!);
+            return ValueTask.FromResult((TResponse)(response ?? default(TResponse))!);
         }
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
         {
             LastRequest = request;
             Requests.Add(request!);
-            return Task.CompletedTask;
+            return ValueTask.CompletedTask;
         }
 
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
         {
             LastRequest = request;
             Requests.Add(request!);
-            return Task.FromResult<object?>(null);
+            return ValueTask.FromResult<object?>(null);
         }
 
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
@@ -283,9 +292,9 @@ public class AgentsAutomationControllerContractTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
-            where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+            where TNotification : INotification => ValueTask.CompletedTask;
     }
 }

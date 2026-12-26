@@ -5,7 +5,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.CommandHandlers;
@@ -19,7 +19,7 @@ public sealed class ReopenTicketCommandHandler(
     ILogger<ReopenTicketCommandHandler> logger
 ) : IRequestHandler<ReopenTicketCommand, Result<TicketDetailDto>>
 {
-    public async Task<Result<TicketDetailDto>> Handle(ReopenTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketDetailDto>> Handle(ReopenTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
         if (ticket is null || ticket.DeletedAt != null)
@@ -98,7 +98,7 @@ public sealed class RateTicketCommandHandler(
     ILogger<RateTicketCommandHandler> logger
 ) : IRequestHandler<RateTicketCommand, Result<TicketDetailDto>>
 {
-    public async Task<Result<TicketDetailDto>> Handle(RateTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketDetailDto>> Handle(RateTicketCommand cmd, CancellationToken ct)
     {
         if (cmd.Rating is < 1 or > 5)
             return Result<TicketDetailDto>.Failure(
@@ -141,7 +141,7 @@ public sealed class DeleteTicketCommandHandler(
     ILogger<DeleteTicketCommandHandler> logger
 ) : IRequestHandler<DeleteTicketCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
         if (ticket is null || ticket.DeletedAt != null)
@@ -175,7 +175,7 @@ public sealed class RestoreTicketCommandHandler(
     ILogger<RestoreTicketCommandHandler> logger
 ) : IRequestHandler<RestoreTicketCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RestoreTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RestoreTicketCommand cmd, CancellationToken ct)
     {
         // GetByIdIncludingDeleted porque GetByIdAsync filtra a lixeira — o
         // handler precisa justamente do registro excluído.

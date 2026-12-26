@@ -2,13 +2,13 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Tickets.Commands;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.CommandHandlers;
 
 public sealed class CreateTicketAlertRuleCommandHandler(ITicketAlertRuleRepository repo) : IRequestHandler<CreateTicketAlertRuleCommand, Result<TicketAlertRule>>
 {
-    public async Task<Result<TicketAlertRule>> Handle(CreateTicketAlertRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketAlertRule>> Handle(CreateTicketAlertRuleCommand cmd, CancellationToken ct)
     {
         var e = new TicketAlertRule { WorkflowStateId = cmd.WorkflowStateId, Title = cmd.Title, Message = cmd.Message, AlertType = cmd.AlertType, TimeoutSeconds = cmd.TimeoutSeconds, ActionsJson = cmd.ActionsJson, DefaultAction = cmd.DefaultAction, Icon = cmd.Icon, ScopePreference = cmd.ScopePreference, IsEnabled = cmd.IsEnabled };
         return Result<TicketAlertRule>.Success(await repo.CreateAsync(e));
@@ -17,7 +17,7 @@ public sealed class CreateTicketAlertRuleCommandHandler(ITicketAlertRuleReposito
 
 public sealed class UpdateTicketAlertRuleCommandHandler(ITicketAlertRuleRepository repo) : IRequestHandler<UpdateTicketAlertRuleCommand, Result<TicketAlertRule>>
 {
-    public async Task<Result<TicketAlertRule>> Handle(UpdateTicketAlertRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketAlertRule>> Handle(UpdateTicketAlertRuleCommand cmd, CancellationToken ct)
     {
         var e = await repo.GetByIdAsync(cmd.Id);
         if (e is null) return Result<TicketAlertRule>.Failure(Error.NotFound("Alert rule not found."));
@@ -28,7 +28,7 @@ public sealed class UpdateTicketAlertRuleCommandHandler(ITicketAlertRuleReposito
 
 public sealed class ToggleTicketAlertRuleCommandHandler(ITicketAlertRuleRepository repo) : IRequestHandler<ToggleTicketAlertRuleCommand, Result<TicketAlertRule>>
 {
-    public async Task<Result<TicketAlertRule>> Handle(ToggleTicketAlertRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketAlertRule>> Handle(ToggleTicketAlertRuleCommand cmd, CancellationToken ct)
     {
         var e = await repo.GetByIdAsync(cmd.Id);
         if (e is null) return Result<TicketAlertRule>.Failure(Error.NotFound("Alert rule not found."));
@@ -38,4 +38,4 @@ public sealed class ToggleTicketAlertRuleCommandHandler(ITicketAlertRuleReposito
 }
 
 public sealed class DeleteTicketAlertRuleCommandHandler(ITicketAlertRuleRepository repo) : IRequestHandler<DeleteTicketAlertRuleCommand, Result<VoidResult>>
-{ public async Task<Result<VoidResult>> Handle(DeleteTicketAlertRuleCommand cmd, CancellationToken ct) { await repo.DeleteAsync(cmd.Id); return Result<VoidResult>.Success(VoidResult.Value); } }
+{ public async ValueTask<Result<VoidResult>> Handle(DeleteTicketAlertRuleCommand cmd, CancellationToken ct) { await repo.DeleteAsync(cmd.Id); return Result<VoidResult>.Success(VoidResult.Value); } }

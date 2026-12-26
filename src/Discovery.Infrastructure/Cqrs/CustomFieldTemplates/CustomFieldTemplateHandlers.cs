@@ -6,7 +6,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.CustomFieldTemplates;
@@ -118,7 +118,7 @@ internal static class CustomFieldTemplateMapping
 public sealed class CreateCustomFieldTemplateCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<CreateCustomFieldTemplateCommand, Result<CustomFieldTemplateDto>>
 {
-    public async Task<Result<CustomFieldTemplateDto>> Handle(CreateCustomFieldTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CustomFieldTemplateDto>> Handle(CreateCustomFieldTemplateCommand cmd, CancellationToken ct)
     {
         var input = CustomFieldTemplateMapping.ToInput(cmd);
         var validation = CustomFieldTemplateMapping.Validate(input);
@@ -147,7 +147,7 @@ public sealed class CreateCustomFieldTemplateCommandHandler(DiscoveryDbContext d
 public sealed class UpdateCustomFieldTemplateCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<UpdateCustomFieldTemplateCommand, Result<CustomFieldTemplateDto>>
 {
-    public async Task<Result<CustomFieldTemplateDto>> Handle(UpdateCustomFieldTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CustomFieldTemplateDto>> Handle(UpdateCustomFieldTemplateCommand cmd, CancellationToken ct)
     {
         var template = await db.CustomFieldTemplates.FirstOrDefaultAsync(t => t.Id == cmd.Id, ct);
         if (template is null) return Result<CustomFieldTemplateDto>.Failure(Error.NotFound("Modelo de campo não encontrado."));
@@ -174,7 +174,7 @@ public sealed class UpdateCustomFieldTemplateCommandHandler(DiscoveryDbContext d
 public sealed class DeleteCustomFieldTemplateCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<DeleteCustomFieldTemplateCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteCustomFieldTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteCustomFieldTemplateCommand cmd, CancellationToken ct)
     {
         var template = await db.CustomFieldTemplates.FirstOrDefaultAsync(t => t.Id == cmd.Id, ct);
         if (template is null) return Result<VoidResult>.Failure(Error.NotFound("Modelo de campo não encontrado."));
@@ -191,7 +191,7 @@ public sealed class DeleteCustomFieldTemplateCommandHandler(DiscoveryDbContext d
 public sealed class ListCustomFieldTemplatesQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<ListCustomFieldTemplatesQuery, Result<IReadOnlyList<CustomFieldTemplateDto>>>
 {
-    public async Task<Result<IReadOnlyList<CustomFieldTemplateDto>>> Handle(ListCustomFieldTemplatesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<CustomFieldTemplateDto>>> Handle(ListCustomFieldTemplatesQuery q, CancellationToken ct)
     {
         var query = db.CustomFieldTemplates.AsNoTracking();
         if (!q.IncludeInactive) query = query.Where(t => t.IsActive);

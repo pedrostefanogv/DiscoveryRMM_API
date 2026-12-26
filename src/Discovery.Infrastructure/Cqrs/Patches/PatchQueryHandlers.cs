@@ -5,7 +5,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Repositories;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Patches;
 
@@ -68,7 +68,7 @@ internal static class PatchScopeResolver
 public sealed class GetAgentWindowsUpdatesPageQueryHandler(IPatchRepository repo)
     : IRequestHandler<GetAgentWindowsUpdatesPageQuery, Result<AgentWindowsUpdatePageDto>>
 {
-    public async Task<Result<AgentWindowsUpdatePageDto>> Handle(
+    public async ValueTask<Result<AgentWindowsUpdatePageDto>> Handle(
         GetAgentWindowsUpdatesPageQuery query,
         CancellationToken ct)
     {
@@ -97,7 +97,7 @@ public sealed class GetAgentWindowsUpdatesPageQueryHandler(IPatchRepository repo
 public sealed class GetAgentWindowsUpdatesSnapshotQueryHandler(IPatchRepository repo)
     : IRequestHandler<GetAgentWindowsUpdatesSnapshotQuery, Result<AgentWindowsUpdateSnapshotDto>>
 {
-    public async Task<Result<AgentWindowsUpdateSnapshotDto>> Handle(
+    public async ValueTask<Result<AgentWindowsUpdateSnapshotDto>> Handle(
         GetAgentWindowsUpdatesSnapshotQuery query,
         CancellationToken ct)
     {
@@ -134,7 +134,7 @@ public sealed class GetAgentWindowsUpdatesSnapshotQueryHandler(IPatchRepository 
 public sealed class GetPatchInventoryQueryHandler(IPatchRepository repo)
     : IRequestHandler<GetPatchInventoryQuery, Result<PatchInventoryListDto>>
 {
-    public async Task<Result<PatchInventoryListDto>> Handle(GetPatchInventoryQuery query, CancellationToken ct)
+    public async ValueTask<Result<PatchInventoryListDto>> Handle(GetPatchInventoryQuery query, CancellationToken ct)
     {
         var limit = Math.Clamp(query.Limit, 1, 200);
         var (clientId, siteId) = PatchScopeResolver.Resolve(query.Scope, query.ScopeId);
@@ -187,7 +187,7 @@ public sealed class GetPatchInventoryQueryHandler(IPatchRepository repo)
 public sealed class GetPatchInventoryAgentsQueryHandler(IPatchRepository repo)
     : IRequestHandler<GetPatchInventoryAgentsQuery, Result<PatchInventoryAgentsDto>>
 {
-    public async Task<Result<PatchInventoryAgentsDto>> Handle(
+    public async ValueTask<Result<PatchInventoryAgentsDto>> Handle(
         GetPatchInventoryAgentsQuery query,
         CancellationToken ct)
     {
@@ -240,7 +240,7 @@ public sealed class GetPatchPendingQueryHandler(
     /// </summary>
     private static readonly TimeSpan LiveHeartbeatBudget = TimeSpan.FromMilliseconds(750);
 
-    public async Task<Result<PatchPendingListDto>> Handle(GetPatchPendingQuery query, CancellationToken ct)
+    public async ValueTask<Result<PatchPendingListDto>> Handle(GetPatchPendingQuery query, CancellationToken ct)
     {
         var limit = Math.Clamp(query.Limit, 1, 200);
         var (clientId, siteId) = PatchScopeResolver.Resolve(query.Scope, query.ScopeId);
@@ -395,7 +395,7 @@ public sealed class GetPatchPendingQueryHandler(
 public sealed class GetPatchSnapshotQueryHandler(IPatchRepository repo)
     : IRequestHandler<GetPatchSnapshotQuery, Result<PatchScopeSnapshotDto>>
 {
-    public async Task<Result<PatchScopeSnapshotDto>> Handle(GetPatchSnapshotQuery query, CancellationToken ct)
+    public async ValueTask<Result<PatchScopeSnapshotDto>> Handle(GetPatchSnapshotQuery query, CancellationToken ct)
     {
         var (clientId, siteId) = PatchScopeResolver.Resolve(query.Scope, query.ScopeId);
         var snapshot = await repo.GetScopeSnapshotAsync(
@@ -431,7 +431,7 @@ public sealed class GetPatchSnapshotQueryHandler(IPatchRepository repo)
 public sealed class GetPatchOverviewQueryHandler(IPatchRepository repo)
     : IRequestHandler<GetPatchOverviewQuery, Result<PatchOverviewDto>>
 {
-    public async Task<Result<PatchOverviewDto>> Handle(GetPatchOverviewQuery query, CancellationToken ct)
+    public async ValueTask<Result<PatchOverviewDto>> Handle(GetPatchOverviewQuery query, CancellationToken ct)
     {
         var (clientId, siteId) = PatchScopeResolver.Resolve(query.Scope, query.ScopeId);
 
@@ -456,7 +456,7 @@ public sealed class GetPatchOverviewQueryHandler(IPatchRepository repo)
 public sealed class ListPatchApprovalsQueryHandler(IPatchRepository repo)
     : IRequestHandler<ListPatchApprovalsQuery, Result<IReadOnlyList<PatchApprovalDto>>>
 {
-    public async Task<Result<IReadOnlyList<PatchApprovalDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<PatchApprovalDto>>> Handle(
         ListPatchApprovalsQuery query,
         CancellationToken ct)
     {
@@ -471,7 +471,7 @@ public sealed class ListPatchApprovalsQueryHandler(IPatchRepository repo)
 public sealed class ListPatchApprovalAuditQueryHandler(IPatchRepository repo)
     : IRequestHandler<ListPatchApprovalAuditQuery, Result<IReadOnlyList<PatchApprovalAuditDto>>>
 {
-    public async Task<Result<IReadOnlyList<PatchApprovalAuditDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<PatchApprovalAuditDto>>> Handle(
         ListPatchApprovalAuditQuery query,
         CancellationToken ct)
     {
@@ -484,7 +484,7 @@ public sealed class ListPatchApprovalAuditQueryHandler(IPatchRepository repo)
 public sealed class GetPatchPolicyQueryHandler(IPatchRepository repo)
     : IRequestHandler<GetPatchPolicyQuery, Result<PatchPolicyDto>>
 {
-    public async Task<Result<PatchPolicyDto>> Handle(GetPatchPolicyQuery query, CancellationToken ct)
+    public async ValueTask<Result<PatchPolicyDto>> Handle(GetPatchPolicyQuery query, CancellationToken ct)
     {
         var policy = await repo.GetPolicyAsync(query.ScopeType, query.ScopeId, ct);
         if (policy is null)
@@ -508,7 +508,7 @@ public sealed class GetPatchPolicyQueryHandler(IPatchRepository repo)
 public sealed class ListPatchPoliciesQueryHandler(IPatchRepository repo)
     : IRequestHandler<ListPatchPoliciesQuery, Result<IReadOnlyList<PatchPolicyDto>>>
 {
-    public async Task<Result<IReadOnlyList<PatchPolicyDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<PatchPolicyDto>>> Handle(
         ListPatchPoliciesQuery query,
         CancellationToken ct)
     {

@@ -10,7 +10,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.ValueObjects;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Knowledge;
 
@@ -18,7 +18,7 @@ public sealed class SearchKnowledgeQueryHandler(
     IKnowledgeSearchService searchService
 ) : IRequestHandler<SearchKnowledgeQuery, Result<IReadOnlyList<ArticleResponse>>>
 {
-    public async Task<Result<IReadOnlyList<ArticleResponse>>> Handle(SearchKnowledgeQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ArticleResponse>>> Handle(SearchKnowledgeQuery q, CancellationToken ct)
     {
         // Busca unificada: semantic/keyword/hybrid com ACL multi-escopo do usuário
         // (ou escopo legado clientId/siteId quando informados).
@@ -79,7 +79,7 @@ public sealed class SearchKnowledgeQueryHandler(
 public sealed class SearchKbSuggestionsQueryHandler(IKnowledgeSearchService searchService)
     : IRequestHandler<SearchKbSuggestionsQuery, Result<KbSuggestResult>>
 {
-    public async Task<Result<KbSuggestResult>> Handle(SearchKbSuggestionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<KbSuggestResult>> Handle(SearchKbSuggestionsQuery q, CancellationToken ct)
     {
         var req = q.Request;
         var useUserScope = req.ScopeMode == "all-visible" || (!req.ClientId.HasValue && !req.SiteId.HasValue);
@@ -132,7 +132,7 @@ public sealed class ListKnowledgeArticlesByUserScopeQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<ListKnowledgeArticlesByUserScopeQuery, Result<CursorPageDto<ArticleListItem>>>
 {
-    public async Task<Result<CursorPageDto<ArticleListItem>>> Handle(ListKnowledgeArticlesByUserScopeQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<ArticleListItem>>> Handle(ListKnowledgeArticlesByUserScopeQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.KnowledgeBase, ActionType.View);
         var hasGlobal = scope.HasGlobalAccess;
@@ -198,7 +198,7 @@ public sealed class ListKnowledgeArticlesByUserScopeQueryHandler(
 public sealed class GetKnowledgeArticleByIdQueryHandler(IKnowledgeArticleRepository repo)
     : IRequestHandler<GetKnowledgeArticleByIdQuery, Result<ArticleResponse>>
 {
-    public async Task<Result<ArticleResponse>> Handle(GetKnowledgeArticleByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<ArticleResponse>> Handle(GetKnowledgeArticleByIdQuery q, CancellationToken ct)
     {
         var a = await repo.GetByIdAsync(q.Id, ct);
         if (a is null) return Result<ArticleResponse>.Failure(Error.NotFound($"Article {q.Id} not found"));
@@ -251,7 +251,7 @@ public sealed class GetKnowledgeArticleByIdQueryHandler(IKnowledgeArticleReposit
 public sealed class CreateKnowledgeArticleCommandHandler(IKnowledgeArticleRepository repo)
     : IRequestHandler<CreateKnowledgeArticleCommand, Result<ArticleResponse>>
 {
-    public async Task<Result<ArticleResponse>> Handle(CreateKnowledgeArticleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ArticleResponse>> Handle(CreateKnowledgeArticleCommand cmd, CancellationToken ct)
     {
         var article = new KnowledgeArticle
         {
@@ -319,7 +319,7 @@ public sealed class UpdateKnowledgeArticleCommandHandler(
     IKnowledgeEmbeddingQueueRepository queueRepo)
     : IRequestHandler<UpdateKnowledgeArticleCommand, Result<ArticleResponse>>
 {
-    public async Task<Result<ArticleResponse>> Handle(UpdateKnowledgeArticleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ArticleResponse>> Handle(UpdateKnowledgeArticleCommand cmd, CancellationToken ct)
     {
         var article = await repo.GetByIdAsync(cmd.Id, ct);
         if (article is null) return Result<ArticleResponse>.Failure(Error.NotFound($"Article {cmd.Id} not found"));
@@ -418,7 +418,7 @@ public sealed class PublishKnowledgeArticleCommandHandler(
     IKnowledgeEmbeddingQueueRepository queueRepo)
     : IRequestHandler<PublishKnowledgeArticleCommand, Result<ArticleResponse>>
 {
-    public async Task<Result<ArticleResponse>> Handle(PublishKnowledgeArticleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ArticleResponse>> Handle(PublishKnowledgeArticleCommand cmd, CancellationToken ct)
     {
         var article = await repo.GetByIdAsync(cmd.Id, ct);
         if (article is null) return Result<ArticleResponse>.Failure(Error.NotFound($"Article {cmd.Id} not found"));
@@ -489,7 +489,7 @@ public sealed class UnpublishKnowledgeArticleCommandHandler(
     IKnowledgeChunkRepository chunkRepo)
     : IRequestHandler<UnpublishKnowledgeArticleCommand, Result<ArticleResponse>>
 {
-    public async Task<Result<ArticleResponse>> Handle(UnpublishKnowledgeArticleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ArticleResponse>> Handle(UnpublishKnowledgeArticleCommand cmd, CancellationToken ct)
     {
         var article = await repo.GetByIdAsync(cmd.Id, ct);
         if (article is null) return Result<ArticleResponse>.Failure(Error.NotFound($"Article {cmd.Id} not found"));
@@ -529,7 +529,7 @@ public sealed class ReindexKnowledgeArticleCommandHandler(
     IKnowledgeEmbeddingQueueRepository queueRepo)
     : IRequestHandler<ReindexKnowledgeArticleCommand, Result<ArticleResponse>>
 {
-    public async Task<Result<ArticleResponse>> Handle(ReindexKnowledgeArticleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ArticleResponse>> Handle(ReindexKnowledgeArticleCommand cmd, CancellationToken ct)
     {
         var article = await repo.GetByIdAsync(cmd.Id, ct);
         if (article is null) return Result<ArticleResponse>.Failure(Error.NotFound($"Article {cmd.Id} not found"));
@@ -571,7 +571,7 @@ public sealed class GetKnowledgeCategoriesQueryHandler(
     IScopeContext scopeContext)
     : IRequestHandler<GetKnowledgeCategoriesQuery, Result<IReadOnlyList<string>>>
 {
-    public async Task<Result<IReadOnlyList<string>>> Handle(GetKnowledgeCategoriesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<string>>> Handle(GetKnowledgeCategoriesQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.KnowledgeBase, ActionType.View);
         var categories = await repo.ListDistinctCategoriesByUserScopeAsync(
@@ -588,7 +588,7 @@ public sealed class DeleteKnowledgeArticleCommandHandler(
     IAttachmentRepository attachmentRepository)
     : IRequestHandler<DeleteKnowledgeArticleCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteKnowledgeArticleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteKnowledgeArticleCommand cmd, CancellationToken ct)
     {
         // Imagens do artigo entram em soft delete junto com ele: o objeto no
         // storage é removido depois pelo job de retenção (PermanentlyDelete...).
@@ -603,7 +603,7 @@ public sealed class DeleteKnowledgeArticleCommandHandler(
 public sealed class GetKnowledgeArticleVersionsQueryHandler(IKnowledgeArticleRepository repo)
     : IRequestHandler<GetKnowledgeArticleVersionsQuery, Result<IReadOnlyList<ArticleVersionResponse>>>
 {
-    public async Task<Result<IReadOnlyList<ArticleVersionResponse>>> Handle(GetKnowledgeArticleVersionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ArticleVersionResponse>>> Handle(GetKnowledgeArticleVersionsQuery q, CancellationToken ct)
     {
         var versions = await repo.GetVersionsAsync(q.ArticleId, ct);
         var dtos = versions.Select(v => new ArticleVersionResponse(

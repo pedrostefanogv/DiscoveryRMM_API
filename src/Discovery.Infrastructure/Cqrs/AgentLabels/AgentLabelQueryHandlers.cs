@@ -7,7 +7,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.AgentLabels;
@@ -15,7 +15,7 @@ namespace Discovery.Infrastructure.Cqrs.AgentLabels;
 public sealed class ListAgentLabelsQueryHandler(ILabelService svc)
     : IRequestHandler<ListAgentLabelsQuery, Result<IReadOnlyList<AgentLabelDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentLabelDto>>> Handle(ListAgentLabelsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentLabelDto>>> Handle(ListAgentLabelsQuery q, CancellationToken ct)
     {
         if (!q.AgentId.HasValue)
             return Result<IReadOnlyList<AgentLabelDto>>.Failure(Error.Validation("agentId", "Agent ID is required."));
@@ -36,7 +36,7 @@ public sealed class ListAgentLabelsBatchQueryHandler(ILabelService svc)
 {
     private const int MaxAgentsPerRequest = 500;
 
-    public async Task<Result<IReadOnlyList<AgentLabelDto>>> Handle(ListAgentLabelsBatchQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentLabelDto>>> Handle(ListAgentLabelsBatchQuery q, CancellationToken ct)
     {
         if (q.AgentIds.Count == 0)
             return Result<IReadOnlyList<AgentLabelDto>>.Success([]);
@@ -58,7 +58,7 @@ public sealed class ListAgentLabelsBatchQueryHandler(ILabelService svc)
 public sealed class GetDistinctLabelsQueryHandler(ILabelService svc)
     : IRequestHandler<GetDistinctLabelsQuery, Result<IReadOnlyList<string>>>
 {
-    public async Task<Result<IReadOnlyList<string>>> Handle(GetDistinctLabelsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<string>>> Handle(GetDistinctLabelsQuery q, CancellationToken ct)
     {
         var labels = await svc.GetDistinctLabelsAsync(q.Limit, q.SourceType, ct);
         return Result<IReadOnlyList<string>>.Success(labels);
@@ -69,7 +69,7 @@ public sealed class GetDistinctLabelsQueryHandler(ILabelService svc)
 public sealed class GetLabelUsageQueryHandler(ILabelService svc)
     : IRequestHandler<GetLabelUsageQuery, Result<IReadOnlyList<AgentLabelUsageDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentLabelUsageDto>>> Handle(GetLabelUsageQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentLabelUsageDto>>> Handle(GetLabelUsageQuery q, CancellationToken ct)
     {
         var usage = await svc.GetLabelUsageAsync(q.Limit, ct);
         return Result<IReadOnlyList<AgentLabelUsageDto>>.Success(usage);
@@ -83,7 +83,7 @@ public sealed class GetLabelUsageQueryHandler(ILabelService svc)
 public sealed class GetAgentIdsByLabelQueryHandler(ILabelService svc)
     : IRequestHandler<GetAgentIdsByLabelQuery, Result<AgentIdsByLabelResponse>>
 {
-    public async Task<Result<AgentIdsByLabelResponse>> Handle(GetAgentIdsByLabelQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentIdsByLabelResponse>> Handle(GetAgentIdsByLabelQuery q, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(q.Label))
             return Result<AgentIdsByLabelResponse>.Failure(Error.Validation("label", "Label is required."));
@@ -114,7 +114,7 @@ public sealed class GetAgentIdsByLabelQueryHandler(ILabelService svc)
 public sealed class GetAgentLabelSuppressionsQueryHandler(ILabelService svc)
     : IRequestHandler<GetAgentLabelSuppressionsQuery, Result<IReadOnlyList<AgentLabelSuppressionDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentLabelSuppressionDto>>> Handle(GetAgentLabelSuppressionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentLabelSuppressionDto>>> Handle(GetAgentLabelSuppressionsQuery q, CancellationToken ct)
     {
         if (q.AgentId == Guid.Empty)
             return Result<IReadOnlyList<AgentLabelSuppressionDto>>.Failure(
@@ -129,7 +129,7 @@ public sealed class GetAgentLabelSuppressionsQueryHandler(ILabelService svc)
 public sealed class GetAgentLabelHistoryQueryHandler(ILabelService svc)
     : IRequestHandler<GetAgentLabelHistoryQuery, Result<IReadOnlyList<AgentLabelChangeLogDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentLabelChangeLogDto>>> Handle(GetAgentLabelHistoryQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentLabelChangeLogDto>>> Handle(GetAgentLabelHistoryQuery q, CancellationToken ct)
     {
         if (q.AgentId == Guid.Empty)
             return Result<IReadOnlyList<AgentLabelChangeLogDto>>.Failure(
@@ -143,7 +143,7 @@ public sealed class GetAgentLabelHistoryQueryHandler(ILabelService svc)
 public sealed class ReleaseAgentLabelSuppressionCommandHandler(ILabelService svc, IAgentAutoLabelingService autoLabeling)
     : IRequestHandler<ReleaseAgentLabelSuppressionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ReleaseAgentLabelSuppressionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ReleaseAgentLabelSuppressionCommand cmd, CancellationToken ct)
     {
         var agentId = await svc.ReleaseSuppressionAsync(cmd.SuppressionId, ct);
         if (agentId is null)
@@ -171,7 +171,7 @@ public sealed class ReleaseAgentLabelSuppressionCommandHandler(ILabelService svc
 public sealed class RemoveAgentLabelCommandHandler(ILabelService svc)
     : IRequestHandler<RemoveAgentLabelCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RemoveAgentLabelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RemoveAgentLabelCommand cmd, CancellationToken ct)
     {
         // Antes o handler devolvia Success mesmo quando a label nao existia
         // (DELETE de id inexistente respondia 204 em vez de 404).
@@ -187,7 +187,7 @@ public sealed class RemoveAgentLabelCommandHandler(ILabelService svc)
 public sealed class ListLabelRulesQueryHandler(ILabelService svc)
     : IRequestHandler<ListLabelRulesQuery, Result<IReadOnlyList<LabelRuleDto>>>
 {
-    public async Task<Result<IReadOnlyList<LabelRuleDto>>> Handle(ListLabelRulesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<LabelRuleDto>>> Handle(ListLabelRulesQuery q, CancellationToken ct)
     {
         var rules = await svc.GetRulesAsync(q.IncludeDisabled, ct);
         var dtos = rules.Select(r => new LabelRuleDto(
@@ -203,7 +203,7 @@ public sealed class ListLabelRulesQueryHandler(ILabelService svc)
 public sealed class GetLabelRuleByIdQueryHandler(ILabelService svc)
     : IRequestHandler<GetLabelRuleByIdQuery, Result<LabelRuleDto>>
 {
-    public async Task<Result<LabelRuleDto>> Handle(GetLabelRuleByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<LabelRuleDto>> Handle(GetLabelRuleByIdQuery q, CancellationToken ct)
     {
         var rule = await svc.GetRuleByIdAsync(q.Id, ct);
         if (rule is null)
@@ -225,7 +225,7 @@ public sealed class GetLabelRuleByIdQueryHandler(ILabelService svc)
 public sealed class GetAvailableCustomFieldsQueryHandler(ICustomFieldService svc)
     : IRequestHandler<GetAvailableCustomFieldsQuery, Result<IReadOnlyList<AvailableCustomFieldDto>>>
 {
-    public async Task<Result<IReadOnlyList<AvailableCustomFieldDto>>> Handle(GetAvailableCustomFieldsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AvailableCustomFieldDto>>> Handle(GetAvailableCustomFieldsQuery q, CancellationToken ct)
     {
         var definitions = await svc.GetDefinitionsAsync(scopeType: null, includeInactive: false, ct);
 
@@ -274,7 +274,7 @@ public sealed class GetAvailableCustomFieldsQueryHandler(ICustomFieldService svc
 public sealed class ListAgentsByRuleQueryHandler(ILabelService svc)
     : IRequestHandler<ListAgentsByRuleQuery, Result<AgentLabelRuleAgentsResponse>>
 {
-    public async Task<Result<AgentLabelRuleAgentsResponse>> Handle(ListAgentsByRuleQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentLabelRuleAgentsResponse>> Handle(ListAgentsByRuleQuery q, CancellationToken ct)
     {
         var rule = await svc.GetRuleByIdAsync(q.RuleId, ct);
         if (rule is null)
@@ -302,7 +302,7 @@ public sealed class ListAgentsByRuleQueryHandler(ILabelService svc)
 public sealed class EvaluateLabelRuleImpactQueryHandler(IAgentAutoLabelingService svc)
     : IRequestHandler<EvaluateLabelRuleImpactQuery, Result<AgentLabelRuleImpactResponse>>
 {
-    public async Task<Result<AgentLabelRuleImpactResponse>> Handle(EvaluateLabelRuleImpactQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentLabelRuleImpactResponse>> Handle(EvaluateLabelRuleImpactQuery q, CancellationToken ct)
     {
         if (q.Request.Expression is null)
             return Result<AgentLabelRuleImpactResponse>.Failure(Error.Validation("expression", "Expression is required."));
@@ -322,7 +322,7 @@ public sealed class EvaluateLabelRuleImpactQueryHandler(IAgentAutoLabelingServic
 public sealed class DryRunLabelRuleQueryHandler(IAgentAutoLabelingService svc)
     : IRequestHandler<DryRunLabelRuleQuery, Result<AgentLabelRuleDryRunResponse>>
 {
-    public async Task<Result<AgentLabelRuleDryRunResponse>> Handle(DryRunLabelRuleQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentLabelRuleDryRunResponse>> Handle(DryRunLabelRuleQuery q, CancellationToken ct)
     {
         if (q.Request.AgentId == Guid.Empty)
             return Result<AgentLabelRuleDryRunResponse>.Failure(Error.Validation("agentId", "Agent ID is required."));
@@ -362,7 +362,7 @@ public sealed class DryRunLabelRuleBatchQueryHandler(IAgentAutoLabelingService s
 {
     private const int MaxAgentsPerRequest = 500;
 
-    public async Task<Result<IReadOnlyList<AgentLabelRuleDryRunResponse>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<AgentLabelRuleDryRunResponse>>> Handle(
         DryRunLabelRuleBatchQuery q,
         CancellationToken ct)
     {
@@ -400,7 +400,7 @@ public sealed class DryRunLabelRuleBatchQueryHandler(IAgentAutoLabelingService s
 public sealed class GetProtectedLabelsQueryHandler(ILabelService svc)
     : IRequestHandler<GetProtectedLabelsQuery, Result<IReadOnlyList<AgentLabelProtectedLabelDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentLabelProtectedLabelDto>>> Handle(GetProtectedLabelsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentLabelProtectedLabelDto>>> Handle(GetProtectedLabelsQuery q, CancellationToken ct)
     {
         var labels = await svc.GetProtectedLabelsAsync(ct);
         return Result<IReadOnlyList<AgentLabelProtectedLabelDto>>.Success(labels);
@@ -410,7 +410,7 @@ public sealed class GetProtectedLabelsQueryHandler(ILabelService svc)
 public sealed class AddProtectedLabelCommandHandler(ILabelService svc)
     : IRequestHandler<AddProtectedLabelCommand, Result<AgentLabelProtectedLabelDto>>
 {
-    public async Task<Result<AgentLabelProtectedLabelDto>> Handle(AddProtectedLabelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentLabelProtectedLabelDto>> Handle(AddProtectedLabelCommand cmd, CancellationToken ct)
     {
         var label = cmd.Label?.Trim() ?? string.Empty;
 
@@ -445,7 +445,7 @@ public sealed class AddProtectedLabelCommandHandler(ILabelService svc)
 public sealed class RemoveProtectedLabelCommandHandler(ILabelService svc)
     : IRequestHandler<RemoveProtectedLabelCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RemoveProtectedLabelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RemoveProtectedLabelCommand cmd, CancellationToken ct)
     {
         var removed = await svc.RemoveProtectedLabelAsync(cmd.Id, ct);
         return removed
@@ -458,7 +458,7 @@ public sealed class RemoveProtectedLabelCommandHandler(ILabelService svc)
 public sealed class GetLabelRuleVersionsQueryHandler(ILabelService svc)
     : IRequestHandler<GetLabelRuleVersionsQuery, Result<IReadOnlyList<LabelRuleVersionDto>>>
 {
-    public async Task<Result<IReadOnlyList<LabelRuleVersionDto>>> Handle(GetLabelRuleVersionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<LabelRuleVersionDto>>> Handle(GetLabelRuleVersionsQuery q, CancellationToken ct)
     {
         if (q.RuleId == Guid.Empty)
             return Result<IReadOnlyList<LabelRuleVersionDto>>.Failure(
@@ -473,7 +473,7 @@ public sealed class GetLabelRuleVersionsQueryHandler(ILabelService svc)
 public sealed class ExportLabelRulesQueryHandler(ILabelService svc)
     : IRequestHandler<ExportLabelRulesQuery, Result<IReadOnlyList<AgentLabelRuleExportDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentLabelRuleExportDto>>> Handle(ExportLabelRulesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentLabelRuleExportDto>>> Handle(ExportLabelRulesQuery q, CancellationToken ct)
     {
         var rules = await svc.GetRulesAsync(includeDisabled: true, ct);
         var dtos = rules.Select(rule => new AgentLabelRuleExportDto

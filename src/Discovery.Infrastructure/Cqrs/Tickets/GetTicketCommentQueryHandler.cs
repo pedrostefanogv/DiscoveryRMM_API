@@ -1,7 +1,7 @@
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Tickets.Queries;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets;
@@ -17,7 +17,7 @@ public sealed class GetTicketCommentQueryHandler(
 {
     private const string CommentEntityType = "TicketComment";
 
-    public async Task<Result<TicketCommentDto>> Handle(GetTicketCommentQuery q, CancellationToken ct)
+    public async ValueTask<Result<TicketCommentDto>> Handle(GetTicketCommentQuery q, CancellationToken ct)
     {
         var comment = await db.TicketComments.AsNoTracking()
             .Where(c => c.Id == q.CommentId && c.TicketId == q.TicketId)

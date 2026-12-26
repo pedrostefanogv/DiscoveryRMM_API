@@ -1,7 +1,7 @@
 using Discovery.Core.Cqrs.Dashboard.Queries;
 using Discovery.Core.Enums.Identity;
 using Discovery.Api.Filters;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

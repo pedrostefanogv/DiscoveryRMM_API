@@ -7,7 +7,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -18,7 +18,7 @@ public sealed class SendAgentCommandCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<SendAgentCommandCommand, Result<AgentCommandDto>>
 {
-    public async Task<Result<AgentCommandDto>> Handle(SendAgentCommandCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentCommandDto>> Handle(SendAgentCommandCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<AgentCommandDto>.Failure(Error.NotFound("Agent not found."));
@@ -44,7 +44,7 @@ public sealed class CreateAgentTokenCommandHandler(
     IAgentAuthService authService
 ) : IRequestHandler<CreateAgentTokenCommand, Result<AgentTokenDto>>
 {
-    public async Task<Result<AgentTokenDto>> Handle(CreateAgentTokenCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentTokenDto>> Handle(CreateAgentTokenCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<AgentTokenDto>.Failure(Error.NotFound("Agent not found."));
@@ -66,7 +66,7 @@ public sealed class RevokeAgentTokenCommandHandler(
     IAgentAuthService authService
 ) : IRequestHandler<RevokeAgentTokenCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RevokeAgentTokenCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RevokeAgentTokenCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
@@ -92,7 +92,7 @@ public sealed class RevokeAllAgentTokensCommandHandler(
     IAgentAuthService authService
 ) : IRequestHandler<RevokeAllAgentTokensCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RevokeAllAgentTokensCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RevokeAllAgentTokensCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));

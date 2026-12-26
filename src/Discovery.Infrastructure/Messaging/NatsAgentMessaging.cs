@@ -119,8 +119,8 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
             {
                 await reportRepo.UpdateResultFromCommandAsync(
                     result.CommandId,
-                    result.ExitCode == 0,
-                    result.ExitCode,
+                    result.NormalizedExitCode == 0,
+                    result.NormalizedExitCode,
                     result.ErrorMessage,
                     result.Output,
                     DateTime.UtcNow);
@@ -133,8 +133,8 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
                         report.ScriptId,
                         result.CommandId,
                         report.Id,
-                        result.ExitCode == 0,
-                        result.ExitCode,
+                        result.NormalizedExitCode == 0,
+                        result.NormalizedExitCode,
                         result.Output,
                         result.ErrorMessage,
                         scopedServices.GetService<IAutomationScriptService>(),
@@ -152,7 +152,7 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
             {
                 await patchResultService.HandleCommandResultAsync(
                     result.CommandId,
-                    result.ExitCode,
+                    result.NormalizedExitCode,
                     result.Output,
                     result.ErrorMessage,
                     DateTime.UtcNow);
@@ -817,12 +817,24 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         }
 
         var rawJson = data ?? "";
-        var result = JsonSerializer.Deserialize<CommandResultMessage>(rawJson, JsonOptions);
-        if (result is null)
+        var rawResult = JsonSerializer.Deserialize<CommandResultMessage>(rawJson, JsonOptions);
+        if (rawResult is null)
         {
             _logger.LogWarning("[CONTRACT_VIOLATION] component=Server field=CommandResult reason=DeserializationFailed agentId={AgentId} subject={Subject}", subjectAgentId, subject);
             return;
         }
+
+        // Windows GetExitCodeProcess retorna uint32 (ex.: 0xC0000005 = 3221225477),
+        // que ultrapassa Int32.MaxValue em JSON. Normaliza para int32 com sinal
+        // (padrão HRESULT/NTSTATUS) para compatibilidade com a coluna integer.
+        var normalizedExitCode = rawResult.ExitCode switch
+        {
+            > int.MaxValue and <= uint.MaxValue => unchecked((int)(uint)rawResult.ExitCode),
+            > uint.MaxValue => unchecked((int)uint.MaxValue),
+            < int.MinValue => int.MinValue,
+            _ => (int)rawResult.ExitCode
+        };
+        var result = rawResult with { NormalizedExitCode = normalizedExitCode };
 
         WarnOnOptionalJsonIdentityMismatch(rawJson, "CommandResult", subject, subjectClientId, subjectSiteId, subjectAgentId);
 
@@ -844,7 +856,7 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
                     result.CommandId);
             }
 
-            var classification = PowerCommandResultClassifier.Classify(result.ExitCode, result.Output, commandType);
+            var classification = PowerCommandResultClassifier.Classify(result.NormalizedExitCode, result.Output, commandType);
             var status = classification.Status;
 
             if (classification.StatusCode is not null && PowerCommandResultClassifier.IsNonExecution(status))
@@ -854,18 +866,18 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
                     result.CommandId,
                     classification.StatusCode ?? "desconhecido",
                     classification.NextRunAt ?? "-",
-                    result.ExitCode,
+                    result.NormalizedExitCode,
                     result.DispatchId);
             }
 
-            await commandRepo.UpdateStatusAsync(result.CommandId, status, result.Output, result.ExitCode, result.ErrorMessage);
+            await commandRepo.UpdateStatusAsync(result.CommandId, status, result.Output, result.NormalizedExitCode, result.ErrorMessage);
             await UpdateAutomationAuditAsync(scope.ServiceProvider, result);
         }
 
         var resultData = new
         {
             CommandId = result.CommandId,
-            result.ExitCode,
+            ExitCode = result.NormalizedExitCode,
             result.Output,
             result.ErrorMessage,
             DispatchId = result.DispatchId,
@@ -876,7 +888,7 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
             subjectClientId,
             subjectSiteId);
         await PublishDashboardEventAsync(dashboardMessage, cancellationToken);
-        _logger.LogDebug("Command result processed: {CommandId} - Exit Code: {ExitCode} (DispatchId: {DispatchId})", result.CommandId, result.ExitCode, result.DispatchId);
+        _logger.LogDebug("Command result processed: {CommandId} - Exit Code: {ExitCode} (DispatchId: {DispatchId})", result.CommandId, result.NormalizedExitCode, result.DispatchId);
     }
 
     internal async Task HandleHardwareMessageAsync(string subject, string? data, CancellationToken cancellationToken)
@@ -1301,5 +1313,5 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         return true;
     }
 
-    private record CommandResultMessage(Guid CommandId, int ExitCode, string? Output, string? ErrorMessage, Guid? DispatchId);
+    private record CommandResultMessage(Guid CommandId, long ExitCode, string? Output, string? ErrorMessage, Guid? DispatchId, int NormalizedExitCode = 0);
 }

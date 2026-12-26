@@ -6,7 +6,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AgentLabels;
 
@@ -255,7 +255,7 @@ internal static class LabelRuleReprocessTrigger
 public sealed class CreateLabelRuleCommandHandler(ILabelService svc, ICustomFieldService customFieldService, ILabelReprocessQueue queue)
     : IRequestHandler<CreateLabelRuleCommand, Result<LabelRuleDto>>
 {
-    public async Task<Result<LabelRuleDto>> Handle(CreateLabelRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<LabelRuleDto>> Handle(CreateLabelRuleCommand cmd, CancellationToken ct)
     {
         var identity = LabelRuleValidation.ValidateIdentity(cmd.Name, cmd.Label, requireName: true, requireLabel: true);
         if (!identity.IsSuccess)
@@ -317,7 +317,7 @@ public sealed class CreateLabelRuleCommandHandler(ILabelService svc, ICustomFiel
 public sealed class UpdateLabelRuleCommandHandler(ILabelService svc, ICustomFieldService customFieldService, ILabelReprocessQueue queue)
     : IRequestHandler<UpdateLabelRuleCommand, Result<LabelRuleDto>>
 {
-    public async Task<Result<LabelRuleDto>> Handle(UpdateLabelRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<LabelRuleDto>> Handle(UpdateLabelRuleCommand cmd, CancellationToken ct)
     {
         var existing = await svc.GetRuleByIdAsync(cmd.Id, ct);
         if (existing is null)
@@ -402,7 +402,7 @@ public sealed class UpdateLabelRuleCommandHandler(ILabelService svc, ICustomFiel
 public sealed class DeleteLabelRuleCommandHandler(ILabelService svc, ILabelReprocessQueue queue)
     : IRequestHandler<DeleteLabelRuleCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteLabelRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteLabelRuleCommand cmd, CancellationToken ct)
     {
         var existing = await svc.GetRuleByIdAsync(cmd.Id, ct);
         if (existing is null)
@@ -437,7 +437,7 @@ public sealed class ImportLabelRulesCommandHandler(ILabelService svc, ICustomFie
 {
     private const int MaxRulesPerImport = 200;
 
-    public async Task<Result<AgentLabelRuleImportResultDto>> Handle(ImportLabelRulesCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentLabelRuleImportResultDto>> Handle(ImportLabelRulesCommand cmd, CancellationToken ct)
     {
         var request = cmd.Request;
         if (request?.Rules is null || request.Rules.Count == 0)
@@ -584,7 +584,7 @@ public sealed class ImportLabelRulesCommandHandler(ILabelService svc, ICustomFie
 public sealed class ReprocessLabelsCommandHandler(ILabelReprocessQueue queue)
     : IRequestHandler<ReprocessLabelsCommand, Result<string>>
 {
-    public async Task<Result<string>> Handle(ReprocessLabelsCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<string>> Handle(ReprocessLabelsCommand cmd, CancellationToken ct)
     {
         // Enfileira o reprocessamento para rodar em background, evitando bloquear
         // a requisição HTTP com uma operação em lote potencialmente longa.

@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.AgentUpdates.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -13,7 +13,7 @@ public sealed class RefreshAgentBuildCommandHandler(
     IAgentUpdateService agentUpdateService
 ) : IRequestHandler<RefreshAgentBuildCommand, Result<AgentBuildResult>>
 {
-    public async Task<Result<AgentBuildResult>> Handle(RefreshAgentBuildCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentBuildResult>> Handle(RefreshAgentBuildCommand cmd, CancellationToken ct)
     {
         var artifactType = Enum.TryParse<AgentReleaseArtifactType>(cmd.ArtifactType, true, out var at)
             ? at : AgentReleaseArtifactType.Installer;
@@ -32,7 +32,7 @@ public sealed class PromoteAgentBuildCommandHandler(
     IAgentUpdateService agentUpdateService
 ) : IRequestHandler<PromoteAgentBuildCommand, Result<AgentBuildResult>>
 {
-    public async Task<Result<AgentBuildResult>> Handle(PromoteAgentBuildCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentBuildResult>> Handle(PromoteAgentBuildCommand cmd, CancellationToken ct)
     {
         var request = new PromoteAgentReleaseRequest(TargetChannel: cmd.Channel, IsActive: false);
         var release = await agentUpdateService.PromoteReleaseAsync(cmd.BuildId, request, null, ct);

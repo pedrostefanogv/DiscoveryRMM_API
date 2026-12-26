@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Knowledge.Commands;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Knowledge;
 
@@ -19,7 +19,7 @@ public sealed class DeleteKnowledgeImageCommandHandler(
     IKnowledgeArticlePageRepository pageRepository
 ) : IRequestHandler<DeleteKnowledgeImageCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteKnowledgeImageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteKnowledgeImageCommand cmd, CancellationToken ct)
     {
         var attachment = await attachmentRepository.GetByIdAsync(cmd.AttachmentId, ct);
 

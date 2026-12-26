@@ -6,7 +6,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Dashboard.QueryHandlers;
@@ -36,7 +36,7 @@ public sealed class GetServiceBoardQueryHandler(
         _ => 1
     };
 
-    public async Task<Result<ServiceBoardDto>> Handle(GetServiceBoardQuery query, CancellationToken ct)
+    public async ValueTask<Result<ServiceBoardDto>> Handle(GetServiceBoardQuery query, CancellationToken ct)
     {
         var access = await scopeContext.GetAccessAsync(ResourceType.Dashboard, ActionType.View);
         var now = DateTime.UtcNow;

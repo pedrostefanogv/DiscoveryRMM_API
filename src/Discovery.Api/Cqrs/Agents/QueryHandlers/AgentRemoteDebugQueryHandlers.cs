@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Agents.RemoteDebug.Queries;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Api.Cqrs.Agents.QueryHandlers;
@@ -17,7 +17,7 @@ public sealed class GetRemoteDebugCredentialsQueryHandler(
     ILogger<GetRemoteDebugCredentialsQueryHandler> logger
 ) : IRequestHandler<GetRemoteDebugCredentialsQuery, Result<RemoteDebugCredentialsDto>>
 {
-    public async Task<Result<RemoteDebugCredentialsDto>> Handle(GetRemoteDebugCredentialsQuery query, CancellationToken ct)
+    public async ValueTask<Result<RemoteDebugCredentialsDto>> Handle(GetRemoteDebugCredentialsQuery query, CancellationToken ct)
     {
         if (!sessionManager.TryGetSessionForUser(query.SessionId, query.UserId, out var session) || session is null)
             return Result<RemoteDebugCredentialsDto>.Failure(Error.NotFound("Remote debug session not found."));

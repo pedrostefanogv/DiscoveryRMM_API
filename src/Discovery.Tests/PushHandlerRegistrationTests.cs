@@ -7,7 +7,7 @@ using Discovery.Core.Cqrs.Push.Queries;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Repositories;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Discovery.Tests;

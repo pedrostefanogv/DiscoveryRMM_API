@@ -15,7 +15,8 @@ using Discovery.Infrastructure.Cqrs.Roles;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Repositories;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Discovery.Tests.Helpers;
+using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -93,10 +94,12 @@ public class RolePermissionBulkIntegrationTests
             // se o lote deixar de reusar o unitário e passar a gravar direto.
             var services = new ServiceCollection();
             services.AddLogging();
-            services.AddMediatR(cfg =>
+            services.AddMediator(options =>
             {
-                cfg.RegisterServicesFromAssembly(typeof(AddRolePermissionCommandHandler).Assembly);
+                options.ServiceLifetime = ServiceLifetime.Scoped;
+                options.Assemblies = [typeof(AddRolePermissionCommandHandler).Assembly];
             });
+            services.RemoveAllPipelineBehaviors();
 
             // Os handlers unitários resolvidos pelo container precisam receber as MESMAS
             // instâncias do harness (o mesmo repositório sobre o mesmo SQLite e o mesmo
@@ -839,8 +842,12 @@ public class RolePermissionBulkIntegrationTests
         services.AddSingleton<IPermissionService>(contadorDosUnitarios);
         services.AddSingleton<IRoleService>(h.RoleService);
         services.AddSingleton<IRoleRepository>(h.Repo);
-        services.AddMediatR(cfg =>
-            cfg.RegisterServicesFromAssembly(typeof(AddRolePermissionCommandHandler).Assembly));
+        services.AddMediator(options =>
+        {
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+            options.Assemblies = [typeof(AddRolePermissionCommandHandler).Assembly];
+        });
+        services.RemoveAllPipelineBehaviors();
         using var provider = services.BuildServiceProvider();
         var mediator = provider.GetRequiredService<IMediator>();
 
@@ -1258,22 +1265,31 @@ public class RolePermissionBulkIntegrationTests
     /// </summary>
     private sealed class EspiandoMediator(IMediator interno) : IMediator
     {
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public List<object> ComandosUnitarios { get; } = [];
 
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             ComandosUnitarios.Add(request);
             return interno.Send(request, cancellationToken);
         }
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
+        public async ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
             where TRequest : IRequest
         {
             ComandosUnitarios.Add(request!);
-            return interno.Send(request, cancellationToken);
+            _ = await interno.Send(request, cancellationToken);
         }
 
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
         {
             ComandosUnitarios.Add(request);
             return interno.Send(request, cancellationToken);
@@ -1285,10 +1301,10 @@ public class RolePermissionBulkIntegrationTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken cancellationToken = default)
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default)
             => interno.Publish(notification, cancellationToken);
 
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
             where TNotification : INotification
             => interno.Publish(notification, cancellationToken);
     }
@@ -1301,9 +1317,18 @@ public class RolePermissionBulkIntegrationTests
     /// </summary>
     private sealed class MediadorQueEstouraNoSegundoItem(IMediator interno) : IMediator
     {
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         private int _enviados;
 
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             _enviados++;
             if (_enviados == 2)
@@ -1311,10 +1336,10 @@ public class RolePermissionBulkIntegrationTests
             return interno.Send(request, cancellationToken);
         }
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
             where TRequest : IRequest => throw new NotSupportedException();
 
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
@@ -1323,10 +1348,10 @@ public class RolePermissionBulkIntegrationTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken cancellationToken = default)
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default)
             => interno.Publish(notification, cancellationToken);
 
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
             where TNotification : INotification
             => interno.Publish(notification, cancellationToken);
     }
@@ -1337,6 +1362,15 @@ public class RolePermissionBulkIntegrationTests
     /// </summary>
     private sealed class MediadorDeUmHandler : IMediator
     {
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         private readonly Dictionary<Type, object> _handlers = [];
 
         public MediadorDeUmHandler(params object[] handlers)
@@ -1347,7 +1381,7 @@ public class RolePermissionBulkIntegrationTests
                     _handlers[iface.GetGenericArguments()[0]] = h;
         }
 
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             // O controller pode enviar mais de um tipo de comando; despachamos pelo tipo do
             // request em vez de assumir um handler único.
@@ -1355,14 +1389,14 @@ public class RolePermissionBulkIntegrationTests
                 throw new InvalidOperationException(
                     $"Nenhum handler de teste registrado para {request.GetType().Name}");
 
-            return (Task<TResponse>)handler.GetType().GetMethod("Handle")!
+            return (ValueTask<TResponse>)handler.GetType().GetMethod("Handle")!
                 .Invoke(handler, [request, cancellationToken])!;
         }
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
             where TRequest : IRequest => throw new NotSupportedException();
 
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
@@ -1371,10 +1405,10 @@ public class RolePermissionBulkIntegrationTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
-            where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+            where TNotification : INotification => ValueTask.CompletedTask;
     }
 
     /// <summary>Contexto reduzido às três entidades de identidade usadas aqui.</summary>

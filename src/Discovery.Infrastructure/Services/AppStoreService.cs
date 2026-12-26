@@ -804,6 +804,44 @@ public class AppStoreService : IAppStoreService
         return await BuildEffectiveApprovedAppsAsync(clientId, siteId, agentId, installationType, cancellationToken);
     }
 
+    public async Task<(IReadOnlyList<EffectiveApprovedAppDto> Items, int TotalCount)> GetEffectiveAppsSliceAsync(
+        Guid? clientId,
+        Guid? siteId,
+        Guid? agentId,
+        AppInstallationType installationType,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var policy = await ResolvePolicyForDirectScopeAsync(clientId, siteId, agentId, cancellationToken);
+        if (policy == AppStorePolicyType.Disabled)
+            return ([], 0);
+
+        if (policy == AppStorePolicyType.All)
+        {
+            var sourceScope = GetDirectSourceScope(clientId, siteId, agentId);
+            var (rows, total) = await _appPackageRepo.GetSliceByInstallationTypeAsync(
+                installationType,
+                skip,
+                take,
+                cancellationToken);
+            var mapped = rows
+                .Select(x => MapCatalogToEffectiveDto(MapUnifiedToDto(x), installationType, sourceScope))
+                .ToList();
+            return (mapped, total);
+        }
+
+        var effective = await BuildEffectiveApprovedAppsAsync(clientId, siteId, agentId, installationType, cancellationToken);
+        var ordered = effective
+            .OrderBy(a => a.PackageId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.InstallationType)
+            .ToList();
+        var safeSkip = Math.Clamp(skip, 0, ordered.Count);
+        var safeTake = Math.Max(take, 0);
+        return (ordered.Skip(safeSkip).Take(safeTake).ToList(), ordered.Count);
+    }
+
     public async Task<bool> IsPackageApprovedAsync(
         Guid? clientId,
         Guid? siteId,

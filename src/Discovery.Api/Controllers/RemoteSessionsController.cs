@@ -12,7 +12,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Services.Remote.Recording;
-using MediatR;
+using Mediator;
 using NATS.Client.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -130,7 +130,7 @@ public class RemoteSessionsController : ControllerBase
 
     /// <summary>Renova o TTL de uma sessão remota.</summary>
     [HttpPost("{agentId:guid}/{sessionId:guid}/renew")]
-    [RemoteSessionAuthorize(RequiredAction = ActionType.Execute)]
+    [RemoteSessionAuthorize(RequiredAction = ActionType.Execute, AllowClosed = true)]
     [RequirePermission(ResourceType.Agents, ActionType.Execute, ScopeSource.AccessList)]
     public async Task<IActionResult> RenewSession(Guid agentId, Guid sessionId, CancellationToken ct = default)
     {

@@ -12,7 +12,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
@@ -28,7 +28,7 @@ public sealed class SetAgentMaintenanceCommandHandler(
     ILogger<SetAgentMaintenanceCommandHandler>? logger = null
 ) : IRequestHandler<SetAgentMaintenanceCommand, Result<AgentDto>>
 {
-    public async Task<Result<AgentDto>> Handle(SetAgentMaintenanceCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentDto>> Handle(SetAgentMaintenanceCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<AgentDto>.Failure(Error.NotFound("Agent not found."));
@@ -101,7 +101,7 @@ public sealed class SetScopeMaintenanceCommandHandler(
     ILogger<SetScopeMaintenanceCommandHandler>? logger = null
 ) : IRequestHandler<SetScopeMaintenanceCommand, Result<BulkMaintenanceResultDto>>
 {
-    public async Task<Result<BulkMaintenanceResultDto>> Handle(SetScopeMaintenanceCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<BulkMaintenanceResultDto>> Handle(SetScopeMaintenanceCommand cmd, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         var reason = string.IsNullOrWhiteSpace(cmd.Reason) ? null : cmd.Reason.Trim();

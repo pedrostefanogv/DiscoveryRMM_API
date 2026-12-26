@@ -148,6 +148,32 @@ public class AppPackageRepository : IAppPackageRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<(IReadOnlyList<AppPackage> Items, int TotalCount)> GetSliceByInstallationTypeAsync(
+        AppInstallationType installationType,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _db.AppPackages
+            .AsNoTracking()
+            .Where(x => x.InstallationType == installationType && !x.IsDeleted);
+
+        var total = await query.CountAsync(cancellationToken);
+        if (total == 0 || take <= 0)
+            return ([], total);
+
+        var safeSkip = Math.Clamp(skip, 0, total);
+        var items = await query
+            .OrderBy(x => x.PackageId)
+            .ThenBy(x => x.Name)
+            .ThenBy(x => x.Id)
+            .Skip(safeSkip)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+        return (items, total);
+    }
+
     public async Task<int> BulkUpsertAsync(
         IReadOnlyList<AppPackage> packages,
         AppInstallationType installationType,

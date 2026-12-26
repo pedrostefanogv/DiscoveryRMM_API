@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Alerts.Queries;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Alerts.QueryHandlers;
 
@@ -11,7 +11,7 @@ public sealed class ListAgentAlertsQueryHandler(
     IAgentAlertRepository repo
 ) : IRequestHandler<ListAgentAlertsQuery, Result<ListAlertsResult>>
 {
-    public async Task<Result<ListAlertsResult>> Handle(ListAgentAlertsQuery q, CancellationToken ct)
+    public async ValueTask<Result<ListAlertsResult>> Handle(ListAgentAlertsQuery q, CancellationToken ct)
     {
         var status = q.Status is not null && Enum.TryParse<AlertDefinitionStatus>(q.Status, true, out var s) ? s : null as AlertDefinitionStatus?;
         var scopeType = q.ScopeType is not null && Enum.TryParse<AlertScopeType>(q.ScopeType, true, out var st) ? st : null as AlertScopeType?;
@@ -42,7 +42,7 @@ public sealed class GetAlertByIdQueryHandler(
     IAgentAlertRepository repo
 ) : IRequestHandler<GetAlertByIdQuery, Result<AlertDetailDto>>
 {
-    public async Task<Result<AlertDetailDto>> Handle(GetAlertByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<AlertDetailDto>> Handle(GetAlertByIdQuery q, CancellationToken ct)
     {
         var alert = await repo.GetByIdAsync(q.Id);
         if (alert is null)

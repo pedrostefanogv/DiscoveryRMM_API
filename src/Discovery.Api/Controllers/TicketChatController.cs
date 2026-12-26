@@ -6,7 +6,7 @@ using Discovery.Core.Cqrs.Tickets.Chat.Queries;
 using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

@@ -96,6 +96,30 @@ public interface IAppStoreService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Retorna uma fatia paginada por offset e o total de apps efetivos.
+    /// Quando a política é All, pagina diretamente em SQL na tabela app_packages.
+    /// </summary>
+    async Task<(IReadOnlyList<EffectiveApprovedAppDto> Items, int TotalCount)> GetEffectiveAppsSliceAsync(
+        Guid? clientId,
+        Guid? siteId,
+        Guid? agentId,
+        AppInstallationType installationType,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var all = await GetEffectiveAppsAsync(clientId, siteId, agentId, installationType, cancellationToken);
+        var ordered = all
+            .OrderBy(a => a.PackageId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.InstallationType)
+            .ToList();
+        var safeSkip = Math.Clamp(skip, 0, ordered.Count);
+        var safeTake = Math.Max(take, 0);
+        return (ordered.Skip(safeSkip).Take(safeTake).ToList(), ordered.Count);
+    }
+
+    /// <summary>
     /// Verifica se um pacote está aprovado pela política da loja para o escopo
     /// informado. Resolve o escopo direto (agente/site/cliente) e, para
     /// PreApproved, avalia as regras efetivas sem enumerar o catálogo.

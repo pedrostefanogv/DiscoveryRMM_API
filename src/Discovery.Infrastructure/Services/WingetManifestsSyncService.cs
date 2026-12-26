@@ -267,16 +267,17 @@ public class WingetManifestsSyncService : IWingetManifestsSyncService
         var (headOk, headOut) = await TryRunGitAsync(["rev-parse", "HEAD"], ct);
         var diffBase = headOk ? headOut.Trim() : null;
 
-        var (ok, output) = await TryRunGitAsync(["pull", "--depth", "1", "--ff-only"], ct, lowPriority: _options.GcLowPriority);
-        if (!ok)
-        {
-            // Shallow pull pode falhar por falta de ref-history; força reset ao origin.
-            _logger.LogWarning("git pull falhou ({Error}); tentando fetch --depth 1 + reset --hard.", Truncate(output));
-            await RunGitAsync(["fetch", "--depth", "1", "--no-tags", "origin", _options.Branch], ct, lowPriority: _options.GcLowPriority);
-            var (resetOk, resetOut) = await TryRunGitAsync(["reset", "--hard", $"origin/{_options.Branch}"], ct, lowPriority: _options.GcLowPriority);
-            if (!resetOk)
-                throw new InvalidOperationException($"git reset falhou: {Truncate(resetOut)}");
-        }
+        // O repositório microsoft/winget-pkgs sofre force-push frequente em master e o
+        // clone é shallow (--depth 1), então `git pull --ff-only` quase sempre falha.
+        // Fazemos fetch + reset direto apenas quando o commit remoto difere do local.
+        await RunGitAsync(["fetch", "--depth", "1", "--no-tags", "origin", _options.Branch], ct, lowPriority: _options.GcLowPriority);
+        var (fetchOk, fetchHeadOut) = await TryRunGitAsync(["rev-parse", "FETCH_HEAD"], ct);
+        if (fetchOk && diffBase is not null && string.Equals(diffBase, fetchHeadOut.Trim(), StringComparison.Ordinal))
+            return (false, null);
+
+        var (resetOk, resetOut) = await TryRunGitAsync(["reset", "--hard", "FETCH_HEAD"], ct, lowPriority: _options.GcLowPriority);
+        if (!resetOk)
+            throw new InvalidOperationException($"git reset falhou: {Truncate(resetOut)}");
 
         var (newOk, newHeadOut) = await TryRunGitAsync(["rev-parse", "HEAD"], ct);
         if (!newOk)

@@ -99,6 +99,14 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
             return;
         }
 
+        if (string.IsNullOrWhiteSpace(_configuration["Nats:ServerPublicKey"]))
+        {
+            // Defesa em profundidade (R1): loga uma única vez no startup/reload
+            // em vez de inundar o log a cada auth request.
+            _logger.LogWarning(
+                "Auth callout: Nats:ServerPublicKey vazio — configure a(s) chave(s) públicas do servidor NATS para ancorar a confiança dos auth requests");
+        }
+
         var subject = _configuration.GetValue<string>("Nats:AuthCallout:Subject") ?? "$SYS.REQ.USER.AUTH";
         _logger.LogInformation("NATS auth callout listening on {Subject}.", subject);
 
@@ -141,7 +149,8 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
                     serverXKey = xkeyValueRaw.ToString();
                 }
 
-                if (!TryDecryptRequestPayload(rawData, xKeySeedPlain, serverXKey, out var requestJwt, out var decryptError))
+                string? requestJwt = null;
+                if (!TryDecryptRequestPayload(rawData, xKeySeedPlain, serverXKey, out requestJwt, out var decryptError))
                 {
                     _logger.LogWarning(
                         "NATS auth callout request rejected during payload decryption: {Reason}",
@@ -158,6 +167,12 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
 
                 if (string.IsNullOrWhiteSpace(msg.ReplyTo))
                     return;
+
+                if (string.IsNullOrWhiteSpace(responseJwt))
+                {
+                    await ReplyAuthErrorAsync(_natsConnection, msg.ReplyTo, "Invalid auth request.", ct);
+                    return;
+                }
 
                 if (!string.IsNullOrWhiteSpace(xKeySeedPlain) && !string.IsNullOrWhiteSpace(serverXKey))
                 {
@@ -188,13 +203,27 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
                     {
                         await using var errScope = _scopeFactory.CreateAsyncScope();
                         var errConfig = errScope.ServiceProvider.GetRequiredService<IConfigurationService>();
-                        var errorJwt = await BuildErrorResponseAsync(
-                            "Auth callout internal error.", null, null, errConfig, ct);
-
                         var xKeySeedPlain = _configuration["Nats:XKeySeed"];
+                        xKeySeedPlain = string.IsNullOrWhiteSpace(xKeySeedPlain) ? null : xKeySeedPlain;
                         string? serverXKey = null;
                         if (msg.Headers != null && msg.Headers.TryGetValue(ServerXKeyHeader, out var xkeyHdr))
                             serverXKey = xkeyHdr.ToString();
+
+                        string? errUserNkey = null;
+                        string? errServerId = null;
+                        if (TryDecryptRequestPayload(msg.Data ?? [], xKeySeedPlain, serverXKey, out var errReqJwt, out _))
+                        {
+                            TryExtractRequesterIdentity(errReqJwt, out errUserNkey, out errServerId);
+                        }
+
+                        var errorJwt = await BuildErrorResponseAsync(
+                            "Auth callout internal error.", errUserNkey, errServerId, errConfig, ct);
+
+                        if (string.IsNullOrWhiteSpace(errorJwt))
+                        {
+                            await ReplyAuthErrorAsync(_natsConnection, msg.ReplyTo, "Auth callout internal error.", ct);
+                            return;
+                        }
 
                         if (!string.IsNullOrWhiteSpace(xKeySeedPlain) && !string.IsNullOrWhiteSpace(serverXKey))
                         {
@@ -255,16 +284,6 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
         CancellationToken ct = default)
     {
         var expectedServerPublicKey = _configuration["Nats:ServerPublicKey"];
-        if (string.IsNullOrWhiteSpace(expectedServerPublicKey))
-        {
-            // Defesa em profundidade (R1): sem Nats:ServerPublicKey configurado,
-            // a confiança do auth request fica reduzida à checagem
-            // issuer == nats.Server.Id (o server.id vem do broker genuíno, então
-            // o fluxo real continua seguro) — mas a trust list explícita é a
-            // proteção recomendada contra cenários de rede adversária.
-            _logger.LogWarning(
-                "Auth callout: Nats:ServerPublicKey vazio — configure a(s) chave(s) públicas do servidor NATS para ancorar a confiança dos auth requests");
-        }
         var request = ParseAuthRequest(requestJwt, expectedServerPublicKey, out var parseFailureReason);
         if (request is null)
         {
@@ -1061,20 +1080,47 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
         return NatsJwt.EncodeAuthorizationResponseClaims(response, accountKeyPair);
     }
 
+    private static void TryExtractRequesterIdentity(string? requestJwt, out string? userNkey, out string? serverId)
+    {
+        userNkey = null;
+        serverId = null;
+        if (string.IsNullOrWhiteSpace(requestJwt))
+            return;
+
+        try
+        {
+            var parts = requestJwt.Split('.');
+            if (parts.Length != 3 || !TryDecodeBase64Url(parts[1], out var payloadBytes))
+                return;
+
+            using var doc = JsonDocument.Parse(payloadBytes);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !TryGetNatsElement(root, out var natsElement))
+                return;
+
+            var nats = JsonSerializer.Deserialize<AuthRequestNats>(natsElement.GetRawText(), JsonSerializerOptions.Web);
+            userNkey = nats?.UserNkey;
+            serverId = nats?.Server?.Id;
+        }
+        catch
+        {
+            // best-effort apenas para responder com AuthorizationResponse assinado no catch
+        }
+    }
+
     private async Task<string> BuildErrorResponseAsync(string error, string? userNkey, string? serverId, IConfigurationService configurationService, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(userNkey) || !IsValidNkeyPublicKey(PrefixByte.User, userNkey))
+        {
+            // O nats-server exige que `sub` em AuthorizationResponse seja uma
+            // User NKey válida ('U...'). Nunca emitir JWT com "unknown-requester"
+            // ou serverId ('N...'): o chamador responde via ReplyAuthErrorAsync.
+            return string.Empty;
+        }
+
         using var accountKeyPair = await ResolveAccountKeyPairAsync(configurationService, ct);
         var now = DateTime.UtcNow;
-        // NatsJwt se recusa a codificar uma resposta sem subject: quando o auth
-        // request está corrompido/ilegível (ParseAuthRequest falhou) ou o erro
-        // acontece antes de sabermos o user_nkey, usamos um subject PLACEHOLDER
-        // para que a NEGAÇÃO chegue ao servidor — antes o throw dentro da
-        // codificação engolia a resposta e o servidor esperava o auth_timeout
-        // inteiro sem resposta (o cliente via "Authentication Timeout" genérico).
-        var subject = !string.IsNullOrWhiteSpace(userNkey)
-            ? userNkey
-            : (!string.IsNullOrWhiteSpace(serverId) ? serverId : "unknown-requester");
-        var response = NatsJwt.NewAuthorizationResponseClaims(subject);
+        var response = NatsJwt.NewAuthorizationResponseClaims(userNkey);
         response.Audience = serverId ?? string.Empty;
         response.Expires = new DateTimeOffset(now.AddMinutes(1));
         response.AuthorizationResponse.Error = error;

@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Support.Assignments;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

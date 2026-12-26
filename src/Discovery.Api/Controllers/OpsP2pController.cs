@@ -2,7 +2,7 @@ using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.AgentP2p.Queries;
 using Discovery.Core.Cqrs.Agents.P2p.Commands;
 using Discovery.Core.Enums.Identity;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

@@ -5,7 +5,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Services;
@@ -35,7 +35,7 @@ public static class AiCostEstimator
 public class AiCostCockpitQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<GetAiCostCockpitQuery, Result<AiCostCockpitDto>>, IAiMonthlyCostReader
 {
-    public async Task<Result<AiCostCockpitDto>> Handle(GetAiCostCockpitQuery q, CancellationToken ct)
+    public async ValueTask<Result<AiCostCockpitDto>> Handle(GetAiCostCockpitQuery q, CancellationToken ct)
     {
         var from = q.FromUtc ?? DateTime.UtcNow.AddDays(-30);
         var to = q.ToUtc ?? DateTime.UtcNow;

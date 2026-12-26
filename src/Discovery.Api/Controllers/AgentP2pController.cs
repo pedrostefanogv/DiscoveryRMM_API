@@ -1,5 +1,5 @@
 using Discovery.Core.Cqrs.AgentP2p.Queries;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

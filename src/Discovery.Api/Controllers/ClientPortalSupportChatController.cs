@@ -12,7 +12,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Portal;
 using Discovery.Infrastructure.Cqrs.Tickets.Chat;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;

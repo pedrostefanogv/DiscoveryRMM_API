@@ -7,7 +7,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
@@ -39,7 +39,7 @@ public sealed class RecoveryAgentCommandHandler(
     ILogger<RecoveryAgentCommandHandler> logger
 ) : IRequestHandler<RecoveryAgentCommand, Result<AgentRecoveryDispatchDto>>
 {
-    public async Task<Result<AgentRecoveryDispatchDto>> Handle(RecoveryAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentRecoveryDispatchDto>> Handle(RecoveryAgentCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)

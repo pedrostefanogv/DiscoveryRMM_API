@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Behaviors;
@@ -10,11 +10,11 @@ namespace Discovery.Infrastructure.Cqrs.Behaviors;
 public sealed class LoggingBehavior<TRequest, TResponse>(
     ILogger<LoggingBehavior<TRequest, TResponse>> logger
 ) : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : notnull
+    where TRequest : IMessage
 {
-    public async Task<TResponse> Handle(
+    public async ValueTask<TResponse> Handle(
         TRequest request,
-        RequestHandlerDelegate<TResponse> next,
+        MessageHandlerDelegate<TRequest, TResponse> next,
         CancellationToken cancellationToken)
     {
         var requestName = typeof(TRequest).Name;
@@ -24,7 +24,7 @@ public sealed class LoggingBehavior<TRequest, TResponse>(
 
         try
         {
-            var response = await next();
+            var response = await next(request, cancellationToken);
             stopwatch.Stop();
 
             logger.LogInformation(

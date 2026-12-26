@@ -6,7 +6,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services.Ai;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -159,7 +159,7 @@ public sealed class TicketAiTriageCommandHandler(
     ILogger<TicketAiTriageCommandHandler> logger)
     : TicketAiHandlerBase(ticketRepo, aiChat, db, budgetResolver, logger), IRequestHandler<TicketAiTriageCommand, Result<TicketAiTriageResult>>
 {
-    public async Task<Result<TicketAiTriageResult>> Handle(TicketAiTriageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketAiTriageResult>> Handle(TicketAiTriageCommand cmd, CancellationToken ct)
     {
         var prompt = "Você é um assistente de triagem de tickets de TI. Analise o ticket (e seus comentários) e sugira: categoria, prioridade (Low/Medium/High/Critical), departamento apropriado (escolha apenas dentre os Departamentos válidos informados) e um breve resumo. Responda em português.";
         return await ExecutePromptAsync(cmd.TicketId, "ticket_triage", prompt, FormatTicketContextAsync,
@@ -173,7 +173,7 @@ public sealed class TicketAiSummarizeCommandHandler(
     ILogger<TicketAiSummarizeCommandHandler> logger)
     : TicketAiHandlerBase(ticketRepo, aiChat, db, budgetResolver, logger), IRequestHandler<TicketAiSummarizeCommand, Result<TicketAiSummaryResult>>
 {
-    public async Task<Result<TicketAiSummaryResult>> Handle(TicketAiSummarizeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketAiSummaryResult>> Handle(TicketAiSummarizeCommand cmd, CancellationToken ct)
     {
         var prompt = "Você é um assistente de resumo de tickets de TI. Gere um resumo executivo conciso do ticket, destacando: problema, impacto, ações já tomadas (se não houver ações registradas no histórico, declare explicitamente 'Nenhuma ação registrada') e próximos passos. Nunca invente ações não registradas. Responda em português.";
         return await ExecutePromptAsync(cmd.TicketId, "ticket_summary", prompt, FormatTicketContextAsync,
@@ -187,7 +187,7 @@ public sealed class TicketAiSuggestReplyCommandHandler(
     ILogger<TicketAiSuggestReplyCommandHandler> logger)
     : TicketAiHandlerBase(ticketRepo, aiChat, db, budgetResolver, logger), IRequestHandler<TicketAiSuggestReplyCommand, Result<TicketAiSuggestedReplyResult>>
 {
-    public async Task<Result<TicketAiSuggestedReplyResult>> Handle(TicketAiSuggestReplyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketAiSuggestedReplyResult>> Handle(TicketAiSuggestReplyCommand cmd, CancellationToken ct)
     {
         var prompt = "Você é um assistente técnico respondendo a um chamado de TI. Gere uma resposta profissional e empática para o cliente, abordando o problema relatado e o histórico. Nunca invente prazos ou ETAs que não estejam explícitos no contexto (use apenas o Prazo SLA se informado). Responda em português.";
         return await ExecutePromptAsync(cmd.TicketId, "ticket_suggest_reply", prompt, FormatTicketContextAsync,
@@ -201,7 +201,7 @@ public sealed class TicketAiDraftKbArticleCommandHandler(
     ILogger<TicketAiDraftKbArticleCommandHandler> logger)
     : TicketAiHandlerBase(ticketRepo, aiChat, db, budgetResolver, logger), IRequestHandler<TicketAiDraftKbArticleCommand, Result<TicketAiDraftKbResult>>
 {
-    public async Task<Result<TicketAiDraftKbResult>> Handle(TicketAiDraftKbArticleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketAiDraftKbResult>> Handle(TicketAiDraftKbArticleCommand cmd, CancellationToken ct)
     {
         var prompt = "Você é um redator técnico criando artigos para base de conhecimento de TI. Com base no ticket e no histórico, crie um artigo estruturado em Markdown com: título (# Título), sintoma, causa, solução e tags. Remova/anonimize dados pessoais (nomes, IPs privados, senhas). Se a solução ainda não estiver registrada, marque como rascunho pendente de validação. Responda em português.";
         var res = await ExecutePromptAsync(cmd.TicketId, "ticket_draft_kb", prompt, FormatTicketContextAsync,

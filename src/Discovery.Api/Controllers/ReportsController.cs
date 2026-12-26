@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Reports.Queries;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

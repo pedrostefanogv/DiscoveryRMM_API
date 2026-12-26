@@ -3,7 +3,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Core.Cqrs.Agents.Notifications.Commands;
 
@@ -28,7 +28,7 @@ public sealed class SendAgentNotificationCommandHandler(
     IAgentCommandDispatcher dispatcher
 ) : IRequestHandler<SendAgentNotificationCommand, Result<Guid>>
 {
-    public async Task<Result<Guid>> Handle(SendAgentNotificationCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Guid>> Handle(SendAgentNotificationCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)

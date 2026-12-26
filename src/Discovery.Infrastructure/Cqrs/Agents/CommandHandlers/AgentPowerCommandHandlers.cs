@@ -8,7 +8,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -19,7 +19,7 @@ public sealed class RestartAgentCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<RestartAgentCommand, Result<Guid>>
 {
-    public async Task<Result<Guid>> Handle(RestartAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Guid>> Handle(RestartAgentCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<Guid>.Failure(Error.NotFound("Agent not found."));
@@ -52,7 +52,7 @@ public sealed class ShutdownAgentCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<ShutdownAgentCommand, Result<Guid>>
 {
-    public async Task<Result<Guid>> Handle(ShutdownAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Guid>> Handle(ShutdownAgentCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<Guid>.Failure(Error.NotFound("Agent not found."));
@@ -87,7 +87,7 @@ public sealed class PowerActionCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<PowerActionCommand, Result<Guid>>
 {
-    public async Task<Result<Guid>> Handle(PowerActionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Guid>> Handle(PowerActionCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<Guid>.Failure(Error.NotFound("Agent not found."));
@@ -118,7 +118,7 @@ public sealed class WakeOnLanCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<WakeOnLanCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(WakeOnLanCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(WakeOnLanCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));

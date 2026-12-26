@@ -9,7 +9,7 @@ using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Auth.CommandHandlers;
@@ -120,7 +120,7 @@ public sealed class CompleteFido2AssertionCommandHandler(
     ILogger<CompleteFido2AssertionCommandHandler> logger
 ) : IRequestHandler<CompleteFido2AssertionCommand, Result<TokenPairDto>>
 {
-    public async Task<Result<TokenPairDto>> Handle(CompleteFido2AssertionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TokenPairDto>> Handle(CompleteFido2AssertionCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -181,7 +181,7 @@ public sealed class CompleteOtpAssertionCommandHandler(
     ILogger<CompleteOtpAssertionCommandHandler> logger
 ) : IRequestHandler<CompleteOtpAssertionCommand, Result<TokenPairDto>>
 {
-    public async Task<Result<TokenPairDto>> Handle(CompleteOtpAssertionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TokenPairDto>> Handle(CompleteOtpAssertionCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -298,7 +298,7 @@ public sealed class CompleteFirstAccessCommandHandler(
     ILogger<CompleteFirstAccessCommandHandler> logger
 ) : IRequestHandler<CompleteFirstAccessCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(CompleteFirstAccessCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(CompleteFirstAccessCommand cmd, CancellationToken ct)
     {
         try
         {

@@ -55,8 +55,8 @@ public class GodClassRefactorParityTests
             }
         }
 
-        // All 68 original [Http*] actions on AgentAuthController preserved without duplicates.
-        Assert.That(routePairs.Count, Is.EqualTo(68));
+        // All 70 [Http*] actions on split AgentAuth controllers preserved without duplicates (68 original + 2 mTLS).
+        Assert.That(routePairs.Count, Is.EqualTo(70));
     }
 
     [Test]

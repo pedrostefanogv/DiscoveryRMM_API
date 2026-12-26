@@ -6,7 +6,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Logs;
 
@@ -15,7 +15,7 @@ public sealed class ListLogsQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<ListLogsQuery, Result<CursorPageDto<LogDto>>>
 {
-    public async Task<Result<CursorPageDto<LogDto>>> Handle(ListLogsQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<LogDto>>> Handle(ListLogsQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Logs, ActionType.View);
 
@@ -129,7 +129,7 @@ public sealed class GetLogsSummaryQueryHandler(
     private static DateTime? ToUtc(DateTime? value) =>
         value.HasValue ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc) : null;
 
-    public async Task<Result<LogSummaryDto>> Handle(GetLogsSummaryQuery q, CancellationToken ct)
+    public async ValueTask<Result<LogSummaryDto>> Handle(GetLogsSummaryQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Logs, ActionType.View);
 
@@ -193,7 +193,7 @@ public sealed class GetLogsScopeOptionsQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetLogsScopeOptionsQuery, Result<LogsScopeOptionsDto>>
 {
-    public async Task<Result<LogsScopeOptionsDto>> Handle(GetLogsScopeOptionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<LogsScopeOptionsDto>> Handle(GetLogsScopeOptionsQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Logs, ActionType.View);
 

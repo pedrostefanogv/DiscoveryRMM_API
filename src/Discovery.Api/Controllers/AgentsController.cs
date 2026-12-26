@@ -23,7 +23,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 
@@ -542,15 +542,22 @@ public class AgentsController : ControllerBase
                 .ToList();
         }
 
-        var correlationBase = RequestCorrelationId() ?? $"batch-{Guid.NewGuid():N}";
+        var rawBase = RequestCorrelationId();
+        var correlationBase = string.IsNullOrWhiteSpace(rawBase)
+            ? $"batch-{Guid.NewGuid():N}"[..24]
+            : rawBase.Trim();
         var dispatched = 0;
         var failed = 0;
         var errors = new List<string>();
 
         foreach (var taskId in targetIds)
         {
+            var suffix = $"-{taskId:N}";
+            var maxBaseLen = Math.Max(0, 64 - suffix.Length);
+            var trimmedBase = correlationBase.Length > maxBaseLen ? correlationBase[..maxBaseLen] : correlationBase;
+            var correlationId = $"{trimmedBase}{suffix}";
             var res = await _mediator.Send(
-                new RunAutomationTaskCommand(id, taskId, $"{correlationBase}-{taskId:N}"),
+                new RunAutomationTaskCommand(id, taskId, correlationId),
                 ct);
             if (res.IsSuccess)
             {

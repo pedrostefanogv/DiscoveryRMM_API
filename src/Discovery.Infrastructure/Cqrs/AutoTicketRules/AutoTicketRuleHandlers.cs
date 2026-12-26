@@ -4,13 +4,13 @@ using Discovery.Core.Cqrs.AutoTicketRules.Queries;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AutoTicketRules;
 
 public sealed class ListAutoTicketRulesQueryHandler(IAutoTicketRuleRepository repo) : IRequestHandler<ListAutoTicketRulesQuery, Result<IReadOnlyList<AutoTicketRuleDto>>>
 {
-    public async Task<Result<IReadOnlyList<AutoTicketRuleDto>>> Handle(ListAutoTicketRulesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AutoTicketRuleDto>>> Handle(ListAutoTicketRulesQuery q, CancellationToken ct)
     {
         AutoTicketScopeLevel? sl = null; if (q.ScopeLevel is not null && Enum.TryParse<AutoTicketScopeLevel>(q.ScopeLevel, true, out var x)) sl = x;
         var rules = await repo.GetAllAsync(sl, q.ScopeId, q.IsEnabled);
@@ -22,7 +22,7 @@ public sealed class ListAutoTicketRulesQueryHandler(IAutoTicketRuleRepository re
 
 public sealed class GetAutoTicketRuleByIdQueryHandler(IAutoTicketRuleRepository repo) : IRequestHandler<GetAutoTicketRuleByIdQuery, Result<AutoTicketRuleDto>>
 {
-    public async Task<Result<AutoTicketRuleDto>> Handle(GetAutoTicketRuleByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutoTicketRuleDto>> Handle(GetAutoTicketRuleByIdQuery q, CancellationToken ct)
     {
         var r = await repo.GetByIdAsync(q.Id);
         if (r is null) return Result<AutoTicketRuleDto>.Failure(Error.NotFound($"Rule {q.Id} not found"));
@@ -32,7 +32,7 @@ public sealed class GetAutoTicketRuleByIdQueryHandler(IAutoTicketRuleRepository 
 
 public sealed class CreateAutoTicketRuleCommandHandler(IAutoTicketRuleRepository repo) : IRequestHandler<CreateAutoTicketRuleCommand, Result<AutoTicketRuleDto>>
 {
-    public async Task<Result<AutoTicketRuleDto>> Handle(CreateAutoTicketRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutoTicketRuleDto>> Handle(CreateAutoTicketRuleCommand cmd, CancellationToken ct)
     {
         // Escopo: nível e id são UM par, validados pelo MESMO código que o update
         // usa (AutoTicketRuleScopeValidator). Antes cada handler tinha sua própria
@@ -51,7 +51,7 @@ public sealed class CreateAutoTicketRuleCommandHandler(IAutoTicketRuleRepository
 
 public sealed class UpdateAutoTicketRuleCommandHandler(IAutoTicketRuleRepository repo) : IRequestHandler<UpdateAutoTicketRuleCommand, Result<AutoTicketRuleDto>>
 {
-    public async Task<Result<AutoTicketRuleDto>> Handle(UpdateAutoTicketRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutoTicketRuleDto>> Handle(UpdateAutoTicketRuleCommand cmd, CancellationToken ct)
     {
         var r = await repo.GetByIdAsync(cmd.Id);
         if (r is null) return Result<AutoTicketRuleDto>.Failure(Error.NotFound($"Rule {cmd.Id} not found"));
@@ -84,7 +84,7 @@ public sealed class UpdateAutoTicketRuleCommandHandler(IAutoTicketRuleRepository
 
 public sealed class DeleteAutoTicketRuleCommandHandler(IAutoTicketRuleRepository repo) : IRequestHandler<DeleteAutoTicketRuleCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteAutoTicketRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteAutoTicketRuleCommand cmd, CancellationToken ct)
     {
         var ok = await repo.DeleteAsync(cmd.Id);
         return ok ? Result<VoidResult>.Success(VoidResult.Value) : Result<VoidResult>.Failure(Error.NotFound($"Rule {cmd.Id} not found"));

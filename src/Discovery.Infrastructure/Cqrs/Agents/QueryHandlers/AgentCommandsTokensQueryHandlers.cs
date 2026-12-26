@@ -5,7 +5,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
 
@@ -13,7 +13,7 @@ public sealed class GetAgentCommandsQueryHandler(
     ICommandRepository commandRepo
 ) : IRequestHandler<GetAgentCommandsQuery, Result<IReadOnlyList<AgentCommandDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentCommandDto>>> Handle(GetAgentCommandsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentCommandDto>>> Handle(GetAgentCommandsQuery q, CancellationToken ct)
     {
         var commands = await commandRepo.GetByAgentIdAsync(q.AgentId, q.Limit);
         var dtos = commands
@@ -38,7 +38,7 @@ public sealed class GetAgentTokensQueryHandler(
     IAgentAuthService authService
 ) : IRequestHandler<GetAgentTokensQuery, Result<IReadOnlyList<AgentTokenDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentTokenDto>>> Handle(GetAgentTokensQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentTokenDto>>> Handle(GetAgentTokensQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null) return Result<IReadOnlyList<AgentTokenDto>>.Failure(Error.NotFound("Agent not found."));

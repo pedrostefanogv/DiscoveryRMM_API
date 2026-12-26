@@ -6,7 +6,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;

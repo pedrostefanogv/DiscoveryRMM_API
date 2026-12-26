@@ -34,6 +34,27 @@ public interface IAppPackageRepository
         AppInstallationType installationType,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Retorna uma fatia paginada em SQL (Skip/Take) e o total do catálogo ativo
+    /// para evitar carregar toda a tabela app_packages em memória em consultas paginadas.
+    /// </summary>
+    async Task<(IReadOnlyList<AppPackage> Items, int TotalCount)> GetSliceByInstallationTypeAsync(
+        AppInstallationType installationType,
+        int skip,
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        var all = await GetAllByInstallationTypeAsync(installationType, cancellationToken);
+        var ordered = all
+            .OrderBy(x => x.PackageId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.InstallationType)
+            .ToList();
+        var safeSkip = Math.Clamp(skip, 0, ordered.Count);
+        var safeTake = Math.Max(take, 0);
+        return (ordered.Skip(safeSkip).Take(safeTake).ToList(), ordered.Count);
+    }
+
     Task<int> BulkUpsertAsync(
         IReadOnlyList<AppPackage> packages,
         AppInstallationType installationType,

@@ -7,7 +7,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Security;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
@@ -23,7 +23,7 @@ public sealed class GetAgentConfigurationHandler(
     Microsoft.Extensions.Configuration.IConfiguration? configuration = null
 ) : IRequestHandler<GetAgentConfigurationQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAgentConfigurationQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAgentConfigurationQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -282,13 +282,13 @@ public sealed class ReportAgentTlsMismatchHandler(
     ILogger<ReportAgentTlsMismatchHandler> logger
 ) : IRequestHandler<ReportAgentTlsMismatchCommand, Result<object>>
 {
-    public Task<Result<object>> Handle(ReportAgentTlsMismatchCommand cmd, CancellationToken ct)
+    public ValueTask<Result<object>> Handle(ReportAgentTlsMismatchCommand cmd, CancellationToken ct)
     {
         logger.LogWarning(
             "Agent reported TLS mismatch for target '{Target}'",
             cmd.Target);
 
-        return Task.FromResult(Result<object>.Success(new { reported = true, target = cmd.Target }));
+        return ValueTask.FromResult(Result<object>.Success(new { reported = true, target = cmd.Target }));
     }
 }
 
@@ -296,7 +296,7 @@ public sealed class GetAgentSyncManifestHandler(
     IAgentRepository agentRepo
 ) : IRequestHandler<GetAgentSyncManifestQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAgentSyncManifestQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAgentSyncManifestQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)

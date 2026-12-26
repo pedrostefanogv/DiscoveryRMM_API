@@ -1,14 +1,14 @@
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Search.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Search.QueryHandlers;
 
 public sealed class UniversalSearchQueryHandler(ISearchService svc)
     : IRequestHandler<UniversalSearchQuery, Result<SearchResultDto>>
 {
-    public async Task<Result<SearchResultDto>> Handle(UniversalSearchQuery q, CancellationToken ct)
+    public async ValueTask<Result<SearchResultDto>> Handle(UniversalSearchQuery q, CancellationToken ct)
     {
         var r = await svc.SearchAsync(q.UserId, q.Query, q.MaxResults, ct);
         var groups = r.Groups.Select(g => new SearchGroupDto(

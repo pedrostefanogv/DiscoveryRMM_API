@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Configurations.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

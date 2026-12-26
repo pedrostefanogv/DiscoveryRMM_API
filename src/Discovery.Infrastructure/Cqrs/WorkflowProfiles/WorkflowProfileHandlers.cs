@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.WorkflowProfiles.Queries;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.WorkflowProfiles;
@@ -33,7 +33,7 @@ internal static class WorkflowProfileCalendarRules
 
 public sealed class ListWorkflowProfilesQueryHandler(IWorkflowProfileService svc) : IRequestHandler<ListWorkflowProfilesQuery, Result<IReadOnlyList<WorkflowProfileDto>>>
 {
-    public async Task<Result<IReadOnlyList<WorkflowProfileDto>>> Handle(ListWorkflowProfilesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<WorkflowProfileDto>>> Handle(ListWorkflowProfilesQuery q, CancellationToken ct)
     {
         var profiles = await svc.GetByClientAsync(q.ClientId, q.IncludeGlobal, ct);
         return Result<IReadOnlyList<WorkflowProfileDto>>.Success(profiles.Select(Map).ToList().AsReadOnly());
@@ -43,7 +43,7 @@ public sealed class ListWorkflowProfilesQueryHandler(IWorkflowProfileService svc
 
 public sealed class GetWorkflowProfileByIdQueryHandler(IWorkflowProfileService svc) : IRequestHandler<GetWorkflowProfileByIdQuery, Result<WorkflowProfileDto>>
 {
-    public async Task<Result<WorkflowProfileDto>> Handle(GetWorkflowProfileByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<WorkflowProfileDto>> Handle(GetWorkflowProfileByIdQuery q, CancellationToken ct)
     {
         var p = await svc.GetByIdAsync(q.Id, ct);
         if (p is null) return Result<WorkflowProfileDto>.Failure(Error.NotFound($"Profile {q.Id} not found"));
@@ -58,7 +58,7 @@ public sealed class CreateWorkflowProfileCommandHandler(
     ILogger<CreateWorkflowProfileCommandHandler> logger
 ) : IRequestHandler<CreateWorkflowProfileCommand, Result<WorkflowProfileDto>>
 {
-    public async Task<Result<WorkflowProfileDto>> Handle(CreateWorkflowProfileCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<WorkflowProfileDto>> Handle(CreateWorkflowProfileCommand cmd, CancellationToken ct)
     {
         var scopeError = await WorkflowProfileCalendarRules.ValidateScopeAsync(calendars, cmd.SlaCalendarId, cmd.ClientId, ct);
         if (scopeError is not null) return Result<WorkflowProfileDto>.Failure(scopeError);
@@ -91,7 +91,7 @@ public sealed class UpdateWorkflowProfileCommandHandler(
     ILogger<UpdateWorkflowProfileCommandHandler> logger
 ) : IRequestHandler<UpdateWorkflowProfileCommand, Result<WorkflowProfileDto>>
 {
-    public async Task<Result<WorkflowProfileDto>> Handle(UpdateWorkflowProfileCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<WorkflowProfileDto>> Handle(UpdateWorkflowProfileCommand cmd, CancellationToken ct)
     {
         var p = await svc.GetByIdAsync(cmd.Id, ct);
         if (p is null) return Result<WorkflowProfileDto>.Failure(Error.NotFound($"Profile {cmd.Id} not found"));
@@ -135,7 +135,7 @@ public sealed class UpdateWorkflowProfileCommandHandler(
 
 public sealed class DeleteWorkflowProfileCommandHandler(IWorkflowProfileService svc) : IRequestHandler<DeleteWorkflowProfileCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteWorkflowProfileCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteWorkflowProfileCommand cmd, CancellationToken ct)
     {
         var ok = await svc.DeleteAsync(cmd.Id, ct);
         return ok ? Result<VoidResult>.Success(VoidResult.Value) : Result<VoidResult>.Failure(Error.NotFound($"Profile {cmd.Id} not found"));

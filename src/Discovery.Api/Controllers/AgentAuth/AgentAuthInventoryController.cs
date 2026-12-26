@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs.AgentAuth.Hardware;
 using Discovery.Core.Cqrs.AgentAuth.Software;
 using Discovery.Core.DTOs;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

@@ -11,7 +11,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Cqrs.AutomationTasks;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.AutomationScripts;
@@ -23,7 +23,7 @@ public sealed class GetAvailableScriptCustomFieldsQueryHandler(
     IScopeContext scopeContext,
     ISiteRepository siteRepo) : IRequestHandler<GetAvailableScriptCustomFieldsQuery, Result<CursorPageDto<AvailableScriptCustomFieldDto>>>
 {
-    public async Task<Result<CursorPageDto<AvailableScriptCustomFieldDto>>> Handle(
+    public async ValueTask<Result<CursorPageDto<AvailableScriptCustomFieldDto>>> Handle(
         GetAvailableScriptCustomFieldsQuery q,
         CancellationToken ct)
     {
@@ -125,7 +125,7 @@ public sealed class GetScriptExecutionHistoryQueryHandler(
     IScopeContext scopeContext,
     DiscoveryDbContext db) : IRequestHandler<GetScriptExecutionHistoryQuery, Result<CursorPageDto<ScriptExecutionHistoryItemDto>>>
 {
-    public async Task<Result<CursorPageDto<ScriptExecutionHistoryItemDto>>> Handle(
+    public async ValueTask<Result<CursorPageDto<ScriptExecutionHistoryItemDto>>> Handle(
         GetScriptExecutionHistoryQuery q,
         CancellationToken ct)
     {
@@ -207,7 +207,7 @@ public sealed class TestAutomationScriptCommandHandler(
     IAgentCommandDispatcher dispatcher,
     IScopeContext scopeContext) : IRequestHandler<TestAutomationScriptCommand, Result<TestAutomationScriptDispatchDto>>
 {
-    public async Task<Result<TestAutomationScriptDispatchDto>> Handle(
+    public async ValueTask<Result<TestAutomationScriptDispatchDto>> Handle(
         TestAutomationScriptCommand cmd,
         CancellationToken ct)
     {
@@ -282,7 +282,7 @@ public sealed class GetScriptTestResultQueryHandler(
         PropertyNameCaseInsensitive = true
     };
 
-    public async Task<Result<TestAutomationScriptResultDto>> Handle(
+    public async ValueTask<Result<TestAutomationScriptResultDto>> Handle(
         GetScriptTestResultQuery q,
         CancellationToken ct)
     {

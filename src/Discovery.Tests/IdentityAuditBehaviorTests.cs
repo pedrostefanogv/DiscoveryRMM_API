@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Users.Commands;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Cqrs.Behaviors;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Tests;
 
@@ -32,8 +32,8 @@ public class IdentityAuditBehaviorTests
         var behavior = new IdentityAuditBehavior<CreateUserCommand, Result<UserDto>>(
             audit, new ActorStub(Actor, "ana.admin"));
 
-        RequestHandlerDelegate<Result<UserDto>> next =
-            _ => Task.FromResult(Result<UserDto>.Success(
+        MessageHandlerDelegate<CreateUserCommand, Result<UserDto>> next =
+            (_, _) => ValueTask.FromResult(Result<UserDto>.Success(
                 new UserDto(Guid.NewGuid(), "joao", "joao@ex.com", "Joao", true, true, false, false, false,
                     DateTime.UtcNow, DateTime.UtcNow, null)));
         await behavior.Handle(
@@ -57,8 +57,8 @@ public class IdentityAuditBehaviorTests
             audit, new ActorStub(Actor, "ana.admin"));
 
         const string password = "SenhaSuperSecreta1!";
-        RequestHandlerDelegate<Result<UserDto>> next =
-            _ => Task.FromResult(Result<UserDto>.Failure(Error.Conflict("stub")));
+        MessageHandlerDelegate<CreateUserCommand, Result<UserDto>> next =
+            (_, _) => ValueTask.FromResult(Result<UserDto>.Failure(Error.Conflict("stub")));
         await behavior.Handle(
             new CreateUserCommand("joao", "joao@ex.com", "Joao", password, true),
             next, CancellationToken.None);
@@ -75,8 +75,8 @@ public class IdentityAuditBehaviorTests
         var behavior = new IdentityAuditBehavior<Discovery.Core.Cqrs.Auth.Commands.ResetUserPasswordCommand, Result<VoidResult>>(
             audit, new ActorStub(Actor, "ana.admin"));
 
-        RequestHandlerDelegate<Result<VoidResult>> next =
-            _ => Task.FromResult(Result<VoidResult>.Success(VoidResult.Value));
+        MessageHandlerDelegate<Discovery.Core.Cqrs.Auth.Commands.ResetUserPasswordCommand, Result<VoidResult>> next =
+            (_, _) => ValueTask.FromResult(Result<VoidResult>.Success(VoidResult.Value));
         await behavior.Handle(
             new Discovery.Core.Cqrs.Auth.Commands.ResetUserPasswordCommand(Target, "NovaSenha123!", "ana.admin"),
             next, CancellationToken.None);
@@ -96,8 +96,8 @@ public class IdentityAuditBehaviorTests
         var cmd = new Discovery.Core.Cqrs.UserGroups.Commands.AssignGroupRoleCommand(
             Guid.NewGuid(), Guid.NewGuid(), Discovery.Core.Enums.Identity.ScopeLevel.Global, null, Actor);
 
-        RequestHandlerDelegate<Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>> next =
-            _ => Task.FromResult(Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>.Failure(
+        MessageHandlerDelegate<Discovery.Core.Cqrs.UserGroups.Commands.AssignGroupRoleCommand, Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>> next =
+            (_, _) => ValueTask.FromResult(Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>.Failure(
                 Error.Forbidden("Você não pode conceder acesso fora do seu escopo.")));
         await behavior.Handle(cmd, next, CancellationToken.None);
 
@@ -117,8 +117,8 @@ public class IdentityAuditBehaviorTests
         var behavior = new IdentityAuditBehavior<NotAnIdentityCommand, Result<VoidResult>>(
             audit, new ActorStub(Actor, "ana.admin"));
 
-        RequestHandlerDelegate<Result<VoidResult>> next =
-            _ => Task.FromResult(Result<VoidResult>.Success(VoidResult.Value));
+        MessageHandlerDelegate<NotAnIdentityCommand, Result<VoidResult>> next =
+            (_, _) => ValueTask.FromResult(Result<VoidResult>.Success(VoidResult.Value));
         await behavior.Handle(new NotAnIdentityCommand(), next, CancellationToken.None);
 
         Assert.That(audit.Records, Is.Empty);
@@ -135,8 +135,8 @@ public class IdentityAuditBehaviorTests
         var cmd = new Discovery.Core.Cqrs.UserGroups.Commands.AssignGroupRoleCommand(
             Guid.NewGuid(), Guid.NewGuid(), Discovery.Core.Enums.Identity.ScopeLevel.Client, Guid.NewGuid(), Actor);
 
-        RequestHandlerDelegate<Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>> next =
-            _ => Task.FromResult(Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>.Success(
+        MessageHandlerDelegate<Discovery.Core.Cqrs.UserGroups.Commands.AssignGroupRoleCommand, Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>> next =
+            (_, _) => ValueTask.FromResult(Result<Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto>.Success(
                 new Discovery.Core.DTOs.Groups.GroupRoleAssignmentDto
                 {
                     AssignmentId = Guid.NewGuid(),
@@ -191,11 +191,11 @@ public class IdentityAuditBehaviorTests
         var behavior = new IdentityAuditBehavior<DeleteUserCommand, Result<VoidResult>>(
             audit, new ActorStub(Actor, "ana.admin"));
 
-        RequestHandlerDelegate<Result<VoidResult>> next =
-            _ => throw new InvalidOperationException("db down");
+        MessageHandlerDelegate<DeleteUserCommand, Result<VoidResult>> next =
+            (_, _) => throw new InvalidOperationException("db down");
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => behavior.Handle(new DeleteUserCommand(Target), next, CancellationToken.None));
+            async () => await behavior.Handle(new DeleteUserCommand(Target), next, CancellationToken.None));
 
         Assert.That(audit.Records, Has.Count.EqualTo(1));
         Assert.That(audit.Records[0].Success, Is.False);
@@ -235,7 +235,7 @@ public class IdentityAuditBehaviorTests
             var resultInterface = commandType.GetInterfaces()
                 .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(Discovery.Core.Cqrs.ICommand<>));
 
-            Assert.That(resultInterface, Is.Not.Null, $"{commandType.Name} não é ICommand<>");
+            Assert.That(resultInterface, Is.Not.Null, $"{commandType.Name} não é Discovery.Core.Cqrs.ICommand<>");
 
             var responseType = resultInterface!.GetGenericArguments()[0];
             Assert.That(responseType.IsGenericType && responseType.GetGenericTypeDefinition() == typeof(Result<>),
@@ -245,7 +245,7 @@ public class IdentityAuditBehaviorTests
         }
     }
 
-    private sealed record NotAnIdentityCommand : ICommand<Result<VoidResult>>;
+    private sealed record NotAnIdentityCommand : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
 
     private sealed record AuditRecord(
         string EventType, Guid ActorUserId, string? ActorLogin, string TargetType,

@@ -54,10 +54,10 @@ public class LoggingService : ILoggingService
                 return;
             }
 
-            // Converte string IDs para Guid (nullable)
-            var agentIdGuid = Guid.TryParse(agentId, out var aId) ? aId : (Guid?)null;
-            var siteIdGuid = Guid.TryParse(siteId, out var sId) ? sId : (Guid?)null;
-            var clientIdGuid = Guid.TryParse(clientId, out var cId) ? cId : (Guid?)null;
+            // Converte string IDs para Guid (nullable), rejeitando Guid.Empty para não violar FKs
+            var agentIdGuid = Guid.TryParse(agentId, out var aId) && aId != Guid.Empty ? aId : (Guid?)null;
+            var siteIdGuid = Guid.TryParse(siteId, out var sId) && sId != Guid.Empty ? sId : (Guid?)null;
+            var clientIdGuid = Guid.TryParse(clientId, out var cId) && cId != Guid.Empty ? cId : (Guid?)null;
 
             // Cria entidade de log
             var logEntry = new LogEntry

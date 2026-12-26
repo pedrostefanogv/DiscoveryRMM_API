@@ -7,7 +7,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
 
@@ -16,7 +16,7 @@ public sealed class GetAgentHardwareQueryHandler(
     IAgentHardwareRepository hardwareRepo
 ) : IRequestHandler<GetAgentHardwareQuery, Result<AgentHardwareDto>>
 {
-    public async Task<Result<AgentHardwareDto>> Handle(GetAgentHardwareQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentHardwareDto>> Handle(GetAgentHardwareQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -68,7 +68,7 @@ public sealed class GetAgentHardwareReportQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentHardwareReportQuery, Result<AgentHardwareReportDto>>
 {
-    public async Task<Result<AgentHardwareReportDto>> Handle(GetAgentHardwareReportQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentHardwareReportDto>> Handle(GetAgentHardwareReportQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -211,7 +211,7 @@ public sealed class GetAgentSoftwareQueryHandler(
     IAgentSoftwareRepository softwareRepo
 ) : IRequestHandler<GetAgentSoftwareQuery, Result<CursorPageDto<AgentSoftwareItemDto>>>
 {
-    public async Task<Result<CursorPageDto<AgentSoftwareItemDto>>> Handle(GetAgentSoftwareQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<AgentSoftwareItemDto>>> Handle(GetAgentSoftwareQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -323,7 +323,7 @@ public sealed class GetAgentSoftwarePageQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentSoftwarePageQuery, Result<AgentSoftwarePageDto>>
 {
-    public async Task<Result<AgentSoftwarePageDto>> Handle(GetAgentSoftwarePageQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentSoftwarePageDto>> Handle(GetAgentSoftwarePageQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -358,7 +358,7 @@ public sealed class GetAgentSoftwareSnapshotQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentSoftwareSnapshotQuery, Result<AgentSoftwareSnapshotDto>>
 {
-    public async Task<Result<AgentSoftwareSnapshotDto>> Handle(GetAgentSoftwareSnapshotQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentSoftwareSnapshotDto>> Handle(GetAgentSoftwareSnapshotQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -384,7 +384,7 @@ public sealed class GetAgentHardwareComponentsQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentHardwareComponentsQuery, Result<AgentHardwareComponentsDto>>
 {
-    public async Task<Result<AgentHardwareComponentsDto>> Handle(GetAgentHardwareComponentsQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentHardwareComponentsDto>> Handle(GetAgentHardwareComponentsQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -495,7 +495,7 @@ public sealed class GetAgentListeningPortsPageQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentListeningPortsPageQuery, Result<AgentNetworkPageDto<AgentHardwareListeningPortDto>>>
 {
-    public async Task<Result<AgentNetworkPageDto<AgentHardwareListeningPortDto>>> Handle(
+    public async ValueTask<Result<AgentNetworkPageDto<AgentHardwareListeningPortDto>>> Handle(
         GetAgentListeningPortsPageQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
@@ -563,7 +563,7 @@ public sealed class GetAgentOpenSocketsPageQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentOpenSocketsPageQuery, Result<AgentNetworkPageDto<AgentHardwareOpenSocketDto>>>
 {
-    public async Task<Result<AgentNetworkPageDto<AgentHardwareOpenSocketDto>>> Handle(
+    public async ValueTask<Result<AgentNetworkPageDto<AgentHardwareOpenSocketDto>>> Handle(
         GetAgentOpenSocketsPageQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);

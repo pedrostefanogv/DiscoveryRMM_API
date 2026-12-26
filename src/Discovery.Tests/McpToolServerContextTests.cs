@@ -10,7 +10,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Services;
 using Discovery.Migrations.Migrations;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Discovery.Tests;
@@ -296,13 +296,22 @@ public class McpToolServerContextTests
 
     private sealed class FakeMediator : IMediator
     {
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public static readonly Guid TicketId = Guid.Parse("44444444-4444-4444-4444-444444444444");
 
         public object? LastRequest { get; private set; }
         public ListAgentLabelsQuery? LabelsQuery { get; private set; }
         public Exception? ThrowOnSend { get; init; }
 
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             if (ThrowOnSend is not null) throw ThrowOnSend;
             LastRequest = request;
@@ -338,14 +347,14 @@ public class McpToolServerContextTests
                 _ => throw new NotSupportedException(request.GetType().Name)
             };
 
-            return Task.FromResult((TResponse)response);
+            return ValueTask.FromResult((TResponse)response);
         }
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
-            where TRequest : IRequest => Task.CompletedTask;
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
+            where TRequest : IRequest => ValueTask.CompletedTask;
 
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
-            => Task.FromResult<object?>(null);
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<object?>(null);
 
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
             IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
@@ -354,11 +363,11 @@ public class McpToolServerContextTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
 
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
-            where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+            where TNotification : INotification => ValueTask.CompletedTask;
     }
 
     private sealed class FakePolicyRepository : IMcpToolPolicyRepository

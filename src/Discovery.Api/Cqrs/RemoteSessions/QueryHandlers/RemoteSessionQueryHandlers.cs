@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.RemoteSessions.Commands;
 using Discovery.Core.Cqrs.RemoteSessions.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Options;
 
 namespace Discovery.Api.Cqrs.RemoteSessions.QueryHandlers;
@@ -13,7 +13,7 @@ public sealed class GetActiveSessionsQueryHandler(
     IRemoteSessionRepository repo
 ) : IRequestHandler<GetActiveSessionsQuery, Result<IEnumerable<ActiveSessionDto>>>
 {
-    public async Task<Result<IEnumerable<ActiveSessionDto>>> Handle(GetActiveSessionsQuery query, CancellationToken ct)
+    public async ValueTask<Result<IEnumerable<ActiveSessionDto>>> Handle(GetActiveSessionsQuery query, CancellationToken ct)
     {
         var sessions = await repo.GetActiveByAgentAsync(query.AgentId, ct);
         // Só expõe sessões do próprio usuário (mesmo filtro do GetForUserAsync).
@@ -38,7 +38,7 @@ public sealed class GetSessionCredentialsQueryHandler(
     INatsCredentialsService credentialsService
 ) : IRequestHandler<GetSessionCredentialsQuery, Result<SessionCredentialsDto>>
 {
-    public async Task<Result<SessionCredentialsDto>> Handle(GetSessionCredentialsQuery query, CancellationToken ct)
+    public async ValueTask<Result<SessionCredentialsDto>> Handle(GetSessionCredentialsQuery query, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(query.SessionId, query.UserId, ct);
         if (session is null)
@@ -87,7 +87,7 @@ public sealed class GetRecordingDownloadQueryHandler(
     IRemoteRecordingService recordingService
 ) : IRequestHandler<GetRecordingDownloadQuery, Result<RecordingDownloadDto>>
 {
-    public async Task<Result<RecordingDownloadDto>> Handle(GetRecordingDownloadQuery query, CancellationToken ct)
+    public async ValueTask<Result<RecordingDownloadDto>> Handle(GetRecordingDownloadQuery query, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(query.SessionId, query.UserId, ct);
         if (session is null)

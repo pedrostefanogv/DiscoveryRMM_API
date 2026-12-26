@@ -9,7 +9,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -24,7 +24,7 @@ public sealed class RunAutomationTaskCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<RunAutomationTaskCommand, Result<AutomationExecutionDto>>
 {
-    public async Task<Result<AutomationExecutionDto>> Handle(RunAutomationTaskCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationExecutionDto>> Handle(RunAutomationTaskCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<AutomationExecutionDto>.Failure(Error.NotFound("Agent not found."));
@@ -237,7 +237,9 @@ public sealed class RunAutomationTaskCommandHandler(
             ScriptId = scriptId,
             SourceType = sourceType,
             Status = AutomationExecutionStatus.Dispatched,
-            CorrelationId = string.IsNullOrWhiteSpace(correlationId) ? null : correlationId.Trim(),
+            CorrelationId = string.IsNullOrWhiteSpace(correlationId)
+                ? null
+                : (correlationId.Trim().Length > 64 ? correlationId.Trim()[..64] : correlationId.Trim()),
             RequestMetadataJson = JsonSerializer.Serialize(metadata)
         });
     }
@@ -252,7 +254,7 @@ public sealed class RunAutomationScriptCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<RunAutomationScriptCommand, Result<AutomationExecutionDto>>
 {
-    public async Task<Result<AutomationExecutionDto>> Handle(RunAutomationScriptCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationExecutionDto>> Handle(RunAutomationScriptCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<AutomationExecutionDto>.Failure(Error.NotFound("Agent not found."));
@@ -313,7 +315,7 @@ public sealed class ForceAutomationSyncCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<ForceAutomationSyncCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ForceAutomationSyncCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ForceAutomationSyncCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
@@ -384,7 +386,7 @@ public sealed class RefreshAgentDataCommandHandler(
         => cmd.ListeningPorts || cmd.OpenConnections || cmd.Software || cmd.Printers
             || cmd.Hardware || cmd.StartupItems || cmd.ScheduledTasks || cmd.WindowsUpdates;
 
-    public async Task<Result<RefreshAgentDataDispatchResult>> Handle(RefreshAgentDataCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RefreshAgentDataDispatchResult>> Handle(RefreshAgentDataCommand cmd, CancellationToken ct)
     {
         // Guard restaurado: a validação original ("at least one data type must be
         // requested") existia antes da migração para CQRS e foi removida junto.

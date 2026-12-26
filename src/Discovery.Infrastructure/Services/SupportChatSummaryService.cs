@@ -42,7 +42,7 @@ public sealed class SupportChatSummaryService(
 
     public async Task GenerateAndRecordSummaryAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
-        using var scope = scopeFactory.CreateScope();
+        await using var scope = scopeFactory.CreateAsyncScope();
         var chatRepository = scope.ServiceProvider.GetRequiredService<ITicketChatRepository>();
         var configurationResolver = scope.ServiceProvider.GetRequiredService<IConfigurationResolver>();
         var llmProvider = scope.ServiceProvider.GetRequiredService<ILlmProvider>();

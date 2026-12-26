@@ -1,6 +1,6 @@
 using Discovery.Core.Cqrs;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -18,17 +18,17 @@ public sealed class TransactionBehavior<TRequest, TResponse>(
     DiscoveryDbContext dbContext,
     ILogger<TransactionBehavior<TRequest, TResponse>> logger
 ) : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : ICommand<TResponse>
+    where TRequest : Discovery.Core.Cqrs.ICommand<TResponse>
     where TResponse : notnull
 {
-    public async Task<TResponse> Handle(
+    public async ValueTask<TResponse> Handle(
         TRequest request,
-        RequestHandlerDelegate<TResponse> next,
+        MessageHandlerDelegate<TRequest, TResponse> next,
         CancellationToken cancellationToken)
     {
         if (dbContext.Database.CurrentTransaction is { } ambientTransaction)
         {
-            return await HandleNestedAsync(ambientTransaction, next, cancellationToken);
+            return await HandleNestedAsync(request, ambientTransaction, next, cancellationToken);
         }
 
         var strategy = dbContext.Database.CreateExecutionStrategy();
@@ -41,7 +41,7 @@ public sealed class TransactionBehavior<TRequest, TResponse>(
             var shouldClearTracker = false;
             try
             {
-                var response = await next();
+                var response = await next(request, cancellationToken);
 
                 if (response is ICqrsResult { IsFailure: true })
                 {
@@ -77,13 +77,14 @@ public sealed class TransactionBehavior<TRequest, TResponse>(
     }
 
     private async Task<TResponse> HandleNestedAsync(
+        TRequest request,
         IDbContextTransaction ambientTransaction,
-        RequestHandlerDelegate<TResponse> next,
+        MessageHandlerDelegate<TRequest, TResponse> next,
         CancellationToken cancellationToken)
     {
         if (!ambientTransaction.SupportsSavepoints)
         {
-            return await next();
+            return await next(request, cancellationToken);
         }
 
         var preSnapshot = SnapshotTrackedEntries();
@@ -92,7 +93,7 @@ public sealed class TransactionBehavior<TRequest, TResponse>(
 
         try
         {
-            var response = await next();
+            var response = await next(request, cancellationToken);
 
             if (response is ICqrsResult { IsFailure: true })
             {

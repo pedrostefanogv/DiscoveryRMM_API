@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.Realtime.Queries;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services.Realtime;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Hosting;
 using NATS.Client.Core;
 
@@ -15,13 +15,13 @@ public sealed class GetRealtimeStatusQueryHandler(
     NatsConnection natsConnection
 ) : IRequestHandler<GetRealtimeStatusQuery, Result<RealtimeStatusDto>>
 {
-    public Task<Result<RealtimeStatusDto>> Handle(GetRealtimeStatusQuery q, CancellationToken ct)
+    public ValueTask<Result<RealtimeStatusDto>> Handle(GetRealtimeStatusQuery q, CancellationToken ct)
     {
         // Endpoint resumido/legado. Contagens de conexoes e fila nao tem fonte
         // barata aqui — o dashboard usa /api/v1/realtime/stats. Mantido apenas
         // com o estado real da conexao para nao devolver zeros enganosos.
         var connected = natsConnection.ConnectionState == NatsConnectionState.Open;
-        return Task.FromResult(Result<RealtimeStatusDto>.Success(
+        return ValueTask.FromResult(Result<RealtimeStatusDto>.Success(
             new RealtimeStatusDto(0, 0, connected ? DateTime.UtcNow : null)));
     }
 }
@@ -34,7 +34,7 @@ public sealed class GetRealtimeStatsQueryHandler(
     IHostEnvironment environment
 ) : IRequestHandler<GetRealtimeStatsQuery, Result<RealtimeStatsDto>>
 {
-    public async Task<Result<RealtimeStatsDto>> Handle(GetRealtimeStatsQuery q, CancellationToken ct)
+    public async ValueTask<Result<RealtimeStatsDto>> Handle(GetRealtimeStatsQuery q, CancellationToken ct)
     {
         var proc = Process.GetCurrentProcess();
         var startTime = proc.StartTime.ToUniversalTime();

@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Alerts.Commands;
 using Discovery.Core.Cqrs.Alerts.Queries;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Alerts.CommandHandlers;
 
@@ -11,7 +11,7 @@ public sealed class CreateAlertCommandHandler(
     IAgentAlertService alertService
 ) : IRequestHandler<CreateAlertCommand, Result<AlertDetailDto>>
 {
-    public async Task<Result<AlertDetailDto>> Handle(CreateAlertCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AlertDetailDto>> Handle(CreateAlertCommand cmd, CancellationToken ct)
     {
         var request = new CreateAgentAlertRequest(
             cmd.Title, cmd.Description,
@@ -36,7 +36,7 @@ public sealed class DispatchAlertCommandHandler(
     IAlertDispatchService dispatchService
 ) : IRequestHandler<DispatchAlertCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DispatchAlertCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DispatchAlertCommand cmd, CancellationToken ct)
     {
         var alert = await alertRepo.GetByIdAsync(cmd.AlertId);
         if (alert is null)
@@ -51,7 +51,7 @@ public sealed class CancelAlertCommandHandler(
     IAgentAlertService alertService
 ) : IRequestHandler<CancelAlertCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(CancelAlertCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(CancelAlertCommand cmd, CancellationToken ct)
     {
         var cancelled = await alertService.CancelAsync(cmd.AlertId);
         if (!cancelled)
@@ -65,7 +65,7 @@ public sealed class CreateTicketFromAlertCommandHandler(
     IAlertToTicketService alertToTicketService
 ) : IRequestHandler<CreateTicketFromAlertCommand, Result<AlertDetailDto>>
 {
-    public async Task<Result<AlertDetailDto>> Handle(CreateTicketFromAlertCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AlertDetailDto>> Handle(CreateTicketFromAlertCommand cmd, CancellationToken ct)
     {
         var alert = await alertRepo.GetByIdAsync(cmd.AlertId);
         if (alert is null)

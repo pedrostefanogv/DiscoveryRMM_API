@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Tickets.Queries;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.CommandHandlers;
@@ -27,7 +27,7 @@ public sealed class DeleteTicketCommentCommandHandler(
 {
     private const string CommentEntityType = "TicketComment";
 
-    public async Task<Result<TicketCommentDto>> Handle(DeleteTicketCommentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketCommentDto>> Handle(DeleteTicketCommentCommand cmd, CancellationToken ct)
     {
         var comment = await db.TicketComments
             .FirstOrDefaultAsync(c => c.Id == cmd.CommentId && c.TicketId == cmd.TicketId, ct);

@@ -4,7 +4,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.AgentLabels;
@@ -14,7 +14,7 @@ public sealed class AddAgentLabelCommandHandler(ILabelService svc) : IRequestHan
     /// <summary>Coluna agent_labels.label e varchar(120).</summary>
     private const int MaxLabelLength = 120;
 
-    public async Task<Result<AgentLabelDto>> Handle(AddAgentLabelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentLabelDto>> Handle(AddAgentLabelCommand cmd, CancellationToken ct)
     {
         // Normaliza espacos: antes " PROD " criava uma label distinta de "PROD".
         var label = cmd.Label?.Trim() ?? string.Empty;

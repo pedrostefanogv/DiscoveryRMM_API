@@ -11,7 +11,7 @@ using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Cqrs.Support;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -236,21 +236,30 @@ public class DepartmentAssignmentTeamMetricsTests
 
     private sealed class CapturingMediator : IMediator
     {
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public Error? Failure { get; init; }
 
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             object response = request is UpdateDepartmentMemberProfileCommand && Failure is not null
                 ? Result<DepartmentMemberProfileDto>.Failure(Failure)
                 : default(TResponse)!;
-            return Task.FromResult((TResponse)response);
+            return ValueTask.FromResult((TResponse)response);
         }
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
-            where TRequest : IRequest => Task.CompletedTask;
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default)
+            where TRequest : IRequest => ValueTask.CompletedTask;
 
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
-            => Task.FromResult<object?>(null);
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<object?>(null);
 
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
@@ -258,11 +267,11 @@ public class DepartmentAssignmentTeamMetricsTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
 
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
-            where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+            where TNotification : INotification => ValueTask.CompletedTask;
     }
 
     private sealed class MetricsTestDbContext(DbContextOptions<DiscoveryDbContext> options)

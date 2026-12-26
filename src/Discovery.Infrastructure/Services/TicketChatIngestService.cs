@@ -1,7 +1,7 @@
 using Discovery.Core.Cqrs.Tickets.Chat.Commands;
 using Discovery.Core.DTOs;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Services;

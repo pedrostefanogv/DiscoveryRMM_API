@@ -51,6 +51,7 @@ public class RecordingStorageCleanupService : IRecordingStorageCleanupService
         {
             var value = await _db.ServerConfigurations
                 .AsNoTracking()
+                .OrderBy(config => config.Id)
                 .Select(config => (bool?)config.RemoteAccessRecordingAutoDeleteExpired)
                 .FirstOrDefaultAsync(ct);
 

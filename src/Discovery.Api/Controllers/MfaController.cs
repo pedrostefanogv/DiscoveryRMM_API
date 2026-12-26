@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs.Mfa;
 using Discovery.Core.Cqrs.Mfa.Queries;
 using Discovery.Core.DTOs.Mfa;
 using Discovery.Api.Filters;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

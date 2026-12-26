@@ -10,19 +10,19 @@ using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.QueryHandlers;
 
 public sealed class GetTicketWatchersQueryHandler(ITicketWatcherRepository repo) : IRequestHandler<GetTicketWatchersQuery, Result<IEnumerable<TicketWatcher>>>
-{ public async Task<Result<IEnumerable<TicketWatcher>>> Handle(GetTicketWatchersQuery q, CancellationToken ct) => Result<IEnumerable<TicketWatcher>>.Success(await repo.GetByTicketAsync(q.TicketId)); }
+{ public async ValueTask<Result<IEnumerable<TicketWatcher>>> Handle(GetTicketWatchersQuery q, CancellationToken ct) => Result<IEnumerable<TicketWatcher>>.Success(await repo.GetByTicketAsync(q.TicketId)); }
 
 public sealed class GetTicketAutomationLinksQueryHandler(ITicketAutomationLinkRepository repo) : IRequestHandler<GetTicketAutomationLinksQuery, Result<IReadOnlyList<TicketAutomationLink>>>
-{ public async Task<Result<IReadOnlyList<TicketAutomationLink>>> Handle(GetTicketAutomationLinksQuery q, CancellationToken ct) => Result<IReadOnlyList<TicketAutomationLink>>.Success(await repo.GetByTicketAsync(q.TicketId, ct)); }
+{ public async ValueTask<Result<IReadOnlyList<TicketAutomationLink>>> Handle(GetTicketAutomationLinksQuery q, CancellationToken ct) => Result<IReadOnlyList<TicketAutomationLink>>.Success(await repo.GetByTicketAsync(q.TicketId, ct)); }
 
 public sealed class GetTicketKnowledgeLinksQueryHandler(ITicketKnowledgeLinkRepository repo) : IRequestHandler<GetTicketKnowledgeLinksQuery, Result<List<TicketKnowledgeLink>>>
-{ public async Task<Result<List<TicketKnowledgeLink>>> Handle(GetTicketKnowledgeLinksQuery q, CancellationToken ct) => Result<List<TicketKnowledgeLink>>.Success(await repo.GetByTicketAsync(q.TicketId, ct)); }
+{ public async ValueTask<Result<List<TicketKnowledgeLink>>> Handle(GetTicketKnowledgeLinksQuery q, CancellationToken ct) => Result<List<TicketKnowledgeLink>>.Success(await repo.GetByTicketAsync(q.TicketId, ct)); }
 
 /// <summary>
 /// Timeline de auditoria do chamado. Resolve os GUIDs de responsável/estado/
@@ -34,7 +34,7 @@ public sealed class GetTicketAuditTimelineQueryHandler(
     DiscoveryDbContext db)
     : IRequestHandler<GetTicketAuditTimelineQuery, Result<IReadOnlyList<TicketTimelineEntryDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketTimelineEntryDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<TicketTimelineEntryDto>>> Handle(
         GetTicketAuditTimelineQuery q,
         CancellationToken ct)
     {
@@ -193,7 +193,7 @@ public sealed class GetTicketKpiQueryHandler(
     ITicketRepository ticketRepo,
     IScopeContext scopeContext) : IRequestHandler<GetTicketKpiQuery, Result<TicketKpiResult>>
 {
-    public async Task<Result<TicketKpiResult>> Handle(GetTicketKpiQuery q, CancellationToken ct)
+    public async ValueTask<Result<TicketKpiResult>> Handle(GetTicketKpiQuery q, CancellationToken ct)
     {
         // Row-level security: injeta o ACL do usuário no filtro.
         var access = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.View);
@@ -238,7 +238,7 @@ public sealed class GetTicketKpiQueryHandler(
 public sealed class SuggestTicketKnowledgeQueryHandler(ITicketRepository ticketRepo, IKnowledgeSearchService searchService)
     : IRequestHandler<SuggestTicketKnowledgeQuery, Result<IReadOnlyList<ArticleResponse>>>
 {
-    public async Task<Result<IReadOnlyList<ArticleResponse>>> Handle(SuggestTicketKnowledgeQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ArticleResponse>>> Handle(SuggestTicketKnowledgeQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
         if (ticket is null)

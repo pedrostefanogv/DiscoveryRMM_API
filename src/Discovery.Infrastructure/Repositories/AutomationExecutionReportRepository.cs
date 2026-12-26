@@ -90,6 +90,8 @@ public class AutomationExecutionReportRepository : IAutomationExecutionReportRep
     public async Task<AutomationExecutionReport> CreateAsync(AutomationExecutionReport report)
     {
         report.Id = IdGenerator.NewId();
+        if (!string.IsNullOrWhiteSpace(report.CorrelationId) && report.CorrelationId.Length > 64)
+            report.CorrelationId = report.CorrelationId[..64];
         report.RequestMetadataJson = NormalizeMetadataJson(report.RequestMetadataJson);
         report.AckMetadataJson = NormalizeMetadataJson(report.AckMetadataJson);
         report.ResultMetadataJson = NormalizeMetadataJson(report.ResultMetadataJson);

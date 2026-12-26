@@ -6,7 +6,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Services.Ai;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Departments;
 
@@ -96,7 +96,7 @@ public sealed class CreateDepartmentCommandHandler(
     IConfigurationAuditService? audit = null
 ) : IRequestHandler<CreateDepartmentCommand, Result<DepartmentDto>>
 {
-    public async Task<Result<DepartmentDto>> Handle(CreateDepartmentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<DepartmentDto>> Handle(CreateDepartmentCommand cmd, CancellationToken ct)
     {
         var validation = DepartmentAiSettingsValidator.Validate(
             cmd.AssignmentStrategy, cmd.AiAssignmentMode, cmd.AiAssignmentMinConfidence,
@@ -202,7 +202,7 @@ public sealed class UpdateDepartmentCommandHandler(
     IConfigurationAuditService? audit = null
 ) : IRequestHandler<UpdateDepartmentCommand, Result<DepartmentDto>>
 {
-    public async Task<Result<DepartmentDto>> Handle(UpdateDepartmentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<DepartmentDto>> Handle(UpdateDepartmentCommand cmd, CancellationToken ct)
     {
         var dept = await service.GetByIdAsync(cmd.Id, ct);
         if (dept is null)
@@ -477,7 +477,7 @@ public sealed class DeleteDepartmentCommandHandler(
     IConfigurationAuditService? audit = null
 ) : IRequestHandler<DeleteDepartmentCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteDepartmentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteDepartmentCommand cmd, CancellationToken ct)
     {
         var dept = await service.GetByIdAsync(cmd.Id, ct);
         if (dept is null)
@@ -517,7 +517,7 @@ public sealed class ListDepartmentsQueryHandler(
     IDepartmentService service
 ) : IRequestHandler<ListDepartmentsQuery, Result<IReadOnlyList<DepartmentDto>>>
 {
-    public async Task<Result<IReadOnlyList<DepartmentDto>>> Handle(ListDepartmentsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<DepartmentDto>>> Handle(ListDepartmentsQuery q, CancellationToken ct)
     {
         // D11 — sem clientId a listagem devolvia só os globais; o filtro de
         // escopo "todos" do console pede explicitamente a união de todos.
@@ -540,7 +540,7 @@ public sealed class GetDepartmentByIdQueryHandler(
     IDepartmentService service
 ) : IRequestHandler<GetDepartmentByIdQuery, Result<DepartmentDto>>
 {
-    public async Task<Result<DepartmentDto>> Handle(GetDepartmentByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<DepartmentDto>> Handle(GetDepartmentByIdQuery q, CancellationToken ct)
     {
         var dept = await service.GetByIdAsync(q.Id, ct);
         return dept is null
@@ -559,7 +559,7 @@ public sealed class GetDepartmentEffectiveConfigQueryHandler(
     IDepartmentTeamResolver? teamResolver = null
 ) : IRequestHandler<GetDepartmentEffectiveConfigQuery, Result<DepartmentEffectiveConfigDto>>
 {
-    public async Task<Result<DepartmentEffectiveConfigDto>> Handle(
+    public async ValueTask<Result<DepartmentEffectiveConfigDto>> Handle(
         GetDepartmentEffectiveConfigQuery q, CancellationToken ct)
     {
         var dept = await service.GetByIdAsync(q.Id, ct);

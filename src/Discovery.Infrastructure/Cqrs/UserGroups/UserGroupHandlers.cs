@@ -8,7 +8,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Infrastructure.Services.Identity;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.UserGroups;
@@ -17,7 +17,7 @@ public sealed class CreateUserGroupCommandHandler(
     IUserGroupService service
 ) : IRequestHandler<CreateUserGroupCommand, Result<UserGroupDto>>
 {
-    public async Task<Result<UserGroupDto>> Handle(CreateUserGroupCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<UserGroupDto>> Handle(CreateUserGroupCommand cmd, CancellationToken ct)
     {
         var group = new UserGroup
         {
@@ -38,7 +38,7 @@ public sealed class UpdateUserGroupCommandHandler(
     IPermissionService permissions
 ) : IRequestHandler<UpdateUserGroupCommand, Result<UserGroupDto>>
 {
-    public async Task<Result<UserGroupDto>> Handle(UpdateUserGroupCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<UserGroupDto>> Handle(UpdateUserGroupCommand cmd, CancellationToken ct)
     {
         var group = await service.GetByIdAsync(cmd.Id, ct);
         if (group is null)
@@ -68,7 +68,7 @@ public sealed class DeleteUserGroupCommandHandler(
     Discovery.Infrastructure.Data.DiscoveryDbContext db
 ) : IRequestHandler<DeleteUserGroupCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteUserGroupCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteUserGroupCommand cmd, CancellationToken ct)
     {
         var deleted = await service.DeleteAsync(cmd.Id, ct);
 
@@ -94,7 +94,7 @@ public sealed class ListUserGroupsQueryHandler(
     IUserGroupService service
 ) : IRequestHandler<ListUserGroupsQuery, Result<IReadOnlyList<UserGroupDto>>>
 {
-    public async Task<Result<IReadOnlyList<UserGroupDto>>> Handle(ListUserGroupsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<UserGroupDto>>> Handle(ListUserGroupsQuery q, CancellationToken ct)
     {
         var groups = await service.GetAllAsync(ct);
         return Result<IReadOnlyList<UserGroupDto>>.Success(
@@ -106,7 +106,7 @@ public sealed class GetUserGroupByIdQueryHandler(
     IUserGroupService service
 ) : IRequestHandler<GetUserGroupByIdQuery, Result<UserGroupDto>>
 {
-    public async Task<Result<UserGroupDto>> Handle(GetUserGroupByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<UserGroupDto>> Handle(GetUserGroupByIdQuery q, CancellationToken ct)
     {
         var group = await service.GetByIdAsync(q.Id, ct);
         return group is null
@@ -122,7 +122,7 @@ public sealed class ListGroupMembersQueryHandler(
     IUserRepository users
 ) : IRequestHandler<ListGroupMembersQuery, Result<IReadOnlyList<GroupMemberDto>>>
 {
-    public async Task<Result<IReadOnlyList<GroupMemberDto>>> Handle(ListGroupMembersQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<GroupMemberDto>>> Handle(ListGroupMembersQuery q, CancellationToken ct)
     {
         if (await groups.GetByIdAsync(q.GroupId) is null)
             return Result<IReadOnlyList<GroupMemberDto>>.Failure(Error.NotFound($"UserGroup {q.GroupId} not found"));
@@ -163,7 +163,7 @@ public sealed class AddGroupMemberCommandHandler(
     ISiteRepository sites
 ) : IRequestHandler<AddGroupMemberCommand, Result<GroupMemberDto>>
 {
-    public async Task<Result<GroupMemberDto>> Handle(AddGroupMemberCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<GroupMemberDto>> Handle(AddGroupMemberCommand cmd, CancellationToken ct)
     {
         var group = await groups.GetByIdAsync(cmd.GroupId);
         if (group is null)
@@ -215,7 +215,7 @@ public sealed class RemoveGroupMemberCommandHandler(
     ISiteRepository sites
 ) : IRequestHandler<RemoveGroupMemberCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RemoveGroupMemberCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RemoveGroupMemberCommand cmd, CancellationToken ct)
     {
         if (await groups.GetByIdAsync(cmd.GroupId) is null)
             return Result<VoidResult>.Failure(Error.NotFound($"UserGroup {cmd.GroupId} not found"));
@@ -246,7 +246,7 @@ public sealed class ListGroupRolesQueryHandler(
     IRoleRepository roles
 ) : IRequestHandler<ListGroupRolesQuery, Result<IReadOnlyList<GroupRoleAssignmentDto>>>
 {
-    public async Task<Result<IReadOnlyList<GroupRoleAssignmentDto>>> Handle(ListGroupRolesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<GroupRoleAssignmentDto>>> Handle(ListGroupRolesQuery q, CancellationToken ct)
     {
         if (await groups.GetByIdAsync(q.GroupId) is null)
             return Result<IReadOnlyList<GroupRoleAssignmentDto>>.Failure(Error.NotFound($"UserGroup {q.GroupId} not found"));
@@ -281,7 +281,7 @@ public sealed class AssignGroupRoleCommandHandler(
     ISiteRepository sites
 ) : IRequestHandler<AssignGroupRoleCommand, Result<GroupRoleAssignmentDto>>
 {
-    public async Task<Result<GroupRoleAssignmentDto>> Handle(AssignGroupRoleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<GroupRoleAssignmentDto>> Handle(AssignGroupRoleCommand cmd, CancellationToken ct)
     {
         if (await groups.GetByIdAsync(cmd.GroupId) is null)
             return Result<GroupRoleAssignmentDto>.Failure(Error.NotFound($"UserGroup {cmd.GroupId} not found"));
@@ -374,7 +374,7 @@ public sealed class RemoveGroupRoleAssignmentCommandHandler(
     ISiteRepository sites
 ) : IRequestHandler<RemoveGroupRoleAssignmentCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RemoveGroupRoleAssignmentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RemoveGroupRoleAssignmentCommand cmd, CancellationToken ct)
     {
         if (await groups.GetByIdAsync(cmd.GroupId) is null)
             return Result<VoidResult>.Failure(Error.NotFound($"UserGroup {cmd.GroupId} not found"));

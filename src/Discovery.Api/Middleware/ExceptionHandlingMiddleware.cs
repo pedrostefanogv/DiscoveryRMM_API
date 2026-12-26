@@ -71,6 +71,15 @@ public class ExceptionHandlingMiddleware
             return;
         }
 
+        // Desconexão normal do cliente (browser fechou aba / navegou / cancelou requisição):
+        // não registra como erro não tratado no banco.
+        if (exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested)
+        {
+            if (!context.Response.HasStarted)
+                context.Response.StatusCode = 499;
+            return;
+        }
+
         // Extrai contexto da requisição
         ExtractContextFromRequest(context, out var agentId, out var siteId, out var clientId);
 
@@ -78,7 +87,7 @@ public class ExceptionHandlingMiddleware
         var logLevel = DetermineLogLevel(exception);
         var message = $"Exceção não tratada: {exception.GetType().Name}";
 
-        // Registra a exceção
+        // Registra a exceção respeitando o nível determinado (ex.: OperationCanceledException = Warn)
         try
         {
             // Extrai headers e informações da requisição
@@ -109,15 +118,30 @@ public class ExceptionHandlingMiddleware
                 }
             };
 
-            await loggingService.LogExceptionAsync(
-                exception,
-                LogType.System,
-                LogSource.Api,
-                message,
-                exceptionData,
-                agentId,
-                siteId,
-                clientId);
+            if (logLevel >= LogLevelEnum.Error)
+            {
+                await loggingService.LogExceptionAsync(
+                    exception,
+                    LogType.System,
+                    LogSource.Api,
+                    message,
+                    exceptionData,
+                    agentId,
+                    siteId,
+                    clientId);
+            }
+            else
+            {
+                await loggingService.LogAsync(
+                    logLevel,
+                    LogType.System,
+                    LogSource.Api,
+                    message,
+                    exceptionData,
+                    agentId,
+                    siteId,
+                    clientId);
+            }
         }
         catch (Exception logEx)
         {
@@ -167,6 +191,25 @@ public class ExceptionHandlingMiddleware
 
         // Extrai contexto
         ExtractContextFromRequest(context, out var agentId, out var siteId, out var clientId);
+
+        var pathValue = context.Request.Path.Value ?? string.Empty;
+        // 404 esperado em descoberta de domínio de portal (console principal não é portal)
+        // ou consulta de decisão de triagem IA ainda inexistente para o chamado.
+        if (context.Response.StatusCode == StatusCodes.Status404NotFound &&
+            (pathValue.Equals("/api/v1/portal-auth/discover", StringComparison.OrdinalIgnoreCase) ||
+             (pathValue.StartsWith("/api/v1/tickets/assignment/", StringComparison.OrdinalIgnoreCase) &&
+              pathValue.EndsWith("/decision", StringComparison.OrdinalIgnoreCase))))
+        {
+            return;
+        }
+        // 401 rotineiro pré-refresh em rotas de bootstrap/polling do console
+        if (context.Response.StatusCode == StatusCodes.Status401Unauthorized &&
+            (pathValue.Equals("/api/v1/push", StringComparison.OrdinalIgnoreCase) ||
+             pathValue.Equals("/api/v1/users/me", StringComparison.OrdinalIgnoreCase) ||
+             pathValue.Equals("/api/v1/notifications", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
 
         var logLevel = context.Response.StatusCode switch
         {

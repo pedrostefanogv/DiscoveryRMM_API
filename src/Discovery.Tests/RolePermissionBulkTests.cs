@@ -7,7 +7,8 @@ using Discovery.Core.Interfaces.Identity;
 using Discovery.Infrastructure.Cqrs.Roles;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Repositories;
-using MediatR;
+using Discovery.Tests.Helpers;
+using Mediator;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -92,7 +93,12 @@ public class RolePermissionBulkTests
         // fechadas de handler deixaria IMediator sem implementação no container.
         var services = new ServiceCollection();
         services.AddLogging(); // exigido pelo MediatR antes de AddMediatR
-        services.AddMediatR(cfg => cfg.RegisterServicesFromAssemblies(typeof(RoleRepository).Assembly));
+        services.AddMediator(options =>
+        {
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+            options.Assemblies = [typeof(RoleRepository).Assembly];
+        });
+        services.RemoveAllPipelineBehaviors();
         services.AddTransient<IRequestHandler<AddRolePermissionCommand, Result<PermissionDto>>>(
             _ => new AddRolePermissionCommandHandler(service, cache));
         services.AddTransient<IRequestHandler<RemoveRolePermissionCommand, Result<VoidResult>>>(
@@ -660,8 +666,8 @@ public class RolePermissionBulkTests
         var (addB, _, _, cacheB) = NewHandlers(repoB);
 
         await Task.WhenAll(
-            addA.Handle(new AddRolePermissionsCommand(roleA.Id, [pA.Id]), CancellationToken.None),
-            addB.Handle(new AddRolePermissionsCommand(roleB.Id, [pB.Id]), CancellationToken.None));
+            addA.Handle(new AddRolePermissionsCommand(roleA.Id, [pA.Id]), CancellationToken.None).AsTask(),
+            addB.Handle(new AddRolePermissionsCommand(roleB.Id, [pB.Id]), CancellationToken.None).AsTask());
 
         Assert.That(cacheA.InvalidateAllCount, Is.EqualTo(1));
         Assert.That(cacheB.InvalidateAllCount, Is.EqualTo(1));
@@ -686,7 +692,12 @@ public class RolePermissionBulkTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddMediatR(cfg => cfg.RegisterServicesFromAssemblies(typeof(RoleRepository).Assembly));
+        services.AddMediator(options =>
+        {
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+            options.Assemblies = [typeof(RoleRepository).Assembly];
+        });
+        services.RemoveAllPipelineBehaviors();
         services.AddTransient<IRequestHandler<AddRolePermissionCommand, Result<PermissionDto>>>(
             _ => new AddRolePermissionCommandHandler(service, cache));
         var provider = services.BuildServiceProvider();
@@ -722,7 +733,12 @@ public class RolePermissionBulkTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddMediatR(cfg => cfg.RegisterServicesFromAssemblies(typeof(RoleRepository).Assembly));
+        services.AddMediator(options =>
+        {
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+            options.Assemblies = [typeof(RoleRepository).Assembly];
+        });
+        services.RemoveAllPipelineBehaviors();
         services.AddTransient<IRequestHandler<AddRolePermissionCommand, Result<PermissionDto>>>(
             _ => new AddRolePermissionCommandHandler(service, cache));
         var provider = services.BuildServiceProvider();

@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Tickets.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets;
 
@@ -15,7 +15,7 @@ public sealed class GetTicketAttachmentsQueryHandler(
 {
     private const string TicketEntityType = "Ticket";
 
-    public async Task<Result<CursorPageDto<TicketAttachmentDto>>> Handle(
+    public async ValueTask<Result<CursorPageDto<TicketAttachmentDto>>> Handle(
         GetTicketAttachmentsQuery q, CancellationToken ct)
     {
         var allAttachments = await attachmentRepo.GetByEntityAsync(TicketEntityType, q.TicketId, ct);

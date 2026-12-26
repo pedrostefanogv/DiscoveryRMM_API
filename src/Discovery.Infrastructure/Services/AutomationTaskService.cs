@@ -902,7 +902,7 @@ public class AutomationTaskService : IAutomationTaskService
         var preloadPackages = BuildPreloadPackages(applicable);
         try
         {
-            using var scope = _scopeFactory.CreateScope();
+            await using var scope = _scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetService<DiscoveryDbContext>();
             if (db is not null)
                 await MergeApplicableCampaignsAsync(agent, site, preloadPackages, db, ct);
@@ -1034,7 +1034,7 @@ public class AutomationTaskService : IAutomationTaskService
     {
         try
         {
-            using var scope = _scopeFactory.CreateScope();
+            await using var scope = _scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetService<DiscoveryDbContext>();
             var appPackageRepo = scope.ServiceProvider.GetService<IAppPackageRepository>();
 

@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Knowledge.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Knowledge;
 
@@ -13,7 +13,7 @@ public sealed class GetArticlePagesQueryHandler(
     IKnowledgeArticleRepository articleRepo)
     : IRequestHandler<GetArticlePagesQuery, Result<IReadOnlyList<ArticlePageTreeNode>>>
 {
-    public async Task<Result<IReadOnlyList<ArticlePageTreeNode>>> Handle(GetArticlePagesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ArticlePageTreeNode>>> Handle(GetArticlePagesQuery q, CancellationToken ct)
     {
         // Valida que o artigo existe
         var article = await articleRepo.GetByIdAsync(q.ArticleId, ct);
@@ -79,7 +79,7 @@ public sealed class GetArticlePagesQueryHandler(
 public sealed class GetArticlePageQueryHandler(IKnowledgeArticlePageRepository repo)
     : IRequestHandler<GetArticlePageQuery, Result<ArticlePageResponse>>
 {
-    public async Task<Result<ArticlePageResponse>> Handle(GetArticlePageQuery q, CancellationToken ct)
+    public async ValueTask<Result<ArticlePageResponse>> Handle(GetArticlePageQuery q, CancellationToken ct)
     {
         var page = await repo.GetByIdAsync(q.ArticleId, q.PageId, ct);
         if (page is null) return Result<ArticlePageResponse>.Failure(Error.NotFound($"Page {q.PageId} not found in article {q.ArticleId}"));
@@ -104,7 +104,7 @@ public sealed class CreateArticlePageCommandHandler(
     IKnowledgeArticleRepository articleRepo)
     : IRequestHandler<CreateArticlePageCommand, Result<ArticlePageResponse>>
 {
-    public async Task<Result<ArticlePageResponse>> Handle(CreateArticlePageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ArticlePageResponse>> Handle(CreateArticlePageCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.Title))
             return Result<ArticlePageResponse>.Failure(Error.Validation("Title", "O título da página é obrigatório."));
@@ -162,7 +162,7 @@ public sealed class UpdateArticlePageCommandHandler(
     IKnowledgeArticleRepository articleRepo)
     : IRequestHandler<UpdateArticlePageCommand, Result<ArticlePageResponse>>
 {
-    public async Task<Result<ArticlePageResponse>> Handle(UpdateArticlePageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ArticlePageResponse>> Handle(UpdateArticlePageCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.Title))
             return Result<ArticlePageResponse>.Failure(Error.Validation("Title", "O título da página é obrigatório."));
@@ -224,7 +224,7 @@ public sealed class DeleteArticlePageCommandHandler(
     IKnowledgeArticleRepository articleRepo)
     : IRequestHandler<DeleteArticlePageCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteArticlePageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteArticlePageCommand cmd, CancellationToken ct)
     {
         var page = await repo.GetByIdAsync(cmd.ArticleId, cmd.PageId, ct);
         if (page is null) return Result<VoidResult>.Failure(Error.NotFound($"Page {cmd.PageId} not found in article {cmd.ArticleId}"));

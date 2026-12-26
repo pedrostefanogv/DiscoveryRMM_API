@@ -11,7 +11,7 @@ using Discovery.Infrastructure.Cqrs.Tickets.CommandHandlers;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Repositories;
 using System.Text.Json;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -340,7 +340,14 @@ public class AgentTicketLifecycleTests
     public void MediatRRegistersPortalLifecycleHandlersForDirectDelegation()
     {
         var services = new ServiceCollection();
-        services.AddMediatR(cfg => cfg.RegisterServicesFromAssembly(typeof(ReopenTicketCommandHandler).Assembly));
+        services.AddMediator(options =>
+        {
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+            options.Assemblies =
+            [
+                typeof(ReopenTicketCommandHandler).Assembly
+            ];
+        });
 
         Assert.That(
             services.Any(d => d.ServiceType == typeof(IRequestHandler<ReopenTicketCommand, Result<TicketDetailDto>>)),
@@ -373,10 +380,10 @@ public class AgentTicketLifecycleTests
         public ReopenTicketCommand? LastRequest { get; private set; }
         public Result<TicketDetailDto> Response { get; set; } = Result<TicketDetailDto>.Success(SampleDto());
 
-        public Task<Result<TicketDetailDto>> Handle(ReopenTicketCommand request, CancellationToken cancellationToken)
+        public ValueTask<Result<TicketDetailDto>> Handle(ReopenTicketCommand request, CancellationToken cancellationToken)
         {
             LastRequest = request;
-            return Task.FromResult(Response);
+            return ValueTask.FromResult(Response);
         }
     }
 
@@ -385,10 +392,10 @@ public class AgentTicketLifecycleTests
         public RateTicketCommand? LastRequest { get; private set; }
         public Result<TicketDetailDto> Response { get; set; } = Result<TicketDetailDto>.Success(SampleDto());
 
-        public Task<Result<TicketDetailDto>> Handle(RateTicketCommand request, CancellationToken cancellationToken)
+        public ValueTask<Result<TicketDetailDto>> Handle(RateTicketCommand request, CancellationToken cancellationToken)
         {
             LastRequest = request;
-            return Task.FromResult(Response);
+            return ValueTask.FromResult(Response);
         }
     }
 

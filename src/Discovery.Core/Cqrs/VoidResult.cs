@@ -2,7 +2,7 @@ namespace Discovery.Core.Cqrs;
 
 /// <summary>
 /// Represents a void/success result for commands that don't return data.
-/// Distinct from MediatR.Unit to avoid ambiguity.
+/// Distinct from Mediator.Unit to avoid ambiguity.
 /// </summary>
 public sealed record VoidResult
 {

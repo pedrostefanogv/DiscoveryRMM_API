@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Push.Commands;
 using Discovery.Core.Cqrs.Push.Queries;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AgentAuth.Software;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
@@ -13,7 +13,7 @@ public sealed class GetAgentSoftwareHandler(
     IAgentSoftwareRepository softwareRepo
 ) : IRequestHandler<GetAgentSoftwareQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAgentSoftwareQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAgentSoftwareQuery q, CancellationToken ct)
     {
         var items = await softwareRepo.GetCurrentByAgentIdAsync(q.AgentId);
         return Result<object>.Success(items);
@@ -31,7 +31,7 @@ public sealed class ReportAgentSoftwareHandler(
         PropertyNameCaseInsensitive = true
     };
 
-    public async Task<Result<VoidResult>> Handle(ReportAgentSoftwareCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ReportAgentSoftwareCommand cmd, CancellationToken ct)
     {
         try
         {

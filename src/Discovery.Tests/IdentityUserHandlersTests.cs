@@ -14,7 +14,8 @@ using Discovery.Infrastructure.Cqrs.Users;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Repositories;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Discovery.Tests.Helpers;
+using Mediator;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -195,11 +196,19 @@ public class IdentityUserHandlersTests
         services.AddScoped<IPermissionService, StubPermissionService>();
         services.AddScoped<IScopeContext, GlobalScopeContextStub>();
         services.AddScoped<ISiteRepository, EmptySiteRepositoryStub>();
-        services.AddMediatR(cfg =>
+        services.AddMediator(options =>
         {
-            cfg.RegisterServicesFromAssemblyContaining<CreateUserCommandHandler>();
-            cfg.AddOpenBehavior(typeof(TransactionBehavior<,>));
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+            options.Assemblies =
+            [
+                typeof(CreateUserCommandHandler).Assembly
+            ];
+            options.PipelineBehaviors =
+            [
+                typeof(TransactionBehavior<,>)
+            ];
         });
+        services.KeepOnlyPipelineBehavior(typeof(TransactionBehavior<,>));
 
         await using var sp = services.BuildServiceProvider();
         await using (var seedScope = sp.CreateAsyncScope())

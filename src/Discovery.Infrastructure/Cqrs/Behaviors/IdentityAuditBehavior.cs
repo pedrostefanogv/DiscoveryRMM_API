@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.UserGroups.Commands;
 using Discovery.Core.Cqrs.Users.Commands;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Security;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Behaviors;
 
@@ -28,22 +28,22 @@ public sealed class IdentityAuditBehavior<TRequest, TResponse>(
     IIdentityAuditService audit,
     ICurrentActorAccessor currentActor
 ) : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : ICommand<TResponse>
+    where TRequest : Discovery.Core.Cqrs.ICommand<TResponse>
     where TResponse : notnull
 {
-    public async Task<TResponse> Handle(
+    public async ValueTask<TResponse> Handle(
         TRequest request,
-        RequestHandlerDelegate<TResponse> next,
+        MessageHandlerDelegate<TRequest, TResponse> next,
         CancellationToken cancellationToken)
     {
         var descriptor = IdentityAuditRegistry.Describe(request);
         if (descriptor is null)
-            return await next();
+            return await next(request, cancellationToken);
 
         TResponse response;
         try
         {
-            response = await next();
+            response = await next(request, cancellationToken);
         }
         catch (Exception ex)
         {

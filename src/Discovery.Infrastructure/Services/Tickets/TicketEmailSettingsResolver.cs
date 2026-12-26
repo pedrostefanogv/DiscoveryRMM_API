@@ -23,7 +23,7 @@ public sealed class TicketEmailSettingsResolver(
 
     public async Task<ResolvedTicketEmailPolicy> ResolveAllAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
     {
-        var server = await db.ServerConfigurations.AsNoTracking().FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        var server = await db.ServerConfigurations.AsNoTracking().OrderBy(s => s.Id).FirstOrDefaultAsync(ct).ConfigureAwait(false);
 
         var ticketSettings = TicketEmailSettingsMerger.ParseServer(server?.TicketEmailSettingsJson);
         var inboundSettings = EmailInboundSettingsMerger.ParseServer(server?.EmailInboundSettingsJson) with

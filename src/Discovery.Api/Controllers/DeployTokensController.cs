@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.DeployTokens.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

@@ -6,7 +6,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Reports;
 
@@ -14,7 +14,7 @@ namespace Discovery.Infrastructure.Cqrs.Reports;
 public sealed class GetReportLayoutSchemaQueryHandler(IReportDatasetCatalogProvider catalog)
     : IRequestHandler<GetReportLayoutSchemaQuery, Result<ReportLayoutSchemaDto>>
 {
-    public Task<Result<ReportLayoutSchemaDto>> Handle(GetReportLayoutSchemaQuery q, CancellationToken ct)
+    public ValueTask<Result<ReportLayoutSchemaDto>> Handle(GetReportLayoutSchemaQuery q, CancellationToken ct)
     {
         var items = catalog.GetAll();
         var (compatibility, suggestions) = ReportJoinCompatibilityBuilder.Build(items);
@@ -70,7 +70,7 @@ public sealed class GetReportLayoutSchemaQueryHandler(IReportDatasetCatalogProvi
                 ReportLayoutValidator.GetMaxGroupDetails()),
             Notes: ["Limites aplicados pelo ReportLayoutValidator na gravacao e no preview."]);
 
-        return Task.FromResult(Result<ReportLayoutSchemaDto>.Success(dto));
+        return ValueTask.FromResult(Result<ReportLayoutSchemaDto>.Success(dto));
     }
 }
 
@@ -78,7 +78,7 @@ public sealed class GetReportLayoutSchemaQueryHandler(IReportDatasetCatalogProvi
 public sealed class GetReportJoinCompatibilityQueryHandler(IReportDatasetCatalogProvider catalog)
     : IRequestHandler<GetReportJoinCompatibilityQuery, Result<ReportJoinCompatibilityDto>>
 {
-    public Task<Result<ReportJoinCompatibilityDto>> Handle(GetReportJoinCompatibilityQuery q, CancellationToken ct)
+    public ValueTask<Result<ReportJoinCompatibilityDto>> Handle(GetReportJoinCompatibilityQuery q, CancellationToken ct)
     {
         var (compatibility, suggestions) = ReportJoinCompatibilityBuilder.Build(catalog.GetAll());
 
@@ -90,7 +90,7 @@ public sealed class GetReportJoinCompatibilityQueryHandler(IReportDatasetCatalog
             JoinSuggestions: suggestions,
             Note: "Sugestoes derivadas de campos marcados como chave de join no catalogo de datasets.");
 
-        return Task.FromResult(Result<ReportJoinCompatibilityDto>.Success(dto));
+        return ValueTask.FromResult(Result<ReportJoinCompatibilityDto>.Success(dto));
     }
 }
 
@@ -100,7 +100,7 @@ public sealed class GetReportFieldAutocompleteQueryHandler(IReportDatasetCatalog
 {
     private const int MaxItems = 50;
 
-    public Task<Result<ReportAutocompleteDto>> Handle(GetReportFieldAutocompleteQuery q, CancellationToken ct)
+    public ValueTask<Result<ReportAutocompleteDto>> Handle(GetReportFieldAutocompleteQuery q, CancellationToken ct)
     {
         var term = q.Term?.Trim() ?? string.Empty;
         var results = new List<ReportAutocompleteItemDto>();
@@ -145,7 +145,7 @@ public sealed class GetReportFieldAutocompleteQueryHandler(IReportDatasetCatalog
                 break;
         }
 
-        return Task.FromResult(Result<ReportAutocompleteDto>.Success(
+        return ValueTask.FromResult(Result<ReportAutocompleteDto>.Success(
             new ReportAutocompleteDto("alias.field", results.Count, results)));
     }
 }
@@ -154,7 +154,7 @@ public sealed class GetReportFieldAutocompleteQueryHandler(IReportDatasetCatalog
 public sealed class GetReportTemplateHistoryQueryHandler(IReportTemplateRepository repo)
     : IRequestHandler<GetReportTemplateHistoryQuery, Result<IReadOnlyList<ReportTemplateHistoryDto>>>
 {
-    public async Task<Result<IReadOnlyList<ReportTemplateHistoryDto>>> Handle(GetReportTemplateHistoryQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ReportTemplateHistoryDto>>> Handle(GetReportTemplateHistoryQuery q, CancellationToken ct)
     {
         if (q.ClientId.HasValue)
         {
@@ -218,7 +218,7 @@ public sealed class GetReportTemplateHistoryQueryHandler(IReportTemplateReposito
 public sealed class ListReportLibraryQueryHandler(IReportTemplateRepository repo)
     : IRequestHandler<ListReportLibraryQuery, Result<IReadOnlyList<ReportLibraryTemplateDto>>>
 {
-    public async Task<Result<IReadOnlyList<ReportLibraryTemplateDto>>> Handle(ListReportLibraryQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ReportLibraryTemplateDto>>> Handle(ListReportLibraryQuery q, CancellationToken ct)
     {
         var datasetType = q.DatasetType.HasValue && Enum.IsDefined(typeof(ReportDatasetType), q.DatasetType.Value)
             ? (ReportDatasetType)q.DatasetType.Value
@@ -249,7 +249,7 @@ public sealed class ListReportLibraryQueryHandler(IReportTemplateRepository repo
 public sealed class InstallReportLibraryTemplateCommandHandler(IReportTemplateRepository repo)
     : IRequestHandler<InstallReportLibraryTemplateCommand, Result<ReportTemplateDto>>
 {
-    public async Task<Result<ReportTemplateDto>> Handle(InstallReportLibraryTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ReportTemplateDto>> Handle(InstallReportLibraryTemplateCommand cmd, CancellationToken ct)
     {
         var source = await repo.GetByIdAsync(cmd.TemplateId, null);
         if (source is null || !source.IsBuiltIn)

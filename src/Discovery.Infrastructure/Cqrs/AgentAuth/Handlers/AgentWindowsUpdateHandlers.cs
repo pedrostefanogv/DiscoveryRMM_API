@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AgentAuth.Patches;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
@@ -21,7 +21,7 @@ public sealed class ReportAgentWindowsUpdatesHandler(
     ILogger<ReportAgentWindowsUpdatesHandler>? logger = null
 ) : IRequestHandler<ReportAgentWindowsUpdatesCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ReportAgentWindowsUpdatesCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ReportAgentWindowsUpdatesCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -83,9 +83,12 @@ public sealed class ReportAgentWindowsUpdatesHandler(
                 await patchRepo.ReplaceInventoryAsync(
                     cmd.AgentId, collectedAt.ToUniversalTime(), scan, pendingReboot, entries, serviceState, ct);
             }
-            await resolver.RecomputeForAgentAsync(cmd.AgentId, ct);
-
             var site = await siteRepo.GetByIdAsync(agent.SiteId);
+            if (site is not null)
+                await resolver.RecomputeForAgentAsync(cmd.AgentId, site.Id, site.ClientId, ct);
+            else
+                await resolver.RecomputeForAgentAsync(cmd.AgentId, ct);
+
             await events.PublishScanCompletedAsync(
                 agent.Id,
                 agent.Hostname,
@@ -121,7 +124,7 @@ public sealed class ReportAgentPendingRebootHandler(
         "windows_update", "cbs", "file_rename", "computer_rename", "servicing"
     };
 
-    public async Task<Result<VoidResult>> Handle(ReportAgentPendingRebootCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ReportAgentPendingRebootCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -168,7 +171,7 @@ public sealed class ReportAgentPendingRebootHandler(
 public sealed class GetAgentWindowsUpdatesHandler(IPatchRepository patchRepo)
     : IRequestHandler<GetAgentWindowsUpdatesQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAgentWindowsUpdatesQuery query, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAgentWindowsUpdatesQuery query, CancellationToken ct)
     {
         var snapshot = await patchRepo.GetSnapshotAsync(query.AgentId, ct);
         var pending = await patchRepo.GetPendingForAgentAsync(query.AgentId, ct);

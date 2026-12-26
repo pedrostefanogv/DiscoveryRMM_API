@@ -1,6 +1,6 @@
 using Asp.Versioning;
 using Discovery.Core.Cqrs.AgentRegistration;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

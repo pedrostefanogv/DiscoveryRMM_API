@@ -32,14 +32,17 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
         if (site is null)
             return 0;
 
-        var clientId = site.ClientId;
+        return await RecomputeForAgentAsync(agentId, site.Id, site.ClientId, ct);
+    }
 
+    public async Task<int> RecomputeForAgentAsync(Guid agentId, Guid siteId, Guid clientId, CancellationToken ct = default)
+    {
         var approvals = await db.PatchApprovals
             .AsNoTracking()
             .Where(rule =>
                 rule.ScopeType == PatchApprovalScopeType.Global ||
                 (rule.ScopeType == PatchApprovalScopeType.Client && rule.ClientId == clientId) ||
-                (rule.ScopeType == PatchApprovalScopeType.Site && rule.SiteId == site.Id) ||
+                (rule.ScopeType == PatchApprovalScopeType.Site && rule.SiteId == siteId) ||
                 (rule.ScopeType == PatchApprovalScopeType.Agent && rule.AgentId == agentId))
             .ToListAsync(ct);
 
@@ -48,7 +51,7 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
             .Where(policy =>
                 policy.ScopeType == PatchApprovalScopeType.Global ||
                 (policy.ScopeType == PatchApprovalScopeType.Client && policy.ClientId == clientId) ||
-                (policy.ScopeType == PatchApprovalScopeType.Site && policy.SiteId == site.Id))
+                (policy.ScopeType == PatchApprovalScopeType.Site && policy.SiteId == siteId))
             .ToListAsync(ct);
 
         var effectivePolicy = policies

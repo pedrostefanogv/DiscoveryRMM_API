@@ -3,7 +3,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Core.Cqrs.Agents.Notifications.Commands;
 
@@ -46,7 +46,7 @@ public sealed class SendScopeNotificationCommandHandler(
 {
     private const int LabelPageSize = 1000;
 
-    public async Task<Result<SendScopeNotificationResult>> Handle(
+    public async ValueTask<Result<SendScopeNotificationResult>> Handle(
         SendScopeNotificationCommand cmd,
         CancellationToken ct)
     {

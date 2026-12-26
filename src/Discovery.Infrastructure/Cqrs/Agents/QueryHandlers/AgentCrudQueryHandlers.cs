@@ -9,7 +9,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
@@ -22,7 +22,7 @@ public sealed class GetAgentByIdQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentByIdQuery, Result<AgentDto>>
 {
-    public async Task<Result<AgentDto>> Handle(GetAgentByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentDto>> Handle(GetAgentByIdQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.Id);
         if (agent is null)
@@ -68,7 +68,7 @@ public sealed class GetAgentsBySiteQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentsBySiteQuery, Result<IReadOnlyList<AgentDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentDto>>> Handle(GetAgentsBySiteQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentDto>>> Handle(GetAgentsBySiteQuery q, CancellationToken ct)
     {
         // Recorte de tenant: o site tem de pertencer a um cliente/site permitido
         // do usuário. Fora do escopo -> Forbidden (o controller devolve 403).
@@ -107,7 +107,7 @@ public sealed class GetAgentsByClientQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentsByClientQuery, Result<IReadOnlyList<AgentDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentDto>>> Handle(GetAgentsByClientQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentDto>>> Handle(GetAgentsByClientQuery q, CancellationToken ct)
     {
         // Recorte de tenant: cliente fora do escopo do usuário -> Forbidden.
         var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.View);
@@ -146,7 +146,7 @@ public sealed class GetDeletedAgentsQueryHandler(
     ISiteRepository siteRepo
 ) : IRequestHandler<GetDeletedAgentsQuery, Result<DeletedAgentsPageDto>>
 {
-    public async Task<Result<DeletedAgentsPageDto>> Handle(GetDeletedAgentsQuery q, CancellationToken ct)
+    public async ValueTask<Result<DeletedAgentsPageDto>> Handle(GetDeletedAgentsQuery q, CancellationToken ct)
     {
         var safePage = q.Page < 1 ? 1 : q.Page;
         var safePageSize = Math.Clamp(q.PageSize, 1, 200);
@@ -233,7 +233,7 @@ public sealed class GetAgentCustomFieldsQueryHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<GetAgentCustomFieldsQuery, Result<IReadOnlyList<CustomFieldValueDto>>>
 {
-    public async Task<Result<IReadOnlyList<CustomFieldValueDto>>> Handle(GetAgentCustomFieldsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<CustomFieldValueDto>>> Handle(GetAgentCustomFieldsQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -257,7 +257,7 @@ public sealed class GetAgentCustomFieldSchemaQueryHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<GetAgentCustomFieldSchemaQuery, Result<IReadOnlyList<CustomFieldSchemaItemDto>>>
 {
-    public async Task<Result<IReadOnlyList<CustomFieldSchemaItemDto>>> Handle(GetAgentCustomFieldSchemaQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<CustomFieldSchemaItemDto>>> Handle(GetAgentCustomFieldSchemaQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -285,7 +285,7 @@ public sealed class GetAgentCustomFieldMapQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentCustomFieldMapQuery, Result<AgentCustomFieldMapDto>>
 {
-    public async Task<Result<AgentCustomFieldMapDto>> Handle(GetAgentCustomFieldMapQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentCustomFieldMapDto>> Handle(GetAgentCustomFieldMapQuery q, CancellationToken ct)
     {
         var definitionsQuery = db.CustomFieldDefinitions
             .AsNoTracking()
@@ -373,7 +373,7 @@ public sealed class UpsertAgentCustomFieldCommandHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<UpsertAgentCustomFieldCommand, Result<CustomFieldValueDto>>
 {
-    public async Task<Result<CustomFieldValueDto>> Handle(UpsertAgentCustomFieldCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CustomFieldValueDto>> Handle(UpsertAgentCustomFieldCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)

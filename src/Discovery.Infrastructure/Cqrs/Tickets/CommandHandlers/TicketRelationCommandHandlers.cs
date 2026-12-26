@@ -5,7 +5,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.CommandHandlers;
@@ -16,7 +16,7 @@ public sealed class CreateTicketRelationCommandHandler(
     IActivityLogService activityLog
 ) : IRequestHandler<CreateTicketRelationCommand, Result<TicketRelationDto>>
 {
-    public async Task<Result<TicketRelationDto>> Handle(CreateTicketRelationCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketRelationDto>> Handle(CreateTicketRelationCommand cmd, CancellationToken ct)
     {
         if (cmd.TicketId == cmd.TargetTicketId)
             return Result<TicketRelationDto>.Failure(
@@ -67,7 +67,7 @@ public sealed class DeleteTicketRelationCommandHandler(
     IActivityLogService activityLog
 ) : IRequestHandler<DeleteTicketRelationCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteTicketRelationCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteTicketRelationCommand cmd, CancellationToken ct)
     {
         var relation = await relationRepo.GetByIdAsync(cmd.RelationId, ct);
         if (relation is null)

@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.Tickets.Chat.Queries;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -23,7 +23,7 @@ public sealed class InviteTicketChatParticipantCommandHandler(
 {
     private static readonly TimeSpan InviteTtl = TimeSpan.FromMinutes(30);
 
-    public async Task<Result<TicketChatParticipantDto>> Handle(InviteTicketChatParticipantCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatParticipantDto>> Handle(InviteTicketChatParticipantCommand cmd, CancellationToken ct)
     {
         if (cmd.TargetUserId == Guid.Empty)
             return Result<TicketChatParticipantDto>.Failure(Error.Validation("userId", "Usuário a convidar é obrigatório."));
@@ -128,7 +128,7 @@ public sealed class AcceptTicketChatParticipantInviteCommandHandler(
     ISupportChatCandidateDirectory? candidateDirectory = null)
     : IRequestHandler<AcceptTicketChatParticipantInviteCommand, Result<TicketChatParticipantDto>>
 {
-    public async Task<Result<TicketChatParticipantDto>> Handle(AcceptTicketChatParticipantInviteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatParticipantDto>> Handle(AcceptTicketChatParticipantInviteCommand cmd, CancellationToken ct)
     {
         var participant = await participants.GetByIdAsync(cmd.ParticipantId, ct);
         if (participant is null || participant.UserId != cmd.UserId || participant.Status != TicketChatParticipantStatus.Invited)
@@ -194,7 +194,7 @@ public sealed class DeclineTicketChatParticipantInviteCommandHandler(
     ITicketChatParticipantRepository participants)
     : IRequestHandler<DeclineTicketChatParticipantInviteCommand, Result<TicketChatParticipantDto>>
 {
-    public async Task<Result<TicketChatParticipantDto>> Handle(DeclineTicketChatParticipantInviteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatParticipantDto>> Handle(DeclineTicketChatParticipantInviteCommand cmd, CancellationToken ct)
     {
         var participant = await participants.GetByIdAsync(cmd.ParticipantId, ct);
         if (participant is null || participant.UserId != cmd.UserId || participant.Status != TicketChatParticipantStatus.Invited)
@@ -218,7 +218,7 @@ public sealed class RemoveTicketChatParticipantCommandHandler(
     ISupportCallService? supportCallService = null)
     : IRequestHandler<RemoveTicketChatParticipantCommand, Result<TicketChatParticipantDto>>
 {
-    public async Task<Result<TicketChatParticipantDto>> Handle(RemoveTicketChatParticipantCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketChatParticipantDto>> Handle(RemoveTicketChatParticipantCommand cmd, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(cmd.SessionId, ct);
         if (session is null)
@@ -278,7 +278,7 @@ public sealed class GetTicketChatParticipantsQueryHandler(
     ITicketChatRepository chatRepository)
     : IRequestHandler<GetTicketChatParticipantsQuery, Result<IReadOnlyList<TicketChatParticipantDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketChatParticipantDto>>> Handle(GetTicketChatParticipantsQuery query, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<TicketChatParticipantDto>>> Handle(GetTicketChatParticipantsQuery query, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(query.SessionId, ct);
         if (session is null) return Result<IReadOnlyList<TicketChatParticipantDto>>.Failure(Error.NotFound("Sessão de chat não encontrada."));
@@ -299,7 +299,7 @@ public sealed class GetPendingTicketChatInvitesQueryHandler(
     IChatUserNameResolver userNameResolver)
     : IRequestHandler<GetPendingTicketChatInvitesQuery, Result<IReadOnlyList<TicketChatParticipantDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketChatParticipantDto>>> Handle(GetPendingTicketChatInvitesQuery query, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<TicketChatParticipantDto>>> Handle(GetPendingTicketChatInvitesQuery query, CancellationToken ct)
     {
         var rows = await participants.GetPendingForUserAsync(query.UserId, ct);
         var list = new List<TicketChatParticipantDto>(rows.Count);

@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AgentUpdates.Queries;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AgentUpdates.QueryHandlers;
 
@@ -10,7 +10,7 @@ public sealed class GetCurrentAgentBuildQueryHandler(
     IAgentUpdateService agentUpdateService
 ) : IRequestHandler<GetCurrentAgentBuildQuery, Result<AgentBuildDto>>
 {
-    public async Task<Result<AgentBuildDto>> Handle(GetCurrentAgentBuildQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentBuildDto>> Handle(GetCurrentAgentBuildQuery q, CancellationToken ct)
     {
         var artifactType = q.ArtifactType is not null && Enum.TryParse<AgentReleaseArtifactType>(q.ArtifactType, true, out var at)
             ? at : (AgentReleaseArtifactType?)null;
@@ -29,7 +29,7 @@ public sealed class ListAgentUpdateEventsQueryHandler(
     IAgentUpdateEventRepository eventRepo
 ) : IRequestHandler<ListAgentUpdateEventsQuery, Result<List<AgentUpdateEventDto>>>
 {
-    public async Task<Result<List<AgentUpdateEventDto>>> Handle(ListAgentUpdateEventsQuery q, CancellationToken ct)
+    public async ValueTask<Result<List<AgentUpdateEventDto>>> Handle(ListAgentUpdateEventsQuery q, CancellationToken ct)
     {
         var events = await eventRepo.GetByAgentIdAsync(q.AgentId, q.Limit, ct);
         var dtos = events.Select(e => new AgentUpdateEventDto(e.Id, e.AgentId, e.EventType.ToString(), e.Message ?? "unknown", e.CreatedAt)).ToList();
@@ -41,7 +41,7 @@ public sealed class GetRolloutDashboardQueryHandler(
     IAgentUpdateService agentUpdateService
 ) : IRequestHandler<GetRolloutDashboardQuery, Result<RolloutDashboardDto>>
 {
-    public async Task<Result<RolloutDashboardDto>> Handle(GetRolloutDashboardQuery q, CancellationToken ct)
+    public async ValueTask<Result<RolloutDashboardDto>> Handle(GetRolloutDashboardQuery q, CancellationToken ct)
     {
         var dashboard = await agentUpdateService.GetRolloutDashboardAsync(q.ClientId, q.SiteId, q.Limit, ct);
         var recentEvents = dashboard.Agents.Select(a => new AgentUpdateEventDto(

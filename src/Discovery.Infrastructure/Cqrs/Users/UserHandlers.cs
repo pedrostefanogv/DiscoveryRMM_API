@@ -10,7 +10,7 @@ using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 // Alias explícito: Discovery.Core.DTOs.Users também define um tipo chamado UserDto,
@@ -30,7 +30,7 @@ public sealed class ListUsersQueryHandler(
     IUserScopedQueryRepository scopedRepo
 ) : IRequestHandler<ListUsersQuery, Result<UsersPageDto>>
 {
-    public async Task<Result<UsersPageDto>> Handle(ListUsersQuery q, CancellationToken ct)
+    public async ValueTask<Result<UsersPageDto>> Handle(ListUsersQuery q, CancellationToken ct)
     {
         var allowedClientIds = q.AllowedClientIds ?? [];
         var allowedSiteIds = q.AllowedSiteIds ?? [];
@@ -58,7 +58,7 @@ public sealed class GetUserByIdQueryHandler(
     IUserRepository repo
 ) : IRequestHandler<GetUserByIdQuery, Result<UserDto>>
 {
-    public async Task<Result<UserDto>> Handle(GetUserByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<UserDto>> Handle(GetUserByIdQuery q, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(q.Id);
         return user is null
@@ -78,7 +78,7 @@ public sealed class CreateUserCommandHandler(
     DiscoveryDbContext db
 ) : IRequestHandler<CreateUserCommand, Result<UserDto>>
 {
-    public async Task<Result<UserDto>> Handle(CreateUserCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<UserDto>> Handle(CreateUserCommand cmd, CancellationToken ct)
     {
         var login = cmd.Login.Trim();
         var email = cmd.Email.Trim();
@@ -227,7 +227,7 @@ public sealed class UpdateUserCommandHandler(
     IUserRepository repo
 ) : IRequestHandler<UpdateUserCommand, Result<UserDto>>
 {
-    public async Task<Result<UserDto>> Handle(UpdateUserCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<UserDto>> Handle(UpdateUserCommand cmd, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(cmd.Id);
         if (user is null)
@@ -270,7 +270,7 @@ public sealed class DeleteUserCommandHandler(
     DiscoveryDbContext db
 ) : IRequestHandler<DeleteUserCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteUserCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteUserCommand cmd, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(cmd.Id);
         if (user is null)
@@ -307,7 +307,7 @@ public sealed class GetUserSecurityStateQueryHandler(
     IUserRepository repo
 ) : IRequestHandler<GetUserSecurityStateQuery, Result<UserSecurityStateDto>>
 {
-    public async Task<Result<UserSecurityStateDto>> Handle(GetUserSecurityStateQuery q, CancellationToken ct)
+    public async ValueTask<Result<UserSecurityStateDto>> Handle(GetUserSecurityStateQuery q, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(q.Id);
         if (user is null)
@@ -334,7 +334,7 @@ public sealed class UpdateMyProfileCommandHandler(
     IUserRepository repo
 ) : IRequestHandler<UpdateMyProfileCommand, Result<UserDto>>
 {
-    public async Task<Result<UserDto>> Handle(UpdateMyProfileCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<UserDto>> Handle(UpdateMyProfileCommand cmd, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(cmd.Id);
         if (user is null)
@@ -365,7 +365,7 @@ public sealed class ForcePasswordChangeCommandHandler(
     IUserSessionRepository sessions
 ) : IRequestHandler<ForcePasswordChangeCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ForcePasswordChangeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ForcePasswordChangeCommand cmd, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(cmd.Id);
         if (user is null)
@@ -388,7 +388,7 @@ public sealed class GetMySecurityProfileQueryHandler(
     IUserAuthService auth
 ) : IRequestHandler<GetMySecurityProfileQuery, Result<MySecurityProfileDto>>
 {
-    public async Task<Result<MySecurityProfileDto>> Handle(GetMySecurityProfileQuery q, CancellationToken ct)
+    public async ValueTask<Result<MySecurityProfileDto>> Handle(GetMySecurityProfileQuery q, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(q.UserId);
         if (user is null)
@@ -431,7 +431,7 @@ public sealed class ListUserMfaKeysQueryHandler(
     IUserRepository users
 ) : IRequestHandler<ListUserMfaKeysQuery, Result<IReadOnlyList<AdminUserMfaKeyDto>>>
 {
-    public async Task<Result<IReadOnlyList<AdminUserMfaKeyDto>>> Handle(ListUserMfaKeysQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AdminUserMfaKeyDto>>> Handle(ListUserMfaKeysQuery q, CancellationToken ct)
     {
         if (await users.GetByIdAsync(q.UserId) is null)
             return Result<IReadOnlyList<AdminUserMfaKeyDto>>.Failure(Error.NotFound($"User {q.UserId} not found"));
@@ -460,7 +460,7 @@ public sealed class RevokeUserMfaCommandHandler(
     IUserMfaKeyRepository mfaKeys
 ) : IRequestHandler<RevokeUserMfaCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RevokeUserMfaCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RevokeUserMfaCommand cmd, CancellationToken ct)
     {
         var user = await repo.GetByIdAsync(cmd.Id);
         if (user is null)
@@ -480,7 +480,7 @@ public sealed class RevokeUserMfaKeyCommandHandler(
     IUserMfaKeyRepository mfaKeys
 ) : IRequestHandler<RevokeUserMfaKeyCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RevokeUserMfaKeyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RevokeUserMfaKeyCommand cmd, CancellationToken ct)
     {
         var deactivated = await mfaKeys.DeactivateAsync(cmd.KeyId, cmd.Id);
         if (!deactivated)

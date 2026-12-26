@@ -7,7 +7,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Services;
 using Discovery.Migrations.Migrations;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Discovery.Tests;
@@ -708,14 +708,23 @@ public class McpToolSensorToolsTests
 
     private sealed class FakeMediator : IMediator
     {
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken ct = default)
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken ct = default)
             => throw new NotSupportedException(request.GetType().Name);
 
-        public Task Send<TRequest>(TRequest request, CancellationToken ct = default) where TRequest : IRequest
-            => Task.CompletedTask;
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken ct = default) where TRequest : IRequest
+            => ValueTask.CompletedTask;
 
-        public Task<object?> Send(object request, CancellationToken ct = default)
-            => Task.FromResult<object?>(null);
+        public ValueTask<object?> Send(object request, CancellationToken ct = default)
+            => ValueTask.FromResult<object?>(null);
 
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
             IStreamRequest<TResponse> request, CancellationToken ct = default)
@@ -724,10 +733,10 @@ public class McpToolSensorToolsTests
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken ct = default)
             => throw new NotSupportedException();
 
-        public Task Publish(object notification, CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken ct = default) => ValueTask.CompletedTask;
 
-        public Task Publish<TNotification>(TNotification notification, CancellationToken ct = default)
-            where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken ct = default)
+            where TNotification : INotification => ValueTask.CompletedTask;
     }
 
     private sealed class ThrowingKnowledgeMcpTool : IKnowledgeMcpTool

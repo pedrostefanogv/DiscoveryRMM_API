@@ -4,7 +4,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AutoTicketRules;
 
@@ -44,7 +44,7 @@ public sealed class SeedDefaultAutoTicketRulesCommandHandler(
         ("AutoTicket: Defender (somente alerta)", "sensor:defender_status", AutoTicketRuleAction.AlertOnly, TicketPriority.Low),
     ];
 
-    public async Task<Result<SeedDefaultAutoTicketRulesResponse>> Handle(
+    public async ValueTask<Result<SeedDefaultAutoTicketRulesResponse>> Handle(
         SeedDefaultAutoTicketRulesCommand cmd, CancellationToken ct)
     {
         var request = cmd.Request;

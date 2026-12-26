@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Auth.Queries;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Core.Interfaces.Security;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Auth.CommandHandlers;
 
@@ -14,7 +14,7 @@ public sealed class ResetUserPasswordCommandHandler(
     IUserRepository users
 ) : IRequestHandler<ResetUserPasswordCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ResetUserPasswordCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ResetUserPasswordCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -51,7 +51,7 @@ public sealed class ChangeUserPasswordCommandHandler(
     IUserSessionRepository sessions
 ) : IRequestHandler<ChangeUserPasswordCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ChangeUserPasswordCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ChangeUserPasswordCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -90,7 +90,7 @@ public sealed class LogoutCommandHandler(
     IAuthAuditLogRepository? auditLog = null
 ) : IRequestHandler<LogoutCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(LogoutCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(LogoutCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.RefreshToken))
             return Result<VoidResult>.Failure(Error.Validation("RefreshToken", "Refresh token is required for logout"));

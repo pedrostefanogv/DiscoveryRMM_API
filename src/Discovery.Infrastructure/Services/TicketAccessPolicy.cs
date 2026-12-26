@@ -110,6 +110,7 @@ public sealed class TicketAccessPolicy : ITicketAccessPolicy
         {
             var row = await _db.ServerConfigurations
                 .AsNoTracking()
+                .OrderBy(config => config.Id)
                 .Select(config => (bool?)config.DepartmentAuthShadowMode)
                 .FirstOrDefaultAsync(ct);
 
@@ -157,6 +158,7 @@ public sealed class TicketAccessPolicy : ITicketAccessPolicy
             // Projeção mínima + AsNoTracking: uma linha singleton, custo desprezível.
             var row = _db.ServerConfigurations
                 .AsNoTracking()
+                .OrderBy(config => config.Id)
                 .Select(config => (bool?)config.DepartmentAuthShadowMode)
                 .FirstOrDefault();
 

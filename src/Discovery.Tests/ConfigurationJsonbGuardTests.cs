@@ -30,15 +30,21 @@ public class ConfigurationJsonbGuardTests
         (nameof(ServerConfiguration.BackgroundProcessingSettingsJson), new ServerConfiguration()),
         (nameof(ServerConfiguration.SensorsSettingsJson), new ServerConfiguration()),
         (nameof(ServerConfiguration.TicketAttachmentSettingsJson), new ServerConfiguration()),
+        (nameof(ServerConfiguration.TicketEmailSettingsJson), new ServerConfiguration()),
+        (nameof(ServerConfiguration.EmailInboundSettingsJson), new ServerConfiguration()),
         (nameof(ClientConfiguration.AutoTicketPolicyJson), new ClientConfiguration()),
         (nameof(ClientConfiguration.MaintenanceWindowJson), new ClientConfiguration()),
         (nameof(ClientConfiguration.McpToolPolicyJson), new ClientConfiguration()),
         (nameof(ClientConfiguration.EmailSettingsJson), new ClientConfiguration()),
         (nameof(ClientConfiguration.BackgroundProcessingSettingsJson), new ClientConfiguration()),
+        (nameof(ClientConfiguration.TicketEmailSettingsJson), new ClientConfiguration()),
+        (nameof(ClientConfiguration.EmailInboundSettingsJson), new ClientConfiguration()),
         (nameof(SiteConfiguration.AutoTicketPolicyJson), new SiteConfiguration()),
         (nameof(SiteConfiguration.MaintenanceWindowJson), new SiteConfiguration()),
         (nameof(SiteConfiguration.McpToolPolicyJson), new SiteConfiguration()),
         (nameof(SiteConfiguration.EmailSettingsJson), new SiteConfiguration()),
+        (nameof(SiteConfiguration.TicketEmailSettingsJson), new SiteConfiguration()),
+        (nameof(SiteConfiguration.EmailInboundSettingsJson), new SiteConfiguration()),
     ];
 
     private static void Set(object config, string field, string? value)

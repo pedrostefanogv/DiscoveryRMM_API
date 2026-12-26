@@ -38,7 +38,7 @@ using Discovery.Infrastructure.Cqrs.SoftwareInventory;
 using Discovery.Infrastructure.Cqrs.Support;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -588,18 +588,27 @@ public class F02TenantIsolationTests
 
     private sealed class NoopMediator : IMediator
     {
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken ct = default)
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken ct = default)
         {
             if (typeof(TResponse) == typeof(Result<SiteConfiguration>))
-                return Task.FromResult((TResponse)(object)Result<SiteConfiguration>.Success(new SiteConfiguration()));
+                return ValueTask.FromResult((TResponse)(object)Result<SiteConfiguration>.Success(new SiteConfiguration()));
             throw new NotSupportedException($"Unexpected MediatR request {typeof(TResponse).Name}");
         }
-        public Task Send<TRequest>(TRequest request, CancellationToken ct = default) where TRequest : IRequest => Task.CompletedTask;
-        public Task<object?> Send(object request, CancellationToken ct = default) => Task.FromResult<object?>(null);
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken ct = default) where TRequest : IRequest => ValueTask.CompletedTask;
+        public ValueTask<object?> Send(object request, CancellationToken ct = default) => ValueTask.FromResult<object?>(null);
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken ct = default) => throw new NotSupportedException();
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task Publish(object notification, CancellationToken ct = default) => Task.CompletedTask;
-        public Task Publish<TNotification>(TNotification notification, CancellationToken ct = default) where TNotification : INotification => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken ct = default) => ValueTask.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken ct = default) where TNotification : INotification => ValueTask.CompletedTask;
     }
 
     private sealed class StubClientRepo(params Client[] clients) : IClientRepository

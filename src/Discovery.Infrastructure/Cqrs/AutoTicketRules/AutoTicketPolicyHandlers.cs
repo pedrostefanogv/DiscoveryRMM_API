@@ -8,7 +8,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.AutoTicketRules;
@@ -20,7 +20,7 @@ namespace Discovery.Infrastructure.Cqrs.AutoTicketRules;
 public sealed class GetAutoTicketPolicyQueryHandler(
     IAutoTicketPolicyResolver resolver) : IRequestHandler<GetAutoTicketPolicyQuery, Result<AutoTicketPolicyDto>>
 {
-    public async Task<Result<AutoTicketPolicyDto>> Handle(GetAutoTicketPolicyQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutoTicketPolicyDto>> Handle(GetAutoTicketPolicyQuery q, CancellationToken ct)
     {
         var level = q.SiteId.HasValue
             ? AutoTicketPolicyLevel.Site
@@ -50,7 +50,7 @@ public sealed class SaveAutoTicketPolicyCommandHandler(
     DiscoveryDbContext db,
     IAutoTicketPolicyResolver resolver) : IRequestHandler<SaveAutoTicketPolicyCommand, Result<AutoTicketPolicyDto>>
 {
-    public async Task<Result<AutoTicketPolicyDto>> Handle(SaveAutoTicketPolicyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutoTicketPolicyDto>> Handle(SaveAutoTicketPolicyCommand cmd, CancellationToken ct)
     {
         var json = cmd.Policy.Serialize();
 

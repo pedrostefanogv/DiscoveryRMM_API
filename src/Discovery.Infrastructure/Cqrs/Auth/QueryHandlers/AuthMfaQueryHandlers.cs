@@ -4,7 +4,7 @@ using Discovery.Core.DTOs.Auth;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Auth.QueryHandlers;
@@ -16,7 +16,7 @@ public sealed class BeginFido2AssertionQueryHandler(
     ILogger<BeginFido2AssertionQueryHandler> logger
 ) : IRequestHandler<BeginFido2AssertionQuery, Result<BeginFido2AssertionResult>>
 {
-    public async Task<Result<BeginFido2AssertionResult>> Handle(BeginFido2AssertionQuery q, CancellationToken ct)
+    public async ValueTask<Result<BeginFido2AssertionResult>> Handle(BeginFido2AssertionQuery q, CancellationToken ct)
     {
         try
         {
@@ -48,7 +48,7 @@ public sealed class GetFirstAccessStatusQueryHandler(
     ILogger<GetFirstAccessStatusQueryHandler> logger
 ) : IRequestHandler<GetFirstAccessStatusQuery, Result<FirstAccessStatusDto>>
 {
-    public async Task<Result<FirstAccessStatusDto>> Handle(GetFirstAccessStatusQuery q, CancellationToken ct)
+    public async ValueTask<Result<FirstAccessStatusDto>> Handle(GetFirstAccessStatusQuery q, CancellationToken ct)
     {
         try
         {

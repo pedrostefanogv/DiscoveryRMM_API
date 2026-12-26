@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Notifications.Commands;
 using Discovery.Core.Cqrs.Notifications.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Notifications;
 
@@ -10,7 +10,7 @@ public sealed class ListNotificationsQueryHandler(
     INotificationService service
 ) : IRequestHandler<ListNotificationsQuery, Result<IReadOnlyList<NotificationDto>>>
 {
-    public async Task<Result<IReadOnlyList<NotificationDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<NotificationDto>>> Handle(
         ListNotificationsQuery q, CancellationToken ct)
     {
         var notifications = await service.GetRecentAsync(
@@ -26,7 +26,7 @@ public sealed class MarkNotificationReadCommandHandler(
     INotificationService service
 ) : IRequestHandler<MarkNotificationReadCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(MarkNotificationReadCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(MarkNotificationReadCommand cmd, CancellationToken ct)
     {
         var ok = await service.MarkAsReadAsync(cmd.Id, cmd.RecipientUserId, cmd.RecipientAgentId);
         return ok
@@ -39,7 +39,7 @@ public sealed class DeleteNotificationCommandHandler(
     INotificationService service
 ) : IRequestHandler<DeleteNotificationCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteNotificationCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteNotificationCommand cmd, CancellationToken ct)
     {
         var ok = await service.DeleteAsync(cmd.Id, cmd.RecipientUserId, cmd.RecipientAgentId);
         return ok

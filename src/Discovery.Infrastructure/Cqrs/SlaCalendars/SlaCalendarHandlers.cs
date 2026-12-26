@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.SlaCalendars.Commands;
 using Discovery.Core.Cqrs.SlaCalendars.Queries;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using System.Text.Json;
 
 namespace Discovery.Infrastructure.Cqrs.SlaCalendars;
@@ -107,7 +107,7 @@ internal static class SlaCalendarRules
 
 public sealed class ListSlaCalendarsQueryHandler(ISlaCalendarService svc) : IRequestHandler<ListSlaCalendarsQuery, Result<IReadOnlyList<SlaCalendarDto>>>
 {
-    public async Task<Result<IReadOnlyList<SlaCalendarDto>>> Handle(ListSlaCalendarsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<SlaCalendarDto>>> Handle(ListSlaCalendarsQuery q, CancellationToken ct)
     {
         var cals = await svc.GetAllAsync(q.ClientId, ct);
         var holidayCounts = await svc.GetHolidayCountsAsync(q.ClientId, ct);
@@ -122,7 +122,7 @@ public sealed class ListSlaCalendarsQueryHandler(ISlaCalendarService svc) : IReq
 
 public sealed class GetSlaCalendarByIdQueryHandler(ISlaCalendarService svc) : IRequestHandler<GetSlaCalendarByIdQuery, Result<SlaCalendarDetailDto>>
 {
-    public async Task<Result<SlaCalendarDetailDto>> Handle(GetSlaCalendarByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<SlaCalendarDetailDto>> Handle(GetSlaCalendarByIdQuery q, CancellationToken ct)
     {
         var c = await svc.GetByIdAsync(q.Id, ct);
         return c is null
@@ -141,7 +141,7 @@ public sealed class GetSlaCalendarByIdQueryHandler(ISlaCalendarService svc) : IR
 
 public sealed class CreateSlaCalendarCommandHandler(ISlaCalendarService svc, IConfigurationAuditService audit) : IRequestHandler<CreateSlaCalendarCommand, Result<SlaCalendarDto>>
 {
-    public async Task<Result<SlaCalendarDto>> Handle(CreateSlaCalendarCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SlaCalendarDto>> Handle(CreateSlaCalendarCommand cmd, CancellationToken ct)
     {
         var errors = SlaCalendarRules.Validate(cmd.Name, cmd.Timezone, cmd.WorkDayStartHour, cmd.WorkDayEndHour, cmd.WorkDaysJson);
         if (errors.Count > 0) return Result<SlaCalendarDto>.Failure(errors);
@@ -160,7 +160,7 @@ public sealed class CreateSlaCalendarCommandHandler(ISlaCalendarService svc, ICo
 
 public sealed class UpdateSlaCalendarCommandHandler(ISlaCalendarService svc, IConfigurationAuditService audit) : IRequestHandler<UpdateSlaCalendarCommand, Result<SlaCalendarDto>>
 {
-    public async Task<Result<SlaCalendarDto>> Handle(UpdateSlaCalendarCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SlaCalendarDto>> Handle(UpdateSlaCalendarCommand cmd, CancellationToken ct)
     {
         var c = await svc.GetByIdAsync(cmd.Id, ct);
         if (c is null) return Result<SlaCalendarDto>.Failure(Error.NotFound($"SlaCalendar {cmd.Id} not found"));
@@ -197,7 +197,7 @@ public sealed class UpdateSlaCalendarCommandHandler(ISlaCalendarService svc, ICo
 
 public sealed class DeleteSlaCalendarCommandHandler(ISlaCalendarService svc, IWorkflowProfileRepository workflowProfileRepo, IConfigurationAuditService audit) : IRequestHandler<DeleteSlaCalendarCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteSlaCalendarCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteSlaCalendarCommand cmd, CancellationToken ct)
     {
         // Impede deixar perfis órfãos: um calendário excluído em uso faria o SLA
         // cair silenciosamente para 24x7.
@@ -295,7 +295,7 @@ internal static class SlaCalendarHolidayRules
 
 public sealed class AddSlaCalendarHolidayCommandHandler(ISlaCalendarService svc, IConfigurationAuditService audit) : IRequestHandler<AddSlaCalendarHolidayCommand, Result<SlaCalendarHolidayDto>>
 {
-    public async Task<Result<SlaCalendarHolidayDto>> Handle(AddSlaCalendarHolidayCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SlaCalendarHolidayDto>> Handle(AddSlaCalendarHolidayCommand cmd, CancellationToken ct)
     {
         var calendar = await svc.GetByIdAsync(cmd.CalendarId, ct);
         if (calendar is null)
@@ -328,7 +328,7 @@ public sealed class AddSlaCalendarHolidayCommandHandler(ISlaCalendarService svc,
 
 public sealed class UpdateSlaCalendarHolidayCommandHandler(ISlaCalendarService svc, IConfigurationAuditService audit) : IRequestHandler<UpdateSlaCalendarHolidayCommand, Result<SlaCalendarHolidayDto>>
 {
-    public async Task<Result<SlaCalendarHolidayDto>> Handle(UpdateSlaCalendarHolidayCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SlaCalendarHolidayDto>> Handle(UpdateSlaCalendarHolidayCommand cmd, CancellationToken ct)
     {
         var calendar = await svc.GetByIdAsync(cmd.CalendarId, ct);
         if (calendar is null)
@@ -374,7 +374,7 @@ public sealed class UpdateSlaCalendarHolidayCommandHandler(ISlaCalendarService s
 
 public sealed class DeleteSlaCalendarHolidayCommandHandler(ISlaCalendarService svc, IConfigurationAuditService audit) : IRequestHandler<DeleteSlaCalendarHolidayCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteSlaCalendarHolidayCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteSlaCalendarHolidayCommand cmd, CancellationToken ct)
     {
         var calendar = await svc.GetByIdAsync(cmd.CalendarId, ct);
         if (calendar is null)

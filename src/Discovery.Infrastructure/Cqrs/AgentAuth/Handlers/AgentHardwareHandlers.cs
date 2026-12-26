@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.AgentAuth.Hardware;
 using Discovery.Core.Entities;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
 
@@ -12,7 +12,7 @@ public sealed class GetAgentHardwareQueryHandler(
     IAgentHardwareRepository hardwareRepo
 ) : IRequestHandler<GetAgentHardwareQuery, Result<AgentHardwarePayloadDto>>
 {
-    public async Task<Result<AgentHardwarePayloadDto>> Handle(GetAgentHardwareQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentHardwarePayloadDto>> Handle(GetAgentHardwareQuery q, CancellationToken ct)
     {
         var hardware = await hardwareRepo.GetByAgentIdAsync(q.AgentId);
         var components = await hardwareRepo.GetComponentsAsync(q.AgentId);
@@ -88,7 +88,7 @@ public sealed class ReportAgentHardwareCommandHandler(
         PropertyNameCaseInsensitive = true
     };
 
-    public async Task<Result<VoidResult>> Handle(ReportAgentHardwareCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ReportAgentHardwareCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)

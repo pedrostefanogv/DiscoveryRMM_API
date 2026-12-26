@@ -15,7 +15,7 @@ using Discovery.Core.ValueObjects;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Infrastructure.Services.Remote;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -39,7 +39,7 @@ public sealed class StartRemoteSessionCommandHandler(
     ITicketRepository? ticketRepo = null
 ) : IRequestHandler<StartRemoteSessionCommand, Result<RemoteSessionResponseDto>>
 {
-    public async Task<Result<RemoteSessionResponseDto>> Handle(StartRemoteSessionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RemoteSessionResponseDto>> Handle(StartRemoteSessionCommand cmd, CancellationToken ct)
     {
         // S4: Validar feature flag (bootstrap do appsettings: RemoteAccess:Enabled).
         // Continua valendo como kill switch de boot; o gate de RUNTIME logo abaixo
@@ -902,7 +902,7 @@ public sealed class StopRemoteSessionCommandHandler(
     ILogger<StopRemoteSessionCommandHandler> logger
 ) : IRequestHandler<StopRemoteSessionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(StopRemoteSessionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(StopRemoteSessionCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
@@ -956,7 +956,7 @@ public sealed class RenewRemoteSessionCommandHandler(
     INatsCredentialsService? credentialsService = null
 ) : IRequestHandler<RenewRemoteSessionCommand, Result<RemoteSessionResponseDto>>
 {
-    public async Task<Result<RemoteSessionResponseDto>> Handle(RenewRemoteSessionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RemoteSessionResponseDto>> Handle(RenewRemoteSessionCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -1032,7 +1032,7 @@ public sealed class AckFrameCommandHandler(
     ILogger<AckFrameCommandHandler> logger
 ) : IRequestHandler<AckFrameCommand, Result<VoidResult>>
 {
-    public Task<Result<VoidResult>> Handle(AckFrameCommand cmd, CancellationToken ct)
+    public ValueTask<Result<VoidResult>> Handle(AckFrameCommand cmd, CancellationToken ct)
     {
         // Registra telemetria no store local (somente observabilidade; a adaptação
         // de qualidade é conduzida pelo QualityManager no agente e não dispara
@@ -1041,7 +1041,7 @@ public sealed class AckFrameCommandHandler(
 
         logger.LogDebug("Frame ack: session {SessionId}, seq {Seq}, rtt {RttMs}ms, bw {Bw}kbps",
             cmd.SessionId, cmd.FrameSeq, cmd.RttMs, cmd.EstimatedBandwidthKbps);
-        return Task.FromResult(Result<VoidResult>.Success(VoidResult.Value));
+        return ValueTask.FromResult(Result<VoidResult>.Success(VoidResult.Value));
     }
 }
 
@@ -1053,7 +1053,7 @@ public sealed class StartRecordingCommandHandler(
     ILogger<StartRecordingCommandHandler> logger
 ) : IRequestHandler<StartRecordingCommand, Result<RecordingResponseDto>>
 {
-    public async Task<Result<RecordingResponseDto>> Handle(StartRecordingCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RecordingResponseDto>> Handle(StartRecordingCommand cmd, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(cmd.SessionId, cmd.UserId, ct);
         if (session is null)
@@ -1099,7 +1099,7 @@ public sealed class StopRecordingCommandHandler(
     ILogger<StopRecordingCommandHandler> logger
 ) : IRequestHandler<StopRecordingCommand, Result<RecordingResponseDto>>
 {
-    public async Task<Result<RecordingResponseDto>> Handle(StopRecordingCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RecordingResponseDto>> Handle(StopRecordingCommand cmd, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(cmd.SessionId, cmd.UserId, ct);
         if (session is null)
@@ -1143,7 +1143,7 @@ public sealed class ChangeRemoteSessionQualityCommandHandler(
     ILogger<ChangeRemoteSessionQualityCommandHandler> logger
 ) : IRequestHandler<ChangeRemoteSessionQualityCommand, Result<RemoteSessionResponseDto>>
 {
-    public async Task<Result<RemoteSessionResponseDto>> Handle(ChangeRemoteSessionQualityCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RemoteSessionResponseDto>> Handle(ChangeRemoteSessionQualityCommand cmd, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(cmd.SessionId, cmd.UserId, ct);
         if (session is null)
@@ -1257,7 +1257,7 @@ public sealed class ChangeRemoteSessionBandwidthCommandHandler(
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public async Task<Result<VoidResult>> Handle(ChangeRemoteSessionBandwidthCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ChangeRemoteSessionBandwidthCommand cmd, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(cmd.SessionId, cmd.UserId, ct);
         if (session is null)
@@ -1451,7 +1451,7 @@ public sealed class CreateTerminalTabCommandHandler(
     ILogger<CreateTerminalTabCommandHandler> logger
 ) : IRequestHandler<CreateTerminalTabCommand, Result<TerminalTabResponseDto>>
 {
-    public async Task<Result<TerminalTabResponseDto>> Handle(CreateTerminalTabCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TerminalTabResponseDto>> Handle(CreateTerminalTabCommand cmd, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(cmd.SessionId, cmd.UserId, ct);
         if (session is null)
@@ -1501,7 +1501,7 @@ public sealed class CloseTerminalTabCommandHandler(
     ILogger<CloseTerminalTabCommandHandler> logger
 ) : IRequestHandler<CloseTerminalTabCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(CloseTerminalTabCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(CloseTerminalTabCommand cmd, CancellationToken ct)
     {
         var session = await sessionManager.GetActiveForUserAsync(cmd.SessionId, cmd.UserId, ct);
         if (session is null)

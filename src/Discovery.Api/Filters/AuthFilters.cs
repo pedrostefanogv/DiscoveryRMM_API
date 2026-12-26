@@ -352,10 +352,13 @@ internal class RequirePermissionFilter : IAsyncActionFilter
         var controllerTypeName = context.Controller.GetType().Name;
         if (TryGetRouteGuid(routeValues, EntityIdKeys, out var entityId))
         {
-            if (controllerTypeName.EndsWith("ClientsController", StringComparison.OrdinalIgnoreCase) ||
-                controllerTypeName.EndsWith("SitesController", StringComparison.OrdinalIgnoreCase))
+            if (controllerTypeName.EndsWith("ClientsController", StringComparison.OrdinalIgnoreCase))
             {
                 return (ScopeLevel.Client, entityId, null);
+            }
+            if (controllerTypeName.EndsWith("SitesController", StringComparison.OrdinalIgnoreCase))
+            {
+                return (ScopeLevel.Site, entityId, null);
             }
         }
 

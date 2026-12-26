@@ -2,7 +2,8 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Entities;
 using Discovery.Infrastructure.Cqrs.Behaviors;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Discovery.Tests.Helpers;
+using Mediator;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -43,11 +44,9 @@ public class TransactionBehaviorTests
             db.Database.EnsureCreated();
             return db;
         });
-        services.AddMediatR(cfg =>
-        {
-            cfg.RegisterServicesFromAssemblyContaining<TransactionBehaviorTests>();
-            cfg.AddOpenBehavior(typeof(TransactionBehavior<,>));
-        });
+        services.AddTestRequestHandlersFromType(typeof(TransactionBehaviorTests));
+        services.AddScoped(typeof(IPipelineBehavior<,>), typeof(TransactionBehavior<,>));
+        services.AddScoped<IMediator, DynamicTestMediator>();
         return services.BuildServiceProvider();
     }
 
@@ -241,32 +240,32 @@ public class TransactionBehaviorTests
 
     // ── Test Commands & Handlers ──────────────────────────────────────────────
 
-    private sealed record AddClientWithoutExplicitSaveCommand(Guid Id, string Name) : ICommand<Result<Guid>>;
-    private sealed record IntermediateSaveThenFailVoidCommand(Guid SavedId, Guid TrackedId) : ICommand<Result<VoidResult>>;
-    private sealed record IntermediateSaveThenFailStringCommand(Guid SavedId, Guid TrackedId) : ICommand<Result<string>>;
-    private sealed record IntermediateSaveThenThrowCommand(Guid SavedId) : ICommand<Result<VoidResult>>;
+    private sealed record AddClientWithoutExplicitSaveCommand(Guid Id, string Name) : Discovery.Core.Cqrs.ICommand<Result<Guid>>;
+    private sealed record IntermediateSaveThenFailVoidCommand(Guid SavedId, Guid TrackedId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    private sealed record IntermediateSaveThenFailStringCommand(Guid SavedId, Guid TrackedId) : Discovery.Core.Cqrs.ICommand<Result<string>>;
+    private sealed record IntermediateSaveThenThrowCommand(Guid SavedId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
     private sealed record NestedTransactionInfo(Guid OuterTransactionId, Guid InnerTransactionId);
-    private sealed record OuterSuccessWithNestedCommand(Guid OuterId, Guid InnerId) : ICommand<Result<NestedTransactionInfo>>;
-    private sealed record InnerSaveClientCommand(Guid Id, string Name, bool ShouldFail) : ICommand<Result<Guid>>;
-    private sealed record OuterBulkWithFailingInnerCommand(Guid OuterId, Guid InnerSuccessId, Guid InnerFailId) : ICommand<Result<VoidResult>>;
-    private sealed record InnerMutateAndSaveThenFailCommand(Guid SeedId, Guid InnerId) : ICommand<Result<VoidResult>>;
-    private sealed record OuterSwallowsInnerFailureCommand(Guid SeedId, Guid OuterId, Guid InnerId) : ICommand<Result<VoidResult>>;
-    private sealed record BrokenTxTransientFailThenSucceedCommand(Guid Attempt1Id, Guid Attempt2Id) : ICommand<Result<Guid>>;
+    private sealed record OuterSuccessWithNestedCommand(Guid OuterId, Guid InnerId) : Discovery.Core.Cqrs.ICommand<Result<NestedTransactionInfo>>;
+    private sealed record InnerSaveClientCommand(Guid Id, string Name, bool ShouldFail) : Discovery.Core.Cqrs.ICommand<Result<Guid>>;
+    private sealed record OuterBulkWithFailingInnerCommand(Guid OuterId, Guid InnerSuccessId, Guid InnerFailId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    private sealed record InnerMutateAndSaveThenFailCommand(Guid SeedId, Guid InnerId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    private sealed record OuterSwallowsInnerFailureCommand(Guid SeedId, Guid OuterId, Guid InnerId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    private sealed record BrokenTxTransientFailThenSucceedCommand(Guid Attempt1Id, Guid Attempt2Id) : Discovery.Core.Cqrs.ICommand<Result<Guid>>;
 
     private sealed class AddClientWithoutExplicitSaveHandler(DiscoveryDbContext db)
         : IRequestHandler<AddClientWithoutExplicitSaveCommand, Result<Guid>>
     {
-        public Task<Result<Guid>> Handle(AddClientWithoutExplicitSaveCommand request, CancellationToken ct)
+        public ValueTask<Result<Guid>> Handle(AddClientWithoutExplicitSaveCommand request, CancellationToken ct)
         {
             db.Clients.Add(new Client { Id = request.Id, Name = request.Name, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
-            return Task.FromResult(Result<Guid>.Success(request.Id));
+            return ValueTask.FromResult(Result<Guid>.Success(request.Id));
         }
     }
 
     private sealed class IntermediateSaveThenFailVoidHandler(DiscoveryDbContext db)
         : IRequestHandler<IntermediateSaveThenFailVoidCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(IntermediateSaveThenFailVoidCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(IntermediateSaveThenFailVoidCommand request, CancellationToken ct)
         {
             db.Clients.Add(new Client { Id = request.SavedId, Name = "IntermediateSaved", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
             await db.SaveChangesAsync(ct);
@@ -279,7 +278,7 @@ public class TransactionBehaviorTests
     private sealed class IntermediateSaveThenFailStringHandler(DiscoveryDbContext db)
         : IRequestHandler<IntermediateSaveThenFailStringCommand, Result<string>>
     {
-        public async Task<Result<string>> Handle(IntermediateSaveThenFailStringCommand request, CancellationToken ct)
+        public async ValueTask<Result<string>> Handle(IntermediateSaveThenFailStringCommand request, CancellationToken ct)
         {
             db.Clients.Add(new Client { Id = request.SavedId, Name = "StrSaved", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
             await db.SaveChangesAsync(ct);
@@ -292,7 +291,7 @@ public class TransactionBehaviorTests
     private sealed class IntermediateSaveThenThrowHandler(DiscoveryDbContext db)
         : IRequestHandler<IntermediateSaveThenThrowCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(IntermediateSaveThenThrowCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(IntermediateSaveThenThrowCommand request, CancellationToken ct)
         {
             db.Clients.Add(new Client { Id = request.SavedId, Name = "Thrown", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
             await db.SaveChangesAsync(ct);
@@ -303,7 +302,7 @@ public class TransactionBehaviorTests
     private sealed class InnerSaveClientHandler(DiscoveryDbContext db)
         : IRequestHandler<InnerSaveClientCommand, Result<Guid>>
     {
-        public async Task<Result<Guid>> Handle(InnerSaveClientCommand request, CancellationToken ct)
+        public async ValueTask<Result<Guid>> Handle(InnerSaveClientCommand request, CancellationToken ct)
         {
             var txId = db.Database.CurrentTransaction?.TransactionId ?? Guid.Empty;
             if (request.ShouldFail)
@@ -318,7 +317,7 @@ public class TransactionBehaviorTests
     private sealed class OuterSuccessWithNestedHandler(DiscoveryDbContext db, IMediator mediator)
         : IRequestHandler<OuterSuccessWithNestedCommand, Result<NestedTransactionInfo>>
     {
-        public async Task<Result<NestedTransactionInfo>> Handle(OuterSuccessWithNestedCommand request, CancellationToken ct)
+        public async ValueTask<Result<NestedTransactionInfo>> Handle(OuterSuccessWithNestedCommand request, CancellationToken ct)
         {
             var outerTxId = db.Database.CurrentTransaction?.TransactionId ?? Guid.Empty;
             db.Clients.Add(new Client { Id = request.OuterId, Name = "Outer", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
@@ -334,7 +333,7 @@ public class TransactionBehaviorTests
     private sealed class OuterBulkWithFailingInnerHandler(DiscoveryDbContext db, IMediator mediator)
         : IRequestHandler<OuterBulkWithFailingInnerCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(OuterBulkWithFailingInnerCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(OuterBulkWithFailingInnerCommand request, CancellationToken ct)
         {
             db.Clients.Add(new Client { Id = request.OuterId, Name = "OuterBulk", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
             await db.SaveChangesAsync(ct);
@@ -354,7 +353,7 @@ public class TransactionBehaviorTests
     private sealed class InnerMutateAndSaveThenFailHandler(DiscoveryDbContext db)
         : IRequestHandler<InnerMutateAndSaveThenFailCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(InnerMutateAndSaveThenFailCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(InnerMutateAndSaveThenFailCommand request, CancellationToken ct)
         {
             await db.Clients
                 .Where(c => c.Id == request.SeedId)
@@ -370,7 +369,7 @@ public class TransactionBehaviorTests
     private sealed class OuterSwallowsInnerFailureHandler(DiscoveryDbContext db, IMediator mediator)
         : IRequestHandler<OuterSwallowsInnerFailureCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(OuterSwallowsInnerFailureCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(OuterSwallowsInnerFailureCommand request, CancellationToken ct)
         {
             // Keep outerId pending (unsaved) across the nested SaveChangesAsync()+rollback to verify pre-existing pending state is preserved.
             db.Clients.Add(new Client { Id = request.OuterId, Name = "OuterCommitted", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
@@ -385,7 +384,7 @@ public class TransactionBehaviorTests
     private sealed class BrokenTxTransientFailThenSucceedHandler(DiscoveryDbContext db, RetryTestState state)
         : IRequestHandler<BrokenTxTransientFailThenSucceedCommand, Result<Guid>>
     {
-        public async Task<Result<Guid>> Handle(BrokenTxTransientFailThenSucceedCommand request, CancellationToken ct)
+        public async ValueTask<Result<Guid>> Handle(BrokenTxTransientFailThenSucceedCommand request, CancellationToken ct)
         {
             state.TrackerCountsAtAttemptStart.Add(db.ChangeTracker.Entries().Count());
             state.Attempts++;

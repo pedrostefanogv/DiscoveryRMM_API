@@ -7,7 +7,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Sites;
 
@@ -15,7 +15,7 @@ public sealed class GetSitesByClientQueryHandler(
     ISiteRepository repo
 ) : IRequestHandler<GetSitesByClientQuery, Result<IReadOnlyList<Site>>>
 {
-    public async Task<Result<IReadOnlyList<Site>>> Handle(GetSitesByClientQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<Site>>> Handle(GetSitesByClientQuery q, CancellationToken ct)
     {
         var sites = await repo.GetByClientIdAsync(q.ClientId, q.IncludeInactive);
         return Result<IReadOnlyList<Site>>.Success(sites.ToList());
@@ -29,7 +29,7 @@ public sealed class GetAllSitesQueryHandler(
     ISiteAgentCountService agentCountService
 ) : IRequestHandler<GetAllSitesQuery, Result<IReadOnlyList<SiteWithClientDto>>>
 {
-    public async Task<Result<IReadOnlyList<SiteWithClientDto>>> Handle(GetAllSitesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<SiteWithClientDto>>> Handle(GetAllSitesQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Sites, ActionType.View);
 
@@ -93,7 +93,7 @@ public sealed class GetSiteByIdQueryHandler(
     ISiteRepository repo
 ) : IRequestHandler<GetSiteByIdQuery, Result<Site>>
 {
-    public async Task<Result<Site>> Handle(GetSiteByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<Site>> Handle(GetSiteByIdQuery q, CancellationToken ct)
     {
         var site = await repo.GetByIdAsync(q.SiteId);
         if (site is null || site.ClientId != q.ClientId)
@@ -106,7 +106,7 @@ public sealed class CreateSiteCommandHandler(
     ISiteRepository repo
 ) : IRequestHandler<CreateSiteCommand, Result<Site>>
 {
-    public async Task<Result<Site>> Handle(CreateSiteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Site>> Handle(CreateSiteCommand cmd, CancellationToken ct)
     {
         var site = new Site { ClientId = cmd.ClientId, Name = cmd.Name, Notes = cmd.Notes };
         var created = await repo.CreateAsync(site);
@@ -118,7 +118,7 @@ public sealed class UpdateSiteCommandHandler(
     ISiteRepository repo
 ) : IRequestHandler<UpdateSiteCommand, Result<Site>>
 {
-    public async Task<Result<Site>> Handle(UpdateSiteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Site>> Handle(UpdateSiteCommand cmd, CancellationToken ct)
     {
         var site = await repo.GetByIdAsync(cmd.SiteId);
         if (site is null || site.ClientId != cmd.ClientId)
@@ -136,7 +136,7 @@ public sealed class DeleteSiteCommandHandler(
     ISiteRepository repo
 ) : IRequestHandler<DeleteSiteCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteSiteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteSiteCommand cmd, CancellationToken ct)
     {
         var site = await repo.GetByIdAsync(cmd.SiteId);
         if (site is null || site.ClientId != cmd.ClientId)
@@ -151,7 +151,7 @@ public sealed class GetSiteCustomFieldsQueryHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<GetSiteCustomFieldsQuery, Result<IReadOnlyList<object>>>
 {
-    public async Task<Result<IReadOnlyList<object>>> Handle(GetSiteCustomFieldsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<object>>> Handle(GetSiteCustomFieldsQuery q, CancellationToken ct)
     {
         var site = await repo.GetByIdAsync(q.SiteId);
         if (site is null || site.ClientId != q.ClientId)
@@ -167,7 +167,7 @@ public sealed class GetSiteCustomFieldSchemaQueryHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<GetSiteCustomFieldSchemaQuery, Result<IReadOnlyList<CustomFieldSchemaItemDto>>>
 {
-    public async Task<Result<IReadOnlyList<CustomFieldSchemaItemDto>>> Handle(GetSiteCustomFieldSchemaQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<CustomFieldSchemaItemDto>>> Handle(GetSiteCustomFieldSchemaQuery q, CancellationToken ct)
     {
         var site = await repo.GetByIdAsync(q.SiteId);
         if (site is null || site.ClientId != q.ClientId)
@@ -190,7 +190,7 @@ public sealed class UpsertSiteCustomFieldCommandHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<UpsertSiteCustomFieldCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(UpsertSiteCustomFieldCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(UpsertSiteCustomFieldCommand cmd, CancellationToken ct)
     {
         var site = await repo.GetByIdAsync(cmd.SiteId);
         if (site is null || site.ClientId != cmd.ClientId)

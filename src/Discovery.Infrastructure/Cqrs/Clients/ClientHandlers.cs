@@ -8,7 +8,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Clients;
 
@@ -17,7 +17,7 @@ public sealed class GetAllClientsQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAllClientsQuery, Result<IReadOnlyList<Client>>>
 {
-    public async Task<Result<IReadOnlyList<Client>>> Handle(GetAllClientsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<Client>>> Handle(GetAllClientsQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Clients, ActionType.View);
         List<Client> clients;
@@ -41,7 +41,7 @@ public sealed class GetClientByIdQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetClientByIdQuery, Result<Client>>
 {
-    public async Task<Result<Client>> Handle(GetClientByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<Client>> Handle(GetClientByIdQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Clients, ActionType.View);
         if (!scope.HasGlobalAccess && !scope.AllowedClientIds.Contains(q.Id))
@@ -58,7 +58,7 @@ public sealed class CreateClientCommandHandler(
     IClientRepository repo
 ) : IRequestHandler<CreateClientCommand, Result<Client>>
 {
-    public async Task<Result<Client>> Handle(CreateClientCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Client>> Handle(CreateClientCommand cmd, CancellationToken ct)
     {
         // Validação antes de qualquer escrita: um nome vazio/ausente não cria
         // linha nenhuma e responde 400 em vez de persistir um cliente sem nome.
@@ -76,7 +76,7 @@ public sealed class UpdateClientCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<UpdateClientCommand, Result<Client>>
 {
-    public async Task<Result<Client>> Handle(UpdateClientCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Client>> Handle(UpdateClientCommand cmd, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Clients, ActionType.Edit);
         if (!TenantScopePolicy.Allows(scope, cmd.Id, Guid.Empty))
@@ -99,7 +99,7 @@ public sealed class DeleteClientCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<DeleteClientCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteClientCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteClientCommand cmd, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Clients, ActionType.Delete);
         if (!TenantScopePolicy.Allows(scope, cmd.Id, Guid.Empty))
@@ -116,7 +116,7 @@ public sealed class GetClientCustomFieldsQueryHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<GetClientCustomFieldsQuery, Result<IReadOnlyList<object>>>
 {
-    public async Task<Result<IReadOnlyList<object>>> Handle(GetClientCustomFieldsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<object>>> Handle(GetClientCustomFieldsQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Clients, ActionType.View);
         if (!TenantScopePolicy.Allows(scope, q.ClientId, Guid.Empty))
@@ -137,7 +137,7 @@ public sealed class GetClientCustomFieldSchemaQueryHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<GetClientCustomFieldSchemaQuery, Result<IReadOnlyList<CustomFieldSchemaItemDto>>>
 {
-    public async Task<Result<IReadOnlyList<CustomFieldSchemaItemDto>>> Handle(GetClientCustomFieldSchemaQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<CustomFieldSchemaItemDto>>> Handle(GetClientCustomFieldSchemaQuery q, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Clients, ActionType.View);
         if (!TenantScopePolicy.Allows(scope, q.ClientId, Guid.Empty))
@@ -165,7 +165,7 @@ public sealed class UpsertClientCustomFieldCommandHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<UpsertClientCustomFieldCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(UpsertClientCustomFieldCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(UpsertClientCustomFieldCommand cmd, CancellationToken ct)
     {
         var scope = await scopeContext.GetAccessAsync(ResourceType.Clients, ActionType.Edit);
         if (!TenantScopePolicy.Allows(scope, cmd.ClientId, Guid.Empty))

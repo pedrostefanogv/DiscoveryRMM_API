@@ -1,6 +1,6 @@
 using Discovery.Core.Cqrs.AgentInstall.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

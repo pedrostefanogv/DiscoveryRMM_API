@@ -8,7 +8,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -29,7 +29,7 @@ public sealed class StartRemoteDebugCommandHandler(
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public async Task<Result<RemoteDebugResponseDto>> Handle(StartRemoteDebugCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RemoteDebugResponseDto>> Handle(StartRemoteDebugCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<RemoteDebugResponseDto>.Failure(Error.NotFound("Agent not found."));
@@ -110,7 +110,7 @@ public sealed class StopRemoteDebugCommandHandler(
     SpecialCommandPayloadValidator payloadValidator
 ) : IRequestHandler<StopRemoteDebugCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(StopRemoteDebugCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(StopRemoteDebugCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
@@ -152,7 +152,7 @@ public sealed class RenewRemoteDebugCommandHandler(
     ILogger<RenewRemoteDebugCommandHandler> logger
 ) : IRequestHandler<RenewRemoteDebugCommand, Result<RemoteDebugRenewalDto>>
 {
-    public Task<Result<RemoteDebugRenewalDto>> Handle(RenewRemoteDebugCommand cmd, CancellationToken ct)
+    public ValueTask<Result<RemoteDebugRenewalDto>> Handle(RenewRemoteDebugCommand cmd, CancellationToken ct)
     {
         var renewed = sessionManager.TryRenewSession(cmd.SessionId, cmd.UserId, out var session);
 
@@ -165,12 +165,12 @@ public sealed class RenewRemoteDebugCommandHandler(
             logger.LogWarning(
                 "[remote-debug] renew de sessao desconhecida: sessionId={SessionId} agentId={AgentId} userId={UserId} — estado em memoria (API reiniciada ou outra replica?)",
                 cmd.SessionId, cmd.AgentId, cmd.UserId);
-            return Task.FromResult(Result<RemoteDebugRenewalDto>.Failure(
+            return ValueTask.FromResult(Result<RemoteDebugRenewalDto>.Failure(
                 Error.NotFound("Remote debug session not found.")));
         }
 
         if (session.AgentId != cmd.AgentId)
-            return Task.FromResult(Result<RemoteDebugRenewalDto>.Failure(
+            return ValueTask.FromResult(Result<RemoteDebugRenewalDto>.Failure(
                 Error.Validation("AgentId", "Session does not belong to this agent.")));
 
         var maxExpiresAtUtc = session.MaxExpiresAtUtc == DateTime.MaxValue ? (DateTime?)null : session.MaxExpiresAtUtc;
@@ -179,7 +179,7 @@ public sealed class RenewRemoteDebugCommandHandler(
         // com SessionActive=false para o viewer encerrar de imediato. Devolver
         // erro HTTP fazia o keepalive falhar em loop silencioso e o console
         // nunca marcava EXPIRADO.
-        return Task.FromResult(Result<RemoteDebugRenewalDto>.Success(new RemoteDebugRenewalDto(
+        return ValueTask.FromResult(Result<RemoteDebugRenewalDto>.Success(new RemoteDebugRenewalDto(
             session.SessionId,
             session.ExpiresAtUtc,
             maxExpiresAtUtc,
@@ -208,7 +208,7 @@ public sealed class SetRemoteDebugLogLevelCommandHandler(
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public async Task<Result<RemoteDebugLevelDto>> Handle(SetRemoteDebugLogLevelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RemoteDebugLevelDto>> Handle(SetRemoteDebugLogLevelCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<RemoteDebugLevelDto>.Failure(Error.NotFound("Agent not found."));

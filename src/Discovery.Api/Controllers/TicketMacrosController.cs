@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Support.Macros;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 

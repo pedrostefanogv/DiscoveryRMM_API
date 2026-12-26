@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.Tickets.Chat.Commands;
 using Discovery.Core.Cqrs.Tickets.Chat.Dtos;
 using Discovery.Core.Cqrs.Tickets.Chat.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

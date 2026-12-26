@@ -84,7 +84,7 @@ public class AutomationExecutionCallbackOrderingTests
             RequestOf("""{"TaskId":"01a136e4-0884-75c6-853b-f08b2d70208c","SourceType":"ForceSync","MetadataJson":"{\"stage\":\"ack\"}"}"""),
             "corr-ack");
 
-        return new AckAutomationExecutionHandler(repo).Handle(cmd, CancellationToken.None);
+        return new AckAutomationExecutionHandler(repo).Handle(cmd, CancellationToken.None).AsTask();
     }
 
     private static Task Result(RecordingReportRepo repo, string sourceType = "ForceSync", bool success = true)
@@ -95,7 +95,7 @@ public class AutomationExecutionCallbackOrderingTests
                 $$"""{"TaskId":"01a136e4-0884-75c6-853b-f08b2d70208c","SourceType":"{{sourceType}}","Success":{{(success ? "true" : "false")}},"ExitCode":0,"MetadataJson":"{\"stage\":\"result\"}"}"""),
             "corr-result");
 
-        return new CompleteAutomationExecutionHandler(repo).Handle(cmd, CancellationToken.None);
+        return new CompleteAutomationExecutionHandler(repo).Handle(cmd, CancellationToken.None).AsTask();
     }
 
     private static JsonElement RequestOf(string requestJson)

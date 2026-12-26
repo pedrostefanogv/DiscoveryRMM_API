@@ -17,7 +17,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Configuration;
 
 namespace Discovery.Infrastructure.Cqrs.Configurations;
@@ -27,14 +27,14 @@ namespace Discovery.Infrastructure.Cqrs.Configurations;
 public sealed class GetServerConfigQueryHandler(IConfigurationService config)
     : IRequestHandler<GetServerConfigQuery, Result<ServerConfiguration>>
 {
-    public async Task<Result<ServerConfiguration>> Handle(GetServerConfigQuery q, CancellationToken ct)
+    public async ValueTask<Result<ServerConfiguration>> Handle(GetServerConfigQuery q, CancellationToken ct)
         => Result<ServerConfiguration>.Success(await config.GetServerConfigAsync());
 }
 
 public sealed class GetClientConfigQueryHandler(IConfigurationService config)
     : IRequestHandler<GetClientConfigQuery, Result<ClientConfiguration>>
 {
-    public async Task<Result<ClientConfiguration>> Handle(GetClientConfigQuery q, CancellationToken ct)
+    public async ValueTask<Result<ClientConfiguration>> Handle(GetClientConfigQuery q, CancellationToken ct)
     {
         var c = await config.GetClientConfigAsync(q.ClientId);
         return c is null
@@ -46,7 +46,7 @@ public sealed class GetClientConfigQueryHandler(IConfigurationService config)
 public sealed class GetSiteConfigQueryHandler(IConfigurationService config)
     : IRequestHandler<GetSiteConfigQuery, Result<SiteConfiguration>>
 {
-    public async Task<Result<SiteConfiguration>> Handle(GetSiteConfigQuery q, CancellationToken ct)
+    public async ValueTask<Result<SiteConfiguration>> Handle(GetSiteConfigQuery q, CancellationToken ct)
     {
         var c = await config.GetSiteConfigAsync(q.SiteId);
         return c is null
@@ -58,14 +58,14 @@ public sealed class GetSiteConfigQueryHandler(IConfigurationService config)
 public sealed class GetAiCredentialsQueryHandler(IAiProviderCredentialRepository repo)
     : IRequestHandler<GetAiCredentialsQuery, Result<IReadOnlyList<AiProviderCredential>>>
 {
-    public async Task<Result<IReadOnlyList<AiProviderCredential>>> Handle(GetAiCredentialsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AiProviderCredential>>> Handle(GetAiCredentialsQuery q, CancellationToken ct)
         => Result<IReadOnlyList<AiProviderCredential>>.Success(await repo.GetAllAsync(ct));
 }
 
 public sealed class GetAiModelsQueryHandler(IAiModelCatalogService catalog)
     : IRequestHandler<GetAiModelsQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAiModelsQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAiModelsQuery q, CancellationToken ct)
     {
         var models = await catalog.ListModelsAsync(q.ClientId, q.SiteId, new AiModelSearchRequest { Search = q.Search }, ct);
         return Result<object>.Success(models!);
@@ -77,7 +77,7 @@ public sealed class GetAiModelsQueryHandler(IAiModelCatalogService catalog)
 public sealed class PatchServerConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<PatchServerConfigCommand, Result<ServerConfiguration>>
 {
-    public async Task<Result<ServerConfiguration>> Handle(PatchServerConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ServerConfiguration>> Handle(PatchServerConfigCommand cmd, CancellationToken ct)
     {
         var windowErrors = MaintenanceWindowJsonValidator.ValidatePatch(cmd.Updates);
         if (windowErrors.Count > 0)
@@ -94,14 +94,14 @@ public sealed class PatchServerConfigCommandHandler(IConfigurationService config
 public sealed class ResetServerConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<ResetServerConfigCommand, Result<ServerConfiguration>>
 {
-    public async Task<Result<ServerConfiguration>> Handle(ResetServerConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ServerConfiguration>> Handle(ResetServerConfigCommand cmd, CancellationToken ct)
         => Result<ServerConfiguration>.Success(await config.ResetServerAsync(cmd.ChangedBy));
 }
 
 public sealed class PatchNatsConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<PatchNatsConfigCommand, Result<ServerConfiguration>>
 {
-    public async Task<Result<ServerConfiguration>> Handle(PatchNatsConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ServerConfiguration>> Handle(PatchNatsConfigCommand cmd, CancellationToken ct)
     {
         var windowErrors = MaintenanceWindowJsonValidator.ValidatePatch(cmd.Updates);
         if (windowErrors.Count > 0)
@@ -114,7 +114,7 @@ public sealed class PatchNatsConfigCommandHandler(IConfigurationService config)
 public sealed class UpdateClientConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<UpdateClientConfigCommand, Result<ClientConfiguration>>
 {
-    public async Task<Result<ClientConfiguration>> Handle(UpdateClientConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ClientConfiguration>> Handle(UpdateClientConfigCommand cmd, CancellationToken ct)
     {
         var windowErrors = MaintenanceWindowJsonValidator.ValidateConfiguration(cmd.Config);
         if (windowErrors.Count > 0)
@@ -127,7 +127,7 @@ public sealed class UpdateClientConfigCommandHandler(IConfigurationService confi
 public sealed class PatchClientConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<PatchClientConfigCommand, Result<ClientConfiguration>>
 {
-    public async Task<Result<ClientConfiguration>> Handle(PatchClientConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ClientConfiguration>> Handle(PatchClientConfigCommand cmd, CancellationToken ct)
     {
         var windowErrors = MaintenanceWindowJsonValidator.ValidatePatch(cmd.Updates);
         if (windowErrors.Count > 0)
@@ -140,7 +140,7 @@ public sealed class PatchClientConfigCommandHandler(IConfigurationService config
 public sealed class DeleteClientConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<DeleteClientConfigCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteClientConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteClientConfigCommand cmd, CancellationToken ct)
     {
         await config.DeleteClientConfigAsync(cmd.ClientId);
         return Result<VoidResult>.Success(VoidResult.Value);
@@ -150,7 +150,7 @@ public sealed class DeleteClientConfigCommandHandler(IConfigurationService confi
 public sealed class UpdateSiteConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<UpdateSiteConfigCommand, Result<SiteConfiguration>>
 {
-    public async Task<Result<SiteConfiguration>> Handle(UpdateSiteConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SiteConfiguration>> Handle(UpdateSiteConfigCommand cmd, CancellationToken ct)
     {
         var windowErrors = MaintenanceWindowJsonValidator.ValidateConfiguration(cmd.Config);
         if (windowErrors.Count > 0)
@@ -163,7 +163,7 @@ public sealed class UpdateSiteConfigCommandHandler(IConfigurationService config)
 public sealed class PatchSiteConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<PatchSiteConfigCommand, Result<SiteConfiguration>>
 {
-    public async Task<Result<SiteConfiguration>> Handle(PatchSiteConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SiteConfiguration>> Handle(PatchSiteConfigCommand cmd, CancellationToken ct)
     {
         var windowErrors = MaintenanceWindowJsonValidator.ValidatePatch(cmd.Updates);
         if (windowErrors.Count > 0)
@@ -176,7 +176,7 @@ public sealed class PatchSiteConfigCommandHandler(IConfigurationService config)
 public sealed class DeleteSiteConfigCommandHandler(IConfigurationService config)
     : IRequestHandler<DeleteSiteConfigCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteSiteConfigCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteSiteConfigCommand cmd, CancellationToken ct)
     {
         await config.DeleteSiteConfigAsync(cmd.SiteId);
         return Result<VoidResult>.Success(VoidResult.Value);
@@ -186,14 +186,14 @@ public sealed class DeleteSiteConfigCommandHandler(IConfigurationService config)
 public sealed class CreateAiCredentialCommandHandler(IAiProviderCredentialRepository repo)
     : IRequestHandler<CreateAiCredentialCommand, Result<AiProviderCredential>>
 {
-    public async Task<Result<AiProviderCredential>> Handle(CreateAiCredentialCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AiProviderCredential>> Handle(CreateAiCredentialCommand cmd, CancellationToken ct)
         => Result<AiProviderCredential>.Success(await repo.CreateAsync(cmd.Credential, ct));
 }
 
 public sealed class DeleteAiCredentialCommandHandler(IAiProviderCredentialRepository repo)
     : IRequestHandler<DeleteAiCredentialCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteAiCredentialCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteAiCredentialCommand cmd, CancellationToken ct)
     {
         await repo.DeleteAsync(cmd.CredentialId, ct);
         return Result<VoidResult>.Success(VoidResult.Value);
@@ -205,7 +205,7 @@ public sealed class TestObjectStorageCommandHandler(
     Services.ObjectStorage.ObjectStorageHealthService? healthService = null)
     : IRequestHandler<TestObjectStorageCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(TestObjectStorageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(TestObjectStorageCommand cmd, CancellationToken ct)
     {
         if (cmd.Draft is not null)
             return Result<object>.Success(await factory.TestDraftConnectionAsync(cmd.Draft, ct));
@@ -222,7 +222,7 @@ public sealed class TestNatsConnectionCommandHandler(
     IConfiguration configuration)
     : IRequestHandler<TestNatsConnectionCommand, Result<NatsConnectionTestResult>>
 {
-    public async Task<Result<NatsConnectionTestResult>> Handle(TestNatsConnectionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<NatsConnectionTestResult>> Handle(TestNatsConnectionCommand cmd, CancellationToken ct)
     {
         // Sem credenciais explícitas, testa com as do servidor: é o cenário da
         // tela ("testar o NATS configurado") e o NATS de produção usa auth callout,
@@ -244,7 +244,7 @@ public sealed class TestNatsConnectionCommandHandler(
 public sealed class GetSiteEffectiveConfigQueryHandler(IConfigurationResolver resolver)
     : IRequestHandler<GetSiteEffectiveConfigQuery, Result<ResolvedConfiguration>>
 {
-    public async Task<Result<ResolvedConfiguration>> Handle(GetSiteEffectiveConfigQuery q, CancellationToken ct)
+    public async ValueTask<Result<ResolvedConfiguration>> Handle(GetSiteEffectiveConfigQuery q, CancellationToken ct)
     {
         var resolved = await resolver.ResolveForSiteAsync(q.SiteId);
         return Result<ResolvedConfiguration>.Success(resolved);
@@ -254,7 +254,7 @@ public sealed class GetSiteEffectiveConfigQueryHandler(IConfigurationResolver re
 public sealed class GetTicketAttachmentSettingsQueryHandler(IConfigurationService config)
     : IRequestHandler<GetTicketAttachmentSettingsQuery, Result<TicketAttachmentSettings>>
 {
-    public async Task<Result<TicketAttachmentSettings>> Handle(GetTicketAttachmentSettingsQuery q, CancellationToken ct)
+    public async ValueTask<Result<TicketAttachmentSettings>> Handle(GetTicketAttachmentSettingsQuery q, CancellationToken ct)
     {
         var server = await config.GetServerConfigAsync();
         // Config efetiva: JSON (fonte nova) com fallback às colunas legadas.
@@ -266,7 +266,7 @@ public sealed class GetTicketAttachmentSettingsQueryHandler(IConfigurationServic
 public sealed class GetCommentAttachmentSettingsQueryHandler(IConfigurationService config)
     : IRequestHandler<GetCommentAttachmentSettingsQuery, Result<TicketAttachmentSettings>>
 {
-    public async Task<Result<TicketAttachmentSettings>> Handle(GetCommentAttachmentSettingsQuery q, CancellationToken ct)
+    public async ValueTask<Result<TicketAttachmentSettings>> Handle(GetCommentAttachmentSettingsQuery q, CancellationToken ct)
     {
         var server = await config.GetServerConfigAsync();
 
@@ -282,7 +282,7 @@ public sealed class GetCommentAttachmentSettingsQueryHandler(IConfigurationServi
 public sealed class UpdateTicketAttachmentSettingsCommandHandler(IConfigurationService config)
     : IRequestHandler<UpdateTicketAttachmentSettingsCommand, Result<ServerConfiguration>>
 {
-    public async Task<Result<ServerConfiguration>> Handle(UpdateTicketAttachmentSettingsCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ServerConfiguration>> Handle(UpdateTicketAttachmentSettingsCommand cmd, CancellationToken ct)
     {
         var errors = cmd.Settings.Validate();
         if (errors.Length > 0)
@@ -313,7 +313,7 @@ public sealed class UpdateTicketAttachmentSettingsCommandHandler(IConfigurationS
 public sealed class GetClientEffectiveConfigQueryHandler(IConfigurationResolver resolver)
     : IRequestHandler<GetClientEffectiveConfigQuery, Result<ResolvedConfiguration>>
 {
-    public async Task<Result<ResolvedConfiguration>> Handle(GetClientEffectiveConfigQuery q, CancellationToken ct)
+    public async ValueTask<Result<ResolvedConfiguration>> Handle(GetClientEffectiveConfigQuery q, CancellationToken ct)
         => Result<ResolvedConfiguration>.Success(await resolver.ResolveForClientAsync(q.ClientId));
 }
 
@@ -332,7 +332,7 @@ public sealed class GetConfigurationMetadataQueryHandler(
         "Id", "Version", "CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy"
     };
 
-    public async Task<Result<ConfigurationMetadataResult>> Handle(
+    public async ValueTask<Result<ConfigurationMetadataResult>> Handle(
         GetConfigurationMetadataQuery q,
         CancellationToken ct)
     {
@@ -462,7 +462,7 @@ public sealed class GetServerLocksImpactQueryHandler(
     ISiteConfigurationRepository siteRepo)
     : IRequestHandler<GetServerLocksImpactQuery, Result<ConfigurationLockImpact>>
 {
-    public async Task<Result<ConfigurationLockImpact>> Handle(
+    public async ValueTask<Result<ConfigurationLockImpact>> Handle(
         GetServerLocksImpactQuery q,
         CancellationToken ct)
     {
@@ -531,7 +531,7 @@ public sealed class ExportServerConfigurationQueryHandler(IConfigurationService 
         "objectStorageSecretKeyConfigured", "aiApiKeyConfigured"
     };
 
-    public async Task<Result<ServerConfigurationExport>> Handle(
+    public async ValueTask<Result<ServerConfigurationExport>> Handle(
         ExportServerConfigurationQuery q,
         CancellationToken ct)
     {
@@ -588,7 +588,7 @@ public sealed class ImportServerConfigurationCommandHandler(IConfigurationServic
         "AutoUpdateSettingsJson",
     };
 
-    public async Task<Result<ServerConfigurationImportResult>> Handle(
+    public async ValueTask<Result<ServerConfigurationImportResult>> Handle(
         ImportServerConfigurationCommand cmd,
         CancellationToken ct)
     {
@@ -649,7 +649,7 @@ public sealed class TestStoredAiKeyCommandHandler(
     IEmbeddingProvider embeddingProvider)
     : IRequestHandler<TestStoredAiKeyCommand, Result<StoredAiKeyTestResult>>
 {
-    public async Task<Result<StoredAiKeyTestResult>> Handle(
+    public async ValueTask<Result<StoredAiKeyTestResult>> Handle(
         TestStoredAiKeyCommand cmd,
         CancellationToken ct)
     {

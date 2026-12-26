@@ -6,7 +6,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -16,7 +16,7 @@ public sealed class SendSiteFanoutCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<SendSiteFanoutCommand, Result<FanoutResponseDto>>
 {
-    public async Task<Result<FanoutResponseDto>> Handle(SendSiteFanoutCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<FanoutResponseDto>> Handle(SendSiteFanoutCommand cmd, CancellationToken ct)
     {
         var site = await siteRepo.GetByIdAsync(cmd.SiteId);
         if (site is null)
@@ -46,7 +46,7 @@ public sealed class SendClientFanoutCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<SendClientFanoutCommand, Result<FanoutResponseDto>>
 {
-    public async Task<Result<FanoutResponseDto>> Handle(SendClientFanoutCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<FanoutResponseDto>> Handle(SendClientFanoutCommand cmd, CancellationToken ct)
     {
         var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Execute);
         if (!access.HasGlobalAccess && !access.AllowedClientIds.Contains(cmd.ClientId))
@@ -71,7 +71,7 @@ public sealed class SendGlobalFanoutCommandHandler(
     IAgentMessaging messaging
 ) : IRequestHandler<SendGlobalFanoutCommand, Result<FanoutResponseDto>>
 {
-    public async Task<Result<FanoutResponseDto>> Handle(SendGlobalFanoutCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<FanoutResponseDto>> Handle(SendGlobalFanoutCommand cmd, CancellationToken ct)
     {
         if (!messaging.IsConnected)
             return Result<FanoutResponseDto>.Failure(Error.Validation("NATS", "NATS realtime transport unavailable."));

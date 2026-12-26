@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.WorkflowProfiles.Commands;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Cqrs.WorkflowProfiles.Queries;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

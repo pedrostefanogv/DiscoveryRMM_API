@@ -56,7 +56,7 @@ public sealed class TicketEmailSettingsController(
     [RequirePermission(ResourceType.ServerConfig, ActionType.View, ScopeSource.Global)]
     public async Task<IActionResult> GetServerSettings(CancellationToken ct)
     {
-        var server = await db.ServerConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
+        var server = await db.ServerConfigurations.AsNoTracking().OrderBy(s => s.Id).FirstOrDefaultAsync(ct);
         var policy = await resolver.ResolveAllAsync(null, null, ct);
         var explicitInbound = EmailInboundSettingsMerger.ParseServer(server?.EmailInboundSettingsJson);
         var primaryEmail = await primaryEmailResolver.ResolveServerAsync(ct);
@@ -79,7 +79,7 @@ public sealed class TicketEmailSettingsController(
     [RequirePermission(ResourceType.ServerConfig, ActionType.Edit, ScopeSource.Global)]
     public async Task<IActionResult> UpdateServerSettings([FromBody] UpdateTicketEmailConfigRequest request, CancellationToken ct)
     {
-        var server = await db.ServerConfigurations.FirstOrDefaultAsync(ct);
+        var server = await db.ServerConfigurations.OrderBy(s => s.Id).FirstOrDefaultAsync(ct);
         if (server is null)
             return NotFound(new { error = "Configuração do servidor não encontrada." });
 

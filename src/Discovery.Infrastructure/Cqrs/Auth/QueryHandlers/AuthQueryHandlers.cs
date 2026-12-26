@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Auth.Queries;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Auth.QueryHandlers;
 
@@ -10,7 +10,7 @@ public sealed class LoginQueryHandler(
     IUserAuthService userAuthService
 ) : IRequestHandler<LoginQuery, Result<LoginResultDto>>
 {
-    public async Task<Result<LoginResultDto>> Handle(LoginQuery q, CancellationToken ct)
+    public async ValueTask<Result<LoginResultDto>> Handle(LoginQuery q, CancellationToken ct)
     {
         try
         {
@@ -42,7 +42,7 @@ public sealed class RefreshTokenQueryHandler(
     IUserAuthService userAuthService
 ) : IRequestHandler<RefreshTokenQuery, Result<RefreshResultDto>>
 {
-    public async Task<Result<RefreshResultDto>> Handle(RefreshTokenQuery q, CancellationToken ct)
+    public async ValueTask<Result<RefreshResultDto>> Handle(RefreshTokenQuery q, CancellationToken ct)
     {
         try
         {
@@ -64,7 +64,7 @@ public sealed class ListUsersQueryHandler(
     IUserRepository userRepo
 ) : IRequestHandler<ListUsersQuery, Result<ListUsersResult>>
 {
-    public async Task<Result<ListUsersResult>> Handle(ListUsersQuery q, CancellationToken ct)
+    public async ValueTask<Result<ListUsersResult>> Handle(ListUsersQuery q, CancellationToken ct)
     {
         var users = await userRepo.GetAllPageAsync(null, int.MaxValue);
         var filtered = users.AsEnumerable();

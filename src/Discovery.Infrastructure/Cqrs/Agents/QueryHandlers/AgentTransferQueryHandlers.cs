@@ -1,7 +1,7 @@
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Agents.Transfer.Commands;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
 
@@ -9,7 +9,7 @@ public sealed class ValidateAgentTransferQueryHandler(
     IAgentTransferService transferService
 ) : IRequestHandler<ValidateAgentTransferQuery, Result<ValidateTransferResponseDto>>
 {
-    public async Task<Result<ValidateTransferResponseDto>> Handle(ValidateAgentTransferQuery q, CancellationToken ct)
+    public async ValueTask<Result<ValidateTransferResponseDto>> Handle(ValidateAgentTransferQuery q, CancellationToken ct)
     {
         // A regra de permissão tem de ser avaliada para o usuário autenticado. Passar
         // Guid.Empty (bug anterior) fazia HasPermissionAsync consultar um usuário sem

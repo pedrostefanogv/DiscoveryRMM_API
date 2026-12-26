@@ -6,7 +6,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.AutoTicketRules;
@@ -26,7 +26,7 @@ public sealed class AutoTicketRuleDryRunQueryHandler(
     IDedupFingerprintService dedupFingerprint,
     DiscoveryDbContext db) : IRequestHandler<AutoTicketRuleDryRunQuery, Result<AutoTicketRuleDryRunResponse>>
 {
-    public async Task<Result<AutoTicketRuleDryRunResponse>> Handle(AutoTicketRuleDryRunQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutoTicketRuleDryRunResponse>> Handle(AutoTicketRuleDryRunQuery q, CancellationToken ct)
     {
         var request = q.Request;
         if (request.ClientId == Guid.Empty)
@@ -177,7 +177,7 @@ public sealed class AutoTicketRuleStatsQueryHandler(
     IAutoTicketRuleExecutionRepository executionRepository)
     : IRequestHandler<AutoTicketRuleStatsQuery, Result<AutoTicketRuleStatsResponse>>
 {
-    public async Task<Result<AutoTicketRuleStatsResponse>> Handle(AutoTicketRuleStatsQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutoTicketRuleStatsResponse>> Handle(AutoTicketRuleStatsQuery q, CancellationToken ct)
     {
         var rule = await ruleRepository.GetByIdAsync(q.RuleId);
         if (rule is null)

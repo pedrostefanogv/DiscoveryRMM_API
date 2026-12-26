@@ -4,7 +4,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.Patches;
@@ -24,7 +24,7 @@ public sealed class ScanAgentWindowsUpdatesCommandHandler(
     ILogger<ScanAgentWindowsUpdatesCommandHandler>? logger = null
 ) : IRequestHandler<ScanAgentWindowsUpdatesCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(ScanAgentWindowsUpdatesCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PatchDispatchDto>> Handle(ScanAgentWindowsUpdatesCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -69,7 +69,7 @@ public sealed class InstallAgentWindowsUpdateCommandHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<InstallAgentWindowsUpdateCommand, Result<Guid>>
 {
-    public async Task<Result<Guid>> Handle(InstallAgentWindowsUpdateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<Guid>> Handle(InstallAgentWindowsUpdateCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -160,7 +160,7 @@ public sealed class InstallAgentApprovedWindowsUpdatesCommandHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<InstallAgentApprovedWindowsUpdatesCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(
+    public async ValueTask<Result<PatchDispatchDto>> Handle(
         InstallAgentApprovedWindowsUpdatesCommand cmd,
         CancellationToken ct)
     {
@@ -221,7 +221,7 @@ public sealed class SetAgentWindowsUpdateApprovalCommandHandler(
     IPatchEventPublisher events
 ) : IRequestHandler<SetAgentWindowsUpdateApprovalCommand, Result<PatchApprovalDto>>
 {
-    public async Task<Result<PatchApprovalDto>> Handle(
+    public async ValueTask<Result<PatchApprovalDto>> Handle(
         SetAgentWindowsUpdateApprovalCommand cmd,
         CancellationToken ct)
     {
@@ -267,7 +267,7 @@ public sealed class ApproveAgentPendingWindowsUpdatesCommandHandler(
     IPatchEventPublisher events
 ) : IRequestHandler<ApproveAgentPendingWindowsUpdatesCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(
+    public async ValueTask<Result<PatchDispatchDto>> Handle(
         ApproveAgentPendingWindowsUpdatesCommand cmd,
         CancellationToken ct)
     {
@@ -321,7 +321,7 @@ public sealed class BulkAgentWindowsUpdateCommandHandler(
     IPatchEventPublisher events
 ) : IRequestHandler<BulkAgentWindowsUpdateCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(
+    public async ValueTask<Result<PatchDispatchDto>> Handle(
         BulkAgentWindowsUpdateCommand cmd,
         CancellationToken ct)
     {
@@ -447,7 +447,7 @@ public sealed class CreatePatchApprovalCommandHandler(
     ISiteRepository siteRepo
 ) : IRequestHandler<CreatePatchApprovalCommand, Result<PatchApprovalDto>>
 {
-    public async Task<Result<PatchApprovalDto>> Handle(CreatePatchApprovalCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PatchApprovalDto>> Handle(CreatePatchApprovalCommand cmd, CancellationToken ct)
     {
         var key = PatchUpdateKeyValidator.IsValid(cmd.UpdateKey)
             ? PatchUpdateKeyValidator.Normalize(cmd.UpdateKey!.Trim())
@@ -545,7 +545,7 @@ public sealed class DeletePatchApprovalCommandHandler(
     IPatchApprovalResolver resolver
 ) : IRequestHandler<DeletePatchApprovalCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeletePatchApprovalCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeletePatchApprovalCommand cmd, CancellationToken ct)
     {
         var existing = await patchRepo.GetApprovalByIdAsync(cmd.Id, ct);
         if (existing is null)
@@ -565,7 +565,7 @@ public sealed class UpdatePatchPolicyCommandHandler(
     IPatchApprovalResolver resolver
 ) : IRequestHandler<UpdatePatchPolicyCommand, Result<PatchPolicyDto>>
 {
-    public async Task<Result<PatchPolicyDto>> Handle(UpdatePatchPolicyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PatchPolicyDto>> Handle(UpdatePatchPolicyCommand cmd, CancellationToken ct)
     {
         if (cmd.ScopeType != PatchApprovalScopeType.Global && !cmd.ScopeId.HasValue)
             return Result<PatchPolicyDto>.Failure(Error.Validation("scopeId", "Informe o escopo da política."));
@@ -648,7 +648,7 @@ public sealed class ScanPatchScopeCommandHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<ScanPatchScopeCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(ScanPatchScopeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PatchDispatchDto>> Handle(ScanPatchScopeCommand cmd, CancellationToken ct)
     {
         var (clientId, siteId) = PatchScopeResolver.Resolve(cmd.Scope, cmd.ScopeId);
         var scopeAgentIds = await patchRepo.GetAgentIdsInScopeAsync(
@@ -686,7 +686,7 @@ public sealed class InstallPatchScopeCommandHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<InstallPatchScopeCommand, Result<PatchDispatchDto>>
 {
-    public async Task<Result<PatchDispatchDto>> Handle(InstallPatchScopeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PatchDispatchDto>> Handle(InstallPatchScopeCommand cmd, CancellationToken ct)
     {
         if (cmd.UpdateKeys.Count == 0)
             return Result<PatchDispatchDto>.Failure(Error.Validation("updateKeys", "Informe ao menos uma atualização."));

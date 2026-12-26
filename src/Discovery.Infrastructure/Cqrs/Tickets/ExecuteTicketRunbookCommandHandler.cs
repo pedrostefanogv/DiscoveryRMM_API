@@ -9,7 +9,7 @@ using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using MediatR;
+using Mediator;
 using Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 using CoreCqrs = Discovery.Core.Cqrs;
 
@@ -35,7 +35,7 @@ public sealed class ExecuteTicketRunbookCommandHandler(
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
     private const int OutputPreviewLimit = 400;
 
-    public async Task<Result<ExecuteTicketRunbookResult>> Handle(ExecuteTicketRunbookCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<ExecuteTicketRunbookResult>> Handle(ExecuteTicketRunbookCommand cmd, CancellationToken ct)
     {
         var macro = await db.TicketMacros.AsNoTracking().FirstOrDefaultAsync(m => m.Id == cmd.MacroId, ct);
         if (macro is null || !macro.IsActive)

@@ -629,6 +629,18 @@ write_environment_file() {
     log "RemoteAccess: chave JWT de sessao gerada e gravada no discovery.env."
   fi
 
+  # Chave publica do servidor NATS (Server NKey 'N...') para ancorar a confianca
+  # do Auth Callout. Tenta: (1) env explicita, (2) /varz do broker local, (3) valor
+  # previamente gravado no discovery.env.
+  local nats_server_public_key="${NATS_SERVER_PUBLIC_KEY:-}"
+  if [[ -z "$nats_server_public_key" ]]; then
+    nats_server_public_key="$(curl -fsS --max-time 2 http://127.0.0.1:8222/varz 2>/dev/null \
+      | sed -n 's/.*"server_id"[[:space:]]*:[[:space:]]*"\([N][A-Z2-7]\{55\}\)".*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$nats_server_public_key" ]] && sudo test -f /etc/discovery-api/discovery.env; then
+    nats_server_public_key="$(sudo awk -F= '/^Nats__ServerPublicKey=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
+  fi
+
   local old_umask; old_umask="$(umask)"
   umask 077
   local tmp_env_file; tmp_env_file="$(mktemp)"
@@ -638,6 +650,8 @@ write_environment_file() {
   cat > "$tmp_env_file" <<EOF
 ASPNETCORE_ENVIRONMENT=Production
 ASPNETCORE_URLS=http://127.0.0.1:8080
+# TLS termina no Nginx/Cloudflare; evita warning "Failed to determine the https port".
+Security__Https__Enforce=$( [[ "${SECURITY_HTTPS_ENFORCE:-0}" == "1" ]] && echo true || echo false )
 # ── Operacional (o publish remove o appsettings*.json da release) ──────────
 # Sem HostOptions o default e StopHost: excecao nao tratada em BackgroundService
 # derruba a API. Sem Logging__LogLevel__Microsoft=Warning o EF registra todo SQL
@@ -669,6 +683,7 @@ Nats__AccountSeed=${NATS_ACCOUNT_SEED:-}
 Nats__XKeySeed=${NATS_XKEY_SEED:-}
 Nats__AccountPublicKey=${NATS_ACCOUNT_PUBLIC_KEY:-}
 Nats__XKeyPublicKey=${NATS_XKEY_PUBLIC_KEY:-}
+Nats__ServerPublicKey=${nats_server_public_key:-}
 Nats__AuthCallout__Enabled=$( [[ "${NATS_AUTH_CALLOUT_ENABLED:-0}" == "1" ]] && echo true || echo false )
 Nats__AuthCallout__Subject=${callout_subject}
 Nats__ServerHostExternal=${nats_server_external_host}
@@ -2172,6 +2187,15 @@ update_nats_environment_file() {
   # corrompendo o subject e perdendo o MaxAge no discovery.env.
   [[ -n "$fanout_subject_lines" ]] && fanout_subject_lines+=$'\n'
 
+  local nats_server_public_key="${NATS_SERVER_PUBLIC_KEY:-}"
+  if [[ -z "$nats_server_public_key" ]]; then
+    nats_server_public_key="$(curl -fsS --max-time 2 http://127.0.0.1:8222/varz 2>/dev/null \
+      | sed -n 's/.*"server_id"[[:space:]]*:[[:space:]]*"\([N][A-Z2-7]\{55\}\)".*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$nats_server_public_key" ]] && sudo test -f /etc/discovery-api/discovery.env; then
+    nats_server_public_key="$(sudo awk -F= '/^Nats__ServerPublicKey=/{sub("^[^=]*=",""); print; exit}' /etc/discovery-api/discovery.env 2>/dev/null || true)"
+  fi
+
   cat >> "$tmp_file" <<EOF
 # Credenciais ficam em Nats__AuthUser/Nats__AuthPassword — nunca na URL.
 Nats__Url=nats://127.0.0.1:4222
@@ -2188,6 +2212,7 @@ Nats__AccountSeed=${NATS_ACCOUNT_SEED:-}
 Nats__XKeySeed=${NATS_XKEY_SEED:-}
 Nats__AccountPublicKey=${NATS_ACCOUNT_PUBLIC_KEY:-}
 Nats__XKeyPublicKey=${NATS_XKEY_PUBLIC_KEY:-}
+Nats__ServerPublicKey=${nats_server_public_key:-}
 NATS_JS_ENABLED=${NATS_JS_ENABLED:-1}
 NATS_JS_STORE_DIR=${NATS_JS_STORE_DIR:-${DISCOVERY_OPS_DIR:-/opt/discovery-ops}/nats/jetstream}
 NATS_JS_MAX_MEMORY_STORE=${NATS_JS_MAX_MEMORY_STORE:-64M}

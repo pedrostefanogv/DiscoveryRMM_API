@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.AgentAuth.Automation;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
 
@@ -34,7 +34,7 @@ public sealed class SyncAutomationPolicyHandler(
     // em vez de alocar uma nova a cada chamada de policy-sync (chamada a cada ~5 min por agent).
     private static readonly JsonSerializerOptions SyncJsonOptions = AgentCallbackJson.Options;
 
-    public async Task<Result<object>> Handle(SyncAutomationPolicyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(SyncAutomationPolicyCommand cmd, CancellationToken ct)
     {
         // Desserializa o request vindo do agent (JsonElement → AgentAutomationPolicySyncRequest)
         var syncRequest = DeserializeSyncRequest(cmd.Request);
@@ -69,7 +69,7 @@ public sealed class GetAgentCommandsHandler(
     ISiteRepository siteRepo
 ) : IRequestHandler<GetAgentCommandsQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAgentCommandsQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAgentCommandsQuery q, CancellationToken ct)
     {
         // Resolve agent's hierarchical scope (SiteId + ClientId)
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
@@ -95,7 +95,7 @@ public sealed class AckAutomationExecutionHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<AckAutomationExecutionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(AckAutomationExecutionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(AckAutomationExecutionCommand cmd, CancellationToken ct)
     {
         var payload = DeserializeAck(cmd.Request, cmd);
         var sourceType = MapSourceType((int)payload.SourceType);
@@ -154,7 +154,7 @@ public sealed class CompleteAutomationExecutionHandler(
     ISiteRepository? siteRepo = null
 ) : IRequestHandler<CompleteAutomationExecutionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(CompleteAutomationExecutionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(CompleteAutomationExecutionCommand cmd, CancellationToken ct)
     {
         var payload = DeserializeResult(cmd.Request, cmd);
         var sourceType = MapSourceType((int)payload.SourceType);

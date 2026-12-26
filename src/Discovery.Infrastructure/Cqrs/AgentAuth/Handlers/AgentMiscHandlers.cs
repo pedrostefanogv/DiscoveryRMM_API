@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.AgentAuth.Misc;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
 
@@ -13,7 +13,7 @@ public sealed class GetAgentIdentityHandler(
     ISiteRepository siteRepo
 ) : IRequestHandler<GetAgentIdentityQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAgentIdentityQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAgentIdentityQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -47,7 +47,7 @@ public sealed class GetAppStoreEffectiveHandler(
     IAppStoreService appStoreService
 ) : IRequestHandler<GetAppStoreEffectiveQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAppStoreEffectiveQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAppStoreEffectiveQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -81,19 +81,9 @@ public sealed class GetAppStoreEffectiveHandler(
                 items = Array.Empty<object>()
             });
 
-        // Busca os apps efetivos aprovados para o escopo do agent
-        var apps = await appStoreService.GetEffectiveAppsAsync(clientId, agent.SiteId, agent.Id,
-            Enum.TryParse<Core.Enums.AppInstallationType>(q.InstallationType, true, out var instType) ? instType : Core.Enums.AppInstallationType.Winget,
-            ct);
-
-        // Ordem determinística: o agent reusa o cursor entre requisições, então a
-        // lista precisa sair sempre na mesma sequência.
-        var ordered = apps
-            .OrderBy(a => a.PackageId, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(a => a.InstallationType)
-            .ToList();
-        var total = ordered.Count;
+        var instType = Enum.TryParse<Core.Enums.AppInstallationType>(q.InstallationType, true, out var parsedInstType)
+            ? parsedInstType
+            : Core.Enums.AppInstallationType.Winget;
 
         var start = 0;
         var effectivePageSize = 0;
@@ -102,15 +92,32 @@ public sealed class GetAppStoreEffectiveHandler(
             if (!AppStoreEffectivePagination.TryDecodeCursor(q.Cursor, out start))
                 return Result<object>.Failure(Error.Validation("cursor", "Cursor inválido para a paginação da app-store."));
             effectivePageSize = AppStoreEffectivePagination.NormalizePageSize(q.PageSize);
+        }
+
+        IReadOnlyList<EffectiveApprovedAppDto> slice;
+        int total;
+        if (q.Paged)
+        {
+            // Usa paginação em SQL quando a política é All (evita carregar toda a tabela app_packages em RAM).
+            (slice, total) = await appStoreService.GetEffectiveAppsSliceAsync(
+                clientId, agent.SiteId, agent.Id, instType, start, effectivePageSize, ct);
             if (start > total)
                 start = total;
         }
+        else
+        {
+            // Modo legado (sem paginação): preserva a coleção completa para agents antigos.
+            var apps = await appStoreService.GetEffectiveAppsAsync(clientId, agent.SiteId, agent.Id, instType, ct);
+            var ordered = apps
+                .OrderBy(a => a.PackageId, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(a => a.InstallationType)
+                .ToList();
+            total = ordered.Count;
+            slice = ordered;
+        }
 
-        // Modo legado (sem paginação): uma única página com a coleção completa —
-        // comportamento preservado para os agents já instalados que enviam apenas
-        // pageSize e têm limite de 20 páginas no cliente.
         var end = q.Paged ? Math.Min(start + effectivePageSize, total) : total;
-        var slice = ordered.Skip(start).Take(Math.Max(end - start, 0));
 
         var items = slice.Select(a => new
         {
@@ -167,7 +174,7 @@ public sealed class GetRuntimeCustomFieldsHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<GetRuntimeCustomFieldsQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetRuntimeCustomFieldsQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetRuntimeCustomFieldsQuery q, CancellationToken ct)
     {
         var fields = await customFieldService.GetRuntimeValuesForAgentAsync(q.AgentId, q.TaskId, q.ScriptId, ct);
 
@@ -210,7 +217,7 @@ public sealed class UpsertCollectedCustomFieldHandler(
     ICustomFieldService customFieldService
 ) : IRequestHandler<UpsertCollectedCustomFieldCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(UpsertCollectedCustomFieldCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(UpsertCollectedCustomFieldCommand cmd, CancellationToken ct)
     {
         // O corpo vem plano do agent: {definitionId,name,value,taskId,scriptId}.
         // GetRawText preserva o JSON do valor (string vira "id", número vira número).
@@ -237,7 +244,7 @@ public sealed class IssueZeroTouchDeployTokenHandler(
     IDeployTokenService deployTokenService
 ) : IRequestHandler<IssueZeroTouchDeployTokenCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(IssueZeroTouchDeployTokenCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(IssueZeroTouchDeployTokenCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -270,7 +277,7 @@ public sealed class GetAgentUpdateManifestHandler(
     IAgentUpdateService updateService
 ) : IRequestHandler<GetAgentUpdateManifestQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetAgentUpdateManifestQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetAgentUpdateManifestQuery q, CancellationToken ct)
     {
         var manifest = await updateService.GetManifestAsync(q.AgentId, new Core.DTOs.AgentUpdateManifestRequest(
             q.CurrentVersion,
@@ -293,7 +300,7 @@ public sealed class DownloadAgentUpdateHandler(
     IAgentUpdateService updateService
 ) : IRequestHandler<DownloadAgentUpdateQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(DownloadAgentUpdateQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(DownloadAgentUpdateQuery q, CancellationToken ct)
     {
         var download = await updateService.GetPresignedDownloadUrlAsync(q.AgentId, new Core.DTOs.AgentUpdateDownloadRequest(
             q.ReleaseId,
@@ -314,7 +321,7 @@ public sealed class ReportAgentUpdateHandler(
     IAgentUpdateService updateService
 ) : IRequestHandler<ReportAgentUpdateCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(ReportAgentUpdateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(ReportAgentUpdateCommand cmd, CancellationToken ct)
     {
         var eventRecord = await updateService.RecordEventAsync(cmd.AgentId, cmd.Request, ct);
         return Result<object>.Success(eventRecord);

@@ -50,6 +50,7 @@ public class AgentHomeTabTests
             "chat",
             "support",
             "knowledge",
+            "files",
         }));
     }
 

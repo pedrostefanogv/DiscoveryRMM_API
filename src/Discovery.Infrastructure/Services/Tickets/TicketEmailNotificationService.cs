@@ -434,6 +434,7 @@ public sealed class TicketEmailNotificationService(
         try
         {
             var json = await db.ServerConfigurations.AsNoTracking()
+                .OrderBy(s => s.Id)
                 .Select(s => s.BrandingSettingsJson)
                 .FirstOrDefaultAsync(ct)
                 .ConfigureAwait(false);

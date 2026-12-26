@@ -1,7 +1,7 @@
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Agents.Transfer.Commands;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -9,7 +9,7 @@ public sealed class TransferAgentCommandHandler(
     IAgentTransferService transferService
 ) : IRequestHandler<TransferAgentCommand, Result<AgentTransferDto>>
 {
-    public async Task<Result<AgentTransferDto>> Handle(TransferAgentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentTransferDto>> Handle(TransferAgentCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -33,7 +33,7 @@ public sealed class BulkTransferAgentsCommandHandler(
     IAgentTransferService transferService
 ) : IRequestHandler<BulkTransferAgentsCommand, Result<AgentTransferDto>>
 {
-    public async Task<Result<AgentTransferDto>> Handle(BulkTransferAgentsCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentTransferDto>> Handle(BulkTransferAgentsCommand cmd, CancellationToken ct)
     {
         var result = await transferService.BulkTransferAsync(cmd.AgentIds, cmd.TargetSiteId, cmd.UserId, cmd.Reason, ct);
         return Result<AgentTransferDto>.Success(new AgentTransferDto(

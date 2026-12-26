@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Discovery.Core.Cqrs;
 using FluentValidation;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Behaviors;
 
@@ -12,7 +12,7 @@ namespace Discovery.Infrastructure.Cqrs.Behaviors;
 public sealed class ValidationBehavior<TRequest, TResponse>(
     IEnumerable<IValidator<TRequest>> validators
 ) : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : ICommand<TResponse>
+    where TRequest : Discovery.Core.Cqrs.ICommand<TResponse>
     where TResponse : notnull
 {
     // Fábricas de failure em cache por tipo de resposta. Sem cache, cada falha
@@ -21,13 +21,13 @@ public sealed class ValidationBehavior<TRequest, TResponse>(
     // o failure devolvido é Result<X>.Failure — o MESMO tipo de TResponse.
     private static readonly ConcurrentDictionary<Type, Func<IReadOnlyList<Error>, object>> FailureFactories = new();
 
-    public async Task<TResponse> Handle(
+    public async ValueTask<TResponse> Handle(
         TRequest request,
-        RequestHandlerDelegate<TResponse> next,
+        MessageHandlerDelegate<TRequest, TResponse> next,
         CancellationToken cancellationToken)
     {
         if (!validators.Any())
-            return await next();
+            return await next(request, cancellationToken);
 
         var context = new ValidationContext<TRequest>(request);
         var failures = (await Task.WhenAll(
@@ -37,7 +37,7 @@ public sealed class ValidationBehavior<TRequest, TResponse>(
             .ToList();
 
         if (failures.Count == 0)
-            return await next();
+            return await next(request, cancellationToken);
 
         var errors = failures
             .Select(f => Error.Validation(f.PropertyName, f.ErrorMessage))

@@ -4,7 +4,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.AgentRegistration;
@@ -28,7 +28,7 @@ public sealed class RegisterAgentFromDeployTokenCommandHandler(
     private const string RecoveryLockKeyPrefix = "device-recovery:lock:";
     private static readonly TimeSpan RecoveryLockTtl = TimeSpan.FromSeconds(30);
 
-    public async Task<Result<AgentRegistrationResult>> Handle(
+    public async ValueTask<Result<AgentRegistrationResult>> Handle(
         RegisterAgentFromDeployTokenCommand cmd, CancellationToken ct)
     {
         // 1. Validar o deploy token e consumi-lo (uso único)

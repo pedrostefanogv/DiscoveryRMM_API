@@ -1,13 +1,13 @@
-﻿using Discovery.Core.Cqrs;
+using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AgentDownload.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AgentDownload;
 
 public sealed class GetAgentDownloadQueryHandler(IAgentUpdateService svc) : IRequestHandler<GetAgentDownloadQuery, Result<AgentDownloadDto>>
 {
-    public async Task<Result<AgentDownloadDto>> Handle(GetAgentDownloadQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentDownloadDto>> Handle(GetAgentDownloadQuery q, CancellationToken ct)
     {
         var build = await svc.GetCurrentBuildAsync(q.Platform, q.Architecture, null, ct);
         if (build is null) return Result<AgentDownloadDto>.Failure(Error.NotFound("No current build found"));

@@ -1,6 +1,6 @@
 using Discovery.Core.Cqrs.AgentAuth.Automation;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

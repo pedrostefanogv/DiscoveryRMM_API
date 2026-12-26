@@ -2,7 +2,7 @@ using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.ConfigurationAudit.Queries;
 using Discovery.Infrastructure.Services;
 using Discovery.Core.Enums.Identity;
-using MediatR;
+using Mediator;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 

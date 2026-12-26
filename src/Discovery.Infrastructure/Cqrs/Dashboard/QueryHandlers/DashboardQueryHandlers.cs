@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Dashboard.Dtos;
 using Discovery.Core.Cqrs.Dashboard.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Dashboard.QueryHandlers;
 
@@ -12,7 +12,7 @@ using LegacyDto = Discovery.Core.DTOs.DashboardSummaryDto;
 public sealed class GetGlobalSummaryQueryHandler(IDashboardService svc)
     : IRequestHandler<GetGlobalSummaryQuery, Result<CqrsDto>>
 {
-    public async Task<Result<CqrsDto>> Handle(GetGlobalSummaryQuery q, CancellationToken ct)
+    public async ValueTask<Result<CqrsDto>> Handle(GetGlobalSummaryQuery q, CancellationToken ct)
     {
         var d = await svc.GetGlobalSummaryAsync(q.Window, ct);
         return Result<CqrsDto>.Success(Map(d));
@@ -33,7 +33,7 @@ public sealed class GetGlobalSummaryQueryHandler(IDashboardService svc)
 public sealed class GetClientSummaryQueryHandler(IDashboardService svc)
     : IRequestHandler<GetClientSummaryQuery, Result<CqrsDto>>
 {
-    public async Task<Result<CqrsDto>> Handle(GetClientSummaryQuery q, CancellationToken ct)
+    public async ValueTask<Result<CqrsDto>> Handle(GetClientSummaryQuery q, CancellationToken ct)
     {
         var d = await svc.GetClientSummaryAsync(q.ClientId, q.Window, ct);
         return Result<CqrsDto>.Success(GetGlobalSummaryQueryHandler.Map(d));
@@ -43,7 +43,7 @@ public sealed class GetClientSummaryQueryHandler(IDashboardService svc)
 public sealed class GetSiteSummaryQueryHandler(IDashboardService svc)
     : IRequestHandler<GetSiteSummaryQuery, Result<CqrsDto>>
 {
-    public async Task<Result<CqrsDto>> Handle(GetSiteSummaryQuery q, CancellationToken ct)
+    public async ValueTask<Result<CqrsDto>> Handle(GetSiteSummaryQuery q, CancellationToken ct)
     {
         var d = await svc.GetSiteSummaryAsync(q.ClientId, q.SiteId, q.Window, ct);
         return Result<CqrsDto>.Success(GetGlobalSummaryQueryHandler.Map(d));

@@ -1031,15 +1031,21 @@ public class ConfigurationService : IConfigurationService
         nameof(ServerConfiguration.BackgroundProcessingSettingsJson),
         nameof(ServerConfiguration.SensorsSettingsJson),
         nameof(ServerConfiguration.TicketAttachmentSettingsJson),
+        nameof(ServerConfiguration.TicketEmailSettingsJson),
+        nameof(ServerConfiguration.EmailInboundSettingsJson),
         nameof(ClientConfiguration.AutoTicketPolicyJson),
         nameof(ClientConfiguration.MaintenanceWindowJson),
         nameof(ClientConfiguration.McpToolPolicyJson),
         nameof(ClientConfiguration.EmailSettingsJson),
         nameof(ClientConfiguration.BackgroundProcessingSettingsJson),
+        nameof(ClientConfiguration.TicketEmailSettingsJson),
+        nameof(ClientConfiguration.EmailInboundSettingsJson),
         nameof(SiteConfiguration.AutoTicketPolicyJson),
         nameof(SiteConfiguration.MaintenanceWindowJson),
         nameof(SiteConfiguration.McpToolPolicyJson),
         nameof(SiteConfiguration.EmailSettingsJson),
+        nameof(SiteConfiguration.TicketEmailSettingsJson),
+        nameof(SiteConfiguration.EmailInboundSettingsJson),
     ];
 
     /// <summary>

@@ -9,7 +9,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -84,7 +84,7 @@ internal static class AutomationTaskScopeGuard
 
 public sealed class ListAutomationTasksQueryHandler(IAutomationTaskService svc, IScopeContext scopeContext) : IRequestHandler<ListAutomationTasksQuery, Result<CursorPageDto<AutomationTaskSummaryDto>>>
 {
-    public async Task<Result<CursorPageDto<AutomationTaskSummaryDto>>> Handle(ListAutomationTasksQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<AutomationTaskSummaryDto>>> Handle(ListAutomationTasksQuery q, CancellationToken ct)
     {
         // AccessList só garante a permissão em algum escopo; o recorte efetivo
         // (incluindo herança Global → Cliente → Site → Agente) é aplicado no SQL.
@@ -111,7 +111,7 @@ public sealed class GetAutomationTaskByIdQueryHandler(
     IScopeContext scopeContext,
     ISiteRepository siteRepo) : IRequestHandler<GetAutomationTaskByIdQuery, Result<AutomationTaskDetailDto>>
 {
-    public async Task<Result<AutomationTaskDetailDto>> Handle(GetAutomationTaskByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutomationTaskDetailDto>> Handle(GetAutomationTaskByIdQuery q, CancellationToken ct)
     {
         var t = await svc.GetByIdAsync(q.Id, false, ct);
         if (t is null) return Result<AutomationTaskDetailDto>.Failure(Error.NotFound($"Task {q.Id} not found"));
@@ -131,7 +131,7 @@ public sealed class GetAutomationTaskAuditQueryHandler(
     ISiteRepository siteRepo,
     IAgentRepository agentRepo) : IRequestHandler<GetAutomationTaskAuditQuery, Result<IReadOnlyList<AutomationTaskAuditDto>>>
 {
-    public async Task<Result<IReadOnlyList<AutomationTaskAuditDto>>> Handle(GetAutomationTaskAuditQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AutomationTaskAuditDto>>> Handle(GetAutomationTaskAuditQuery q, CancellationToken ct)
     {
         // Obtém também tasks soft-deleted (o menu de auditoria existe na lixeira).
         var task = await taskRepo.GetByIdIncludingDeletedAsync(q.Id, includeInactive: true);
@@ -154,7 +154,7 @@ public sealed class GetAutomationTaskExecutionsQueryHandler(
     ISiteRepository siteRepo,
     DiscoveryDbContext db) : IRequestHandler<GetAutomationTaskExecutionsQuery, Result<CursorPageDto<AutomationTaskExecutionDto>>>
 {
-    public async Task<Result<CursorPageDto<AutomationTaskExecutionDto>>> Handle(GetAutomationTaskExecutionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<AutomationTaskExecutionDto>>> Handle(GetAutomationTaskExecutionsQuery q, CancellationToken ct)
     {
         var task = await taskService.GetByIdAsync(q.Id, includeInactive: true, ct);
         if (task is null)
@@ -268,7 +268,7 @@ public sealed class PreviewAutomationTaskTargetsQueryHandler(
     IScopeContext scopeContext,
     ISiteRepository siteRepo) : IRequestHandler<PreviewAutomationTaskTargetsQuery, Result<AutomationTaskTargetPreviewPageDto>>
 {
-    public async Task<Result<AutomationTaskTargetPreviewPageDto>> Handle(PreviewAutomationTaskTargetsQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutomationTaskTargetPreviewPageDto>> Handle(PreviewAutomationTaskTargetsQuery q, CancellationToken ct)
     {
         var access = await scopeContext.GetAccessAsync(ResourceType.Automation, ActionType.View);
         if (!access.HasGlobalAccess)
@@ -295,7 +295,7 @@ public sealed class CreateAutomationTaskCommandHandler(
     ISiteRepository? siteRepo = null,
     IAgentRepository? agentRepo = null) : IRequestHandler<CreateAutomationTaskCommand, Result<AutomationTaskDetailDto>>
 {
-    public async Task<Result<AutomationTaskDetailDto>> Handle(CreateAutomationTaskCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationTaskDetailDto>> Handle(CreateAutomationTaskCommand cmd, CancellationToken ct)
     {
         var denied = await AutomationTaskScopeGuard.ResolveAndCheckScopeAccessAsync(
             scopeContext, siteRepo, agentRepo, ActionType.Create, cmd.ScopeType, cmd.ScopeId);
@@ -410,7 +410,7 @@ public sealed class UpdateAutomationTaskCommandHandler(
     ISiteRepository? siteRepo = null,
     IAgentRepository? agentRepo = null) : IRequestHandler<UpdateAutomationTaskCommand, Result<AutomationTaskDetailDto>>
 {
-    public async Task<Result<AutomationTaskDetailDto>> Handle(UpdateAutomationTaskCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationTaskDetailDto>> Handle(UpdateAutomationTaskCommand cmd, CancellationToken ct)
     {
         // PUT parcial: os campos de notificacao ausentes preservam o valor atual
         // em vez de voltarem ao default do contrato (nao "zerar" a configuracao
@@ -534,7 +534,7 @@ public sealed class DeleteAutomationTaskCommandHandler(
     IAutomationTaskService svc,
     IScopeContext? scopeContext = null) : IRequestHandler<DeleteAutomationTaskCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteAutomationTaskCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteAutomationTaskCommand cmd, CancellationToken ct)
     {
         var current = await svc.GetByIdAsync(cmd.Id, includeInactive: true, ct);
         if (current is null)
@@ -554,7 +554,7 @@ public sealed class RestoreAutomationTaskCommandHandler(
     IAutomationTaskService svc,
     IScopeContext? scopeContext = null) : IRequestHandler<RestoreAutomationTaskCommand, Result<AutomationTaskDetailDto>>
 {
-    public async Task<Result<AutomationTaskDetailDto>> Handle(RestoreAutomationTaskCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationTaskDetailDto>> Handle(RestoreAutomationTaskCommand cmd, CancellationToken ct)
     {
         var current = await svc.GetByIdAsync(cmd.Id, includeInactive: true, ct);
         if (current is null)

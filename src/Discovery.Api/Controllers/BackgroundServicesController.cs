@@ -1,7 +1,7 @@
 using Discovery.Api.Cqrs.BackgroundServices;
 using Discovery.Api.Filters;
 using Discovery.Core.Enums.Identity;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

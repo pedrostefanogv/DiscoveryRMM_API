@@ -14,7 +14,7 @@ using Discovery.Infrastructure.Cqrs.Knowledge;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Repositories;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -283,9 +283,18 @@ public class KnowledgeAiControlTests
 
     private sealed class CapturingMediator : IMediator
     {
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public List<object> Sent { get; } = [];
 
-        public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             Sent.Add(request);
             if (typeof(TResponse) == typeof(Result<ArticleResponse>))
@@ -294,23 +303,23 @@ public class KnowledgeAiControlTests
                     Guid.NewGuid(), "Artigo", "Conteúdo", null, [], "pedro.admin", "pedro.admin",
                     DateTime.UtcNow, "Draft", "Global", "global", null, null, null, null, null,
                     0, null, 0, false, DateTime.UtcNow, DateTime.UtcNow);
-                return Task.FromResult((TResponse)(object)Result<ArticleResponse>.Success(dto));
+                return ValueTask.FromResult((TResponse)(object)Result<ArticleResponse>.Success(dto));
             }
-            return Task.FromResult(default(TResponse)!);
+            return ValueTask.FromResult(default(TResponse)!);
         }
 
-        public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
-            => Task.CompletedTask;
-        public Task<object?> Send(object request, CancellationToken cancellationToken = default)
-            => Task.FromResult<object?>(null);
+        public ValueTask Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
+            => ValueTask.CompletedTask;
+        public ValueTask<object?> Send(object request, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<object?>(null);
         public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
             => throw new NotImplementedException();
         public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
             => throw new NotImplementedException();
-        public Task Publish(object notification, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
-        public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification
-            => Task.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification
+            => ValueTask.CompletedTask;
     }
 
     private sealed class ReducedDbContext(DbContextOptions<DiscoveryDbContext> options)

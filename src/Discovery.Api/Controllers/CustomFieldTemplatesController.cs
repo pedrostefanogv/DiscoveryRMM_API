@@ -2,7 +2,7 @@ using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.CustomFieldTemplates;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

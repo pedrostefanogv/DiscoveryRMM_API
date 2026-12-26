@@ -9,7 +9,7 @@ using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
 using Discovery.Core.Interfaces.Security;
 using Discovery.Infrastructure.Services;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -17,7 +17,7 @@ namespace Discovery.Infrastructure.Cqrs.Mfa;
 
 public sealed class ListMfaKeysQueryHandler(IUserMfaKeyRepository repo) : IRequestHandler<ListMfaKeysQuery, Result<IReadOnlyList<MfaKeyDto>>>
 {
-    public async Task<Result<IReadOnlyList<MfaKeyDto>>> Handle(ListMfaKeysQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<MfaKeyDto>>> Handle(ListMfaKeysQuery q, CancellationToken ct)
     {
         var keys = await repo.GetActiveByUserIdAsync(q.UserId);
         var items = keys.Select(k => new MfaKeyDto(k.Id, k.UserId, (int)k.KeyType, k.Name, k.IsActive, k.CreatedAt, k.LastUsedAt)).ToList().AsReadOnly();
@@ -32,7 +32,7 @@ public sealed class BeginFido2RegistrationQueryHandler(
     ILogger<BeginFido2RegistrationQueryHandler> logger
 ) : IRequestHandler<BeginFido2RegistrationQuery, Result<BeginFido2RegistrationResult>>
 {
-    public async Task<Result<BeginFido2RegistrationResult>> Handle(BeginFido2RegistrationQuery q, CancellationToken ct)
+    public async ValueTask<Result<BeginFido2RegistrationResult>> Handle(BeginFido2RegistrationQuery q, CancellationToken ct)
     {
         try
         {
@@ -74,7 +74,7 @@ public sealed class CompleteFido2RegistrationCommandHandler(
     ILogger<CompleteFido2RegistrationCommandHandler> logger
 ) : IRequestHandler<CompleteFido2RegistrationCommand, Result<CompleteFido2RegistrationResult>>
 {
-    public async Task<Result<CompleteFido2RegistrationResult>> Handle(CompleteFido2RegistrationCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CompleteFido2RegistrationResult>> Handle(CompleteFido2RegistrationCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -190,7 +190,7 @@ public sealed class BeginTotpRegistrationQueryHandler(
 {
     private const string DefaultIssuer = "Discovery";
 
-    public async Task<Result<BeginTotpRegistrationResult>> Handle(BeginTotpRegistrationQuery q, CancellationToken ct)
+    public async ValueTask<Result<BeginTotpRegistrationResult>> Handle(BeginTotpRegistrationQuery q, CancellationToken ct)
     {
         try
         {
@@ -227,7 +227,7 @@ public sealed class CompleteTotpRegistrationCommandHandler(
 {
     private const int BackupCodeCount = 8;
 
-    public async Task<Result<CompleteTotpRegistrationResult>> Handle(CompleteTotpRegistrationCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CompleteTotpRegistrationResult>> Handle(CompleteTotpRegistrationCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -294,7 +294,7 @@ public sealed class ReportFido2ClientErrorCommandHandler(
     ILogger<ReportFido2ClientErrorCommandHandler> logger
 ) : IRequestHandler<ReportFido2ClientErrorCommand, Result<VoidResult>>
 {
-    public Task<Result<VoidResult>> Handle(ReportFido2ClientErrorCommand cmd, CancellationToken ct)
+    public ValueTask<Result<VoidResult>> Handle(ReportFido2ClientErrorCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -305,7 +305,7 @@ public sealed class ReportFido2ClientErrorCommandHandler(
             logger.LogWarning(ex, "Não foi possível registrar a falha WebAuthn do cliente (user {UserId}).", cmd.UserId);
         }
 
-        return Task.FromResult(Result<VoidResult>.Success(VoidResult.Value));
+        return ValueTask.FromResult(Result<VoidResult>.Success(VoidResult.Value));
     }
 }
 
@@ -314,7 +314,7 @@ public sealed class RenameMfaKeyCommandHandler(
     ILogger<RenameMfaKeyCommandHandler> logger
 ) : IRequestHandler<RenameMfaKeyCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RenameMfaKeyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RenameMfaKeyCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -340,7 +340,7 @@ public sealed class DeleteMfaKeyCommandHandler(
     ILogger<DeleteMfaKeyCommandHandler> logger
 ) : IRequestHandler<DeleteMfaKeyCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteMfaKeyCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteMfaKeyCommand cmd, CancellationToken ct)
     {
         try
         {

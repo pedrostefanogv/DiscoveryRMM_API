@@ -124,8 +124,8 @@ public class AgentRepositoryUpdateTests
         var detached = await repo.GetByIdAsync(created.Id);
         Assert.That(detached, Is.Not.Null);
 
-        // Campos gerenciados pelo próprio repositório (não vêm do payload).
-        var managed = new HashSet<string> { "Id", "CreatedAt", "UpdatedAt" };
+        // Campos gerenciados pelo próprio repositório ou por método dedicado (mTLS via UpdateMtlsCertAsync).
+        var managed = new HashSet<string> { "Id", "CreatedAt", "UpdatedAt", "MtlsCertSerial", "MtlsCertExpiresAtUtc" };
         var expected = new Dictionary<string, object?>();
         foreach (var prop in typeof(Agent).GetProperties())
         {

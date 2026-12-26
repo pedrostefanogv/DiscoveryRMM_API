@@ -4,7 +4,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.QueryHandlers;
@@ -14,7 +14,7 @@ public sealed class GetTicketRelationsQueryHandler(
     DiscoveryDbContext db)
     : IRequestHandler<GetTicketRelationsQuery, Result<IReadOnlyList<TicketRelationDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketRelationDto>>> Handle(GetTicketRelationsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<TicketRelationDto>>> Handle(GetTicketRelationsQuery q, CancellationToken ct)
     {
         var items = await relationRepo.GetByTicketAsync(q.TicketId, ct);
 

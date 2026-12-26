@@ -110,7 +110,11 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
 
         query = ApplyStatusVisibility(query, departmentId, publishedOnly, forAi);
 
-        var candidates = await query.Take(40).ToListAsync(ct);
+        var candidates = await query
+            .OrderByDescending(a => a.UpdatedAt)
+            .ThenBy(a => a.Id)
+            .Take(40)
+            .ToListAsync(ct);
 
         return candidates
             .OrderByDescending(a => ScoreKeywordMatch(a, terms))

@@ -2,13 +2,13 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Tickets.Commands;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.CommandHandlers;
 
 public sealed class CreateTicketSavedViewCommandHandler(ITicketSavedViewRepository repo) : IRequestHandler<CreateTicketSavedViewCommand, Result<TicketSavedView>>
 {
-    public async Task<Result<TicketSavedView>> Handle(CreateTicketSavedViewCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketSavedView>> Handle(CreateTicketSavedViewCommand cmd, CancellationToken ct)
     {
         var v = new TicketSavedView { Id = Guid.NewGuid(), UserId = cmd.UserId, ClientId = cmd.ClientId, Name = cmd.Name, FilterJson = cmd.FilterJson ?? "{}", IsShared = cmd.IsShared, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
         return Result<TicketSavedView>.Success(await repo.CreateAsync(v));
@@ -17,7 +17,7 @@ public sealed class CreateTicketSavedViewCommandHandler(ITicketSavedViewReposito
 
 public sealed class UpdateTicketSavedViewCommandHandler(ITicketSavedViewRepository repo) : IRequestHandler<UpdateTicketSavedViewCommand, Result<TicketSavedView>>
 {
-    public async Task<Result<TicketSavedView>> Handle(UpdateTicketSavedViewCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketSavedView>> Handle(UpdateTicketSavedViewCommand cmd, CancellationToken ct)
     {
         var v = await repo.GetByIdAsync(cmd.Id);
         if (v is null) return Result<TicketSavedView>.Failure(Error.NotFound("Saved view not found."));
@@ -31,4 +31,4 @@ public sealed class UpdateTicketSavedViewCommandHandler(ITicketSavedViewReposito
 }
 
 public sealed class DeleteTicketSavedViewCommandHandler(ITicketSavedViewRepository repo) : IRequestHandler<DeleteTicketSavedViewCommand, Result<VoidResult>>
-{ public async Task<Result<VoidResult>> Handle(DeleteTicketSavedViewCommand cmd, CancellationToken ct) { await repo.DeleteAsync(cmd.Id); return Result<VoidResult>.Success(VoidResult.Value); } }
+{ public async ValueTask<Result<VoidResult>> Handle(DeleteTicketSavedViewCommand cmd, CancellationToken ct) { await repo.DeleteAsync(cmd.Id); return Result<VoidResult>.Success(VoidResult.Value); } }

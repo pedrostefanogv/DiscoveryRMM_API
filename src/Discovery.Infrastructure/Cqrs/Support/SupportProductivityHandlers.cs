@@ -10,7 +10,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Support;
@@ -20,7 +20,7 @@ namespace Discovery.Infrastructure.Cqrs.Support;
 public sealed class CreateTicketMacroCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<CreateTicketMacroCommand, Result<TicketMacroDto>>
 {
-    public async Task<Result<TicketMacroDto>> Handle(CreateTicketMacroCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketMacroDto>> Handle(CreateTicketMacroCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.Name) || string.IsNullOrWhiteSpace(cmd.Content))
             return Result<TicketMacroDto>.Failure(Error.Validation("Name", "Nome e conteúdo da macro são obrigatórios."));
@@ -53,7 +53,7 @@ public sealed class CreateTicketMacroCommandHandler(DiscoveryDbContext db)
 public sealed class UpdateTicketMacroCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<UpdateTicketMacroCommand, Result<TicketMacroDto>>
 {
-    public async Task<Result<TicketMacroDto>> Handle(UpdateTicketMacroCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketMacroDto>> Handle(UpdateTicketMacroCommand cmd, CancellationToken ct)
     {
         var macro = await db.TicketMacros.FirstOrDefaultAsync(m => m.Id == cmd.Id, ct);
         if (macro is null)
@@ -78,7 +78,7 @@ public sealed class UpdateTicketMacroCommandHandler(DiscoveryDbContext db)
 public sealed class DeleteTicketMacroCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<DeleteTicketMacroCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteTicketMacroCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteTicketMacroCommand cmd, CancellationToken ct)
     {
         var macro = await db.TicketMacros.FirstOrDefaultAsync(m => m.Id == cmd.Id, ct);
         if (macro is null)
@@ -92,7 +92,7 @@ public sealed class DeleteTicketMacroCommandHandler(DiscoveryDbContext db)
 public sealed class ListTicketMacrosQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<ListTicketMacrosQuery, Result<IReadOnlyList<TicketMacroDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketMacroDto>>> Handle(ListTicketMacrosQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<TicketMacroDto>>> Handle(ListTicketMacrosQuery q, CancellationToken ct)
     {
         var query = db.TicketMacros.AsNoTracking().Where(m => m.IsActive);
         if (q.ClientId.HasValue)
@@ -153,7 +153,7 @@ internal static class TicketTemplateRules
 public sealed class CreateTicketTemplateCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<CreateTicketTemplateCommand, Result<TicketTemplateDto>>
 {
-    public async Task<Result<TicketTemplateDto>> Handle(CreateTicketTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketTemplateDto>> Handle(CreateTicketTemplateCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.Title))
             return Result<TicketTemplateDto>.Failure(Error.Validation("Title", "Informe o título do template."));
@@ -234,7 +234,7 @@ public sealed class CreateTicketTemplateCommandHandler(DiscoveryDbContext db)
 public sealed class UpdateTicketTemplateCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<UpdateTicketTemplateCommand, Result<TicketTemplateDto>>
 {
-    public async Task<Result<TicketTemplateDto>> Handle(UpdateTicketTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketTemplateDto>> Handle(UpdateTicketTemplateCommand cmd, CancellationToken ct)
     {
         var template = await db.TicketTemplates.FirstOrDefaultAsync(t => t.Id == cmd.Id, ct);
         if (template is null)
@@ -308,7 +308,7 @@ public sealed class DeleteTicketTemplateCommandHandler(DiscoveryDbContext db)
 {
     // Soft delete: sai da listagem, mas permanece na lixeira para restauração.
     // O histórico dos chamados não depende desta linha (snapshot template_name).
-    public async Task<Result<VoidResult>> Handle(DeleteTicketTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteTicketTemplateCommand cmd, CancellationToken ct)
     {
         var template = await db.TicketTemplates.FirstOrDefaultAsync(t => t.Id == cmd.Id, ct);
         if (template is null)
@@ -328,7 +328,7 @@ public sealed class DeleteTicketTemplateCommandHandler(DiscoveryDbContext db)
 public sealed class PurgeTicketTemplateCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<PurgeTicketTemplateCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(PurgeTicketTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(PurgeTicketTemplateCommand cmd, CancellationToken ct)
     {
         var template = await db.TicketTemplates.FirstOrDefaultAsync(t => t.Id == cmd.Id, ct);
         if (template is null)
@@ -354,7 +354,7 @@ public sealed class PurgeTicketTemplateCommandHandler(DiscoveryDbContext db)
 public sealed class RestoreTicketTemplateCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<RestoreTicketTemplateCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RestoreTicketTemplateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RestoreTicketTemplateCommand cmd, CancellationToken ct)
     {
         var template = await db.TicketTemplates.FirstOrDefaultAsync(t => t.Id == cmd.Id, ct);
         if (template is null)
@@ -375,7 +375,7 @@ public sealed class RestoreTicketTemplateCommandHandler(DiscoveryDbContext db)
 public sealed class ListTicketTemplatesQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<ListTicketTemplatesQuery, Result<IReadOnlyList<TicketTemplateDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketTemplateDto>>> Handle(ListTicketTemplatesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<TicketTemplateDto>>> Handle(ListTicketTemplatesQuery q, CancellationToken ct)
     {
         // Padrão: ativos e não excluídos. A lixeira entra por includeDeleted;
         // inativos entram por includeInactive (página de administração).
@@ -432,7 +432,7 @@ public sealed class ListTicketTemplatesQueryHandler(DiscoveryDbContext db)
 public sealed class CreateNotificationChannelCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<CreateNotificationChannelCommand, Result<NotificationChannelDto>>
 {
-    public async Task<Result<NotificationChannelDto>> Handle(CreateNotificationChannelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<NotificationChannelDto>> Handle(CreateNotificationChannelCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.Name))
             return Result<NotificationChannelDto>.Failure(Error.Validation("Name", "Nome do canal é obrigatório."));
@@ -464,7 +464,7 @@ public sealed class CreateNotificationChannelCommandHandler(DiscoveryDbContext d
 public sealed class UpdateNotificationChannelCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<UpdateNotificationChannelCommand, Result<NotificationChannelDto>>
 {
-    public async Task<Result<NotificationChannelDto>> Handle(UpdateNotificationChannelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<NotificationChannelDto>> Handle(UpdateNotificationChannelCommand cmd, CancellationToken ct)
     {
         var channel = await db.NotificationChannels.FirstOrDefaultAsync(c => c.Id == cmd.Id, ct);
         if (channel is null)
@@ -486,7 +486,7 @@ public sealed class UpdateNotificationChannelCommandHandler(DiscoveryDbContext d
 public sealed class DeleteNotificationChannelCommandHandler(DiscoveryDbContext db)
     : IRequestHandler<DeleteNotificationChannelCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteNotificationChannelCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteNotificationChannelCommand cmd, CancellationToken ct)
     {
         var channel = await db.NotificationChannels.FirstOrDefaultAsync(c => c.Id == cmd.Id, ct);
         if (channel is null)
@@ -500,7 +500,7 @@ public sealed class DeleteNotificationChannelCommandHandler(DiscoveryDbContext d
 public sealed class ListNotificationChannelsQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<ListNotificationChannelsQuery, Result<IReadOnlyList<NotificationChannelDto>>>
 {
-    public async Task<Result<IReadOnlyList<NotificationChannelDto>>> Handle(ListNotificationChannelsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<NotificationChannelDto>>> Handle(ListNotificationChannelsQuery q, CancellationToken ct)
     {
         var items = await db.NotificationChannels.AsNoTracking().OrderBy(c => c.Name).ToListAsync(ct);
         return Result<IReadOnlyList<NotificationChannelDto>>.Success(
@@ -515,7 +515,7 @@ public sealed class AddDepartmentMemberCommandHandler(
     IPermissionService? permissionService = null)
     : IRequestHandler<AddDepartmentMemberCommand, Result<DepartmentMemberDto>>
 {
-    public async Task<Result<DepartmentMemberDto>> Handle(AddDepartmentMemberCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<DepartmentMemberDto>> Handle(AddDepartmentMemberCommand cmd, CancellationToken ct)
     {
         // D13 — valida tenant e estado ativo antes de incluir o membro.
         var department = await db.Departments.AsNoTracking()
@@ -636,7 +636,7 @@ public sealed class RemoveDepartmentMemberCommandHandler(
     IPermissionService? permissionService = null)
     : IRequestHandler<RemoveDepartmentMemberCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RemoveDepartmentMemberCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RemoveDepartmentMemberCommand cmd, CancellationToken ct)
     {
         var member = await db.DepartmentMembers
             .FirstOrDefaultAsync(m => m.DepartmentId == cmd.DepartmentId && m.UserId == cmd.UserId, ct);
@@ -667,7 +667,7 @@ public sealed class RemoveDepartmentMemberCommandHandler(
 public sealed class ListDepartmentMembersQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<ListDepartmentMembersQuery, Result<IReadOnlyList<DepartmentMemberDto>>>
 {
-    public async Task<Result<IReadOnlyList<DepartmentMemberDto>>> Handle(ListDepartmentMembersQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<DepartmentMemberDto>>> Handle(ListDepartmentMembersQuery q, CancellationToken ct)
     {
         var members = await db.DepartmentMembers.AsNoTracking()
             .Where(m => m.DepartmentId == q.DepartmentId)
@@ -694,7 +694,7 @@ public sealed class GetTicketCsatSummaryQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetTicketCsatSummaryQuery, Result<TicketCsatSummaryDto>>
 {
-    public async Task<Result<TicketCsatSummaryDto>> Handle(GetTicketCsatSummaryQuery q, CancellationToken ct)
+    public async ValueTask<Result<TicketCsatSummaryDto>> Handle(GetTicketCsatSummaryQuery q, CancellationToken ct)
     {
         var access = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.View);
         if (!access.HasGlobalAccess)

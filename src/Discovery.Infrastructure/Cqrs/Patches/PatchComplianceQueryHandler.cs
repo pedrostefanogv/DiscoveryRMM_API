@@ -4,7 +4,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Patches;
@@ -31,7 +31,7 @@ namespace Discovery.Infrastructure.Cqrs.Patches;
 public sealed class GetPatchComplianceQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<GetPatchComplianceQuery, Result<PatchComplianceDto>>
 {
-    public async Task<Result<PatchComplianceDto>> Handle(GetPatchComplianceQuery query, CancellationToken ct)
+    public async ValueTask<Result<PatchComplianceDto>> Handle(GetPatchComplianceQuery query, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         var windowDays = query.ScanWindowDays is <= 0 or > 90 ? 7 : query.ScanWindowDays;

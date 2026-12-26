@@ -6,7 +6,7 @@ using Discovery.Core.DTOs.Users;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.Interfaces.Identity;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

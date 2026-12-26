@@ -6,7 +6,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Sites.CommandHandlers;
 
@@ -22,7 +22,7 @@ public sealed class SiteRestartCommandHandler(
 {
     private const int MaxMessageLength = 512;
 
-    public async Task<Result<SiteFanoutResponseDto>> Handle(SiteRestartCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SiteFanoutResponseDto>> Handle(SiteRestartCommand cmd, CancellationToken ct)
     {
         if (!messaging.IsConnected)
             return Result<SiteFanoutResponseDto>.Failure(Error.Validation("NATS", "NATS realtime transport unavailable."));
@@ -89,7 +89,7 @@ public sealed class SiteShutdownCommandHandler(
 {
     private const int MaxMessageLength = 512;
 
-    public async Task<Result<SiteFanoutResponseDto>> Handle(SiteShutdownCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SiteFanoutResponseDto>> Handle(SiteShutdownCommand cmd, CancellationToken ct)
     {
         if (!messaging.IsConnected)
             return Result<SiteFanoutResponseDto>.Failure(Error.Validation("NATS", "NATS realtime transport unavailable."));
@@ -137,7 +137,7 @@ public sealed class SiteWakeOnLanCommandHandler(
     IAgentHardwareRepository hardwareRepo
 ) : IRequestHandler<SiteWakeOnLanCommand, Result<SiteWakeOnLanResponseDto>>
 {
-    public async Task<Result<SiteWakeOnLanResponseDto>> Handle(SiteWakeOnLanCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<SiteWakeOnLanResponseDto>> Handle(SiteWakeOnLanCommand cmd, CancellationToken ct)
     {
         if (!messaging.IsConnected)
             return Result<SiteWakeOnLanResponseDto>.Failure(Error.Validation("NATS", "NATS realtime transport unavailable."));

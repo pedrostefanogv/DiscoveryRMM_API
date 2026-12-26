@@ -8,7 +8,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -35,7 +35,7 @@ public sealed class GetMyTicketsHandler(
     ITicketRepository ticketRepo
 ) : IRequestHandler<GetMyTicketsQuery, Result<IReadOnlyList<AgentTicketDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentTicketDto>>> Handle(GetMyTicketsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentTicketDto>>> Handle(GetMyTicketsQuery q, CancellationToken ct)
     {
         var tickets = await ticketRepo.GetByAgentOrClientUserAsync(q.AgentId, q.ClientUserId, q.WorkflowStateId, ct);
         var dtos = (tickets ?? [])
@@ -50,7 +50,7 @@ public sealed class GetMyTicketHandler(
     ITicketRepository ticketRepo
 ) : IRequestHandler<GetMyTicketQuery, Result<AgentTicketDto>>
 {
-    public async Task<Result<AgentTicketDto>> Handle(GetMyTicketQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentTicketDto>> Handle(GetMyTicketQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
         // Isolamento por agente + ClientUserId: impede IDOR entre agentes e entre usuários em PCs compartilhados.
@@ -70,7 +70,7 @@ public sealed class GetMyTicketFieldsHandler(
     IDepartmentCustomFieldService departmentCustomFieldService
 ) : IRequestHandler<GetMyTicketFieldsQuery, Result<IReadOnlyList<AgentTicketFieldDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentTicketFieldDto>>> Handle(GetMyTicketFieldsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentTicketFieldDto>>> Handle(GetMyTicketFieldsQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
         if (!AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
@@ -104,7 +104,7 @@ public sealed class CreateMyTicketHandler(
     IDepartmentCustomFieldService departmentCustomFieldService
 ) : IRequestHandler<CreateMyTicketCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(CreateMyTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(CreateMyTicketCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -193,7 +193,7 @@ public sealed class GetMyTicketTemplatesHandler(
     DiscoveryDbContext db
 ) : IRequestHandler<GetMyTicketTemplatesQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetMyTicketTemplatesQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetMyTicketTemplatesQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -277,7 +277,7 @@ public sealed class AddMyTicketCommentHandler(
     ILogger<AddMyTicketCommentHandler> logger
 ) : IRequestHandler<AddMyTicketCommentCommand, Result<AgentTicketCommentDto>>
 {
-    public async Task<Result<AgentTicketCommentDto>> Handle(AddMyTicketCommentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AgentTicketCommentDto>> Handle(AddMyTicketCommentCommand cmd, CancellationToken ct)
     {
         var owned = await ticketRepo.GetByIdAsync(cmd.TicketId);
         if (!AgentTicketAccessGuard.CanAccess(owned, cmd.AgentId, cmd.ClientUserId))
@@ -328,7 +328,7 @@ public sealed class GetMyTicketCommentsHandler(
 {
     private const string CommentEntityType = "TicketComment";
 
-    public async Task<Result<IReadOnlyList<AgentTicketCommentDto>>> Handle(GetMyTicketCommentsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentTicketCommentDto>>> Handle(GetMyTicketCommentsQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
         if (!AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
@@ -388,7 +388,7 @@ public sealed class GetMyTicketAnswersHandler(
     DiscoveryDbContext db
 ) : IRequestHandler<GetMyTicketAnswersQuery, Result<IReadOnlyList<AgentTicketAnswerDto>>>
 {
-    public async Task<Result<IReadOnlyList<AgentTicketAnswerDto>>> Handle(GetMyTicketAnswersQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AgentTicketAnswerDto>>> Handle(GetMyTicketAnswersQuery q, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(q.TicketId);
         if (!AgentTicketAccessGuard.CanAccess(ticket, q.AgentId, q.ClientUserId))
@@ -422,7 +422,7 @@ public sealed class ReopenMyTicketHandler(
     IRequestHandler<ReopenTicketCommand, Result<TicketDetailDto>> reopenHandler
 ) : IRequestHandler<ReopenMyTicketCommand, Result<TicketDetailDto>>
 {
-    public async Task<Result<TicketDetailDto>> Handle(ReopenMyTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketDetailDto>> Handle(ReopenMyTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
         // Isolamento por agent + ClientUserId: sem isso outro usuário/agent reabriria chamados de terceiros.
@@ -443,7 +443,7 @@ public sealed class RateMyTicketHandler(
     IRequestHandler<RateTicketCommand, Result<TicketDetailDto>> rateHandler
 ) : IRequestHandler<RateMyTicketCommand, Result<TicketDetailDto>>
 {
-    public async Task<Result<TicketDetailDto>> Handle(RateMyTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketDetailDto>> Handle(RateMyTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
         if (!AgentTicketAccessGuard.CanAccess(ticket, cmd.AgentId, cmd.ClientUserId))
@@ -460,7 +460,7 @@ public sealed class CloseAndRateMyTicketHandler(
     IActivityLogService activityLog
 ) : IRequestHandler<CloseAndRateMyTicketCommand, Result<object>>
 {
-    public async Task<Result<object>> Handle(CloseAndRateMyTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(CloseAndRateMyTicketCommand cmd, CancellationToken ct)
     {
         var ticket = await ticketRepo.GetByIdAsync(cmd.TicketId);
         if (!AgentTicketAccessGuard.CanAccess(ticket, cmd.AgentId, cmd.ClientUserId))

@@ -79,7 +79,7 @@ public class AgentHardwareMergeTests
         => new ReportAgentHardwareCommandHandler(
                 new FakeAgentRepository(new Agent { Id = AgentId, Hostname = "HOST" }),
                 hardwareRepo)
-            .Handle(cmd, CancellationToken.None);
+            .Handle(cmd, CancellationToken.None).AsTask();
 
     /// <summary>Inventário cru (vai como string em inventoryRaw).</summary>
     private static object InventoryRaw() => new

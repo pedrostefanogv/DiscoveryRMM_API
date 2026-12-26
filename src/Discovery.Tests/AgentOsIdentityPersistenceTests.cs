@@ -291,7 +291,7 @@ public class AgentOsIdentityPersistenceTests
             status = "Online",
         });
 
-        await Assert.DoesNotThrowAsync(() => handler.Handle(cmd, CancellationToken.None));
+        await Assert.DoesNotThrowAsync(() => handler.Handle(cmd, CancellationToken.None).AsTask());
     }
 
     // ─────────────────────────────────────────────────────────────────────

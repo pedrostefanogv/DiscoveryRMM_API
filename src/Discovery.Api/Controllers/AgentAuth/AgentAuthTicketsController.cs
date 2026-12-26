@@ -1,7 +1,7 @@
 using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.AgentAuth.Tickets;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Discovery.Api.Controllers;

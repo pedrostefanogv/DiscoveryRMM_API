@@ -5,7 +5,7 @@ using Discovery.Core.Cqrs.Push.Commands;
 using Discovery.Core.Cqrs.Push.Queries;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Options;
 
 namespace Discovery.Infrastructure.Cqrs.Push;
@@ -15,7 +15,7 @@ public sealed class RegisterPushSubscriptionCommandHandler(
     IOptions<PushOptions> options
 ) : IRequestHandler<RegisterPushSubscriptionCommand, Result<PushSubscriptionDto>>
 {
-    public async Task<Result<PushSubscriptionDto>> Handle(RegisterPushSubscriptionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PushSubscriptionDto>> Handle(RegisterPushSubscriptionCommand cmd, CancellationToken ct)
     {
         if (cmd.UserId == Guid.Empty)
             return Result<PushSubscriptionDto>.Failure(Error.Unauthorized("Usuario nao identificado."));
@@ -86,7 +86,7 @@ public sealed class DeletePushSubscriptionCommandHandler(
     IPushSubscriptionRepository repository
 ) : IRequestHandler<DeletePushSubscriptionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeletePushSubscriptionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeletePushSubscriptionCommand cmd, CancellationToken ct)
     {
         if (cmd.UserId == Guid.Empty)
             return Result<VoidResult>.Failure(Error.Unauthorized("Usuario nao identificado."));
@@ -105,7 +105,7 @@ public sealed class GetPushStatusQueryHandler(
     IPushSubscriptionRepository repository
 ) : IRequestHandler<GetPushStatusQuery, Result<PushConfigDto>>
 {
-    public async Task<Result<PushConfigDto>> Handle(GetPushStatusQuery q, CancellationToken ct)
+    public async ValueTask<Result<PushConfigDto>> Handle(GetPushStatusQuery q, CancellationToken ct)
     {
         var count = q.UserId == Guid.Empty
             ? 0

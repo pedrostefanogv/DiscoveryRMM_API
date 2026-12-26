@@ -1,6 +1,6 @@
 using System.Text;
 using System.Text.Json;
-using MediatR;
+using Mediator;
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.ConfigurationAudit.Queries;
 using Discovery.Core.Entities;
@@ -17,7 +17,7 @@ namespace Discovery.Infrastructure.Cqrs.ConfigurationAudit;
 public sealed class VerifyAuditChainQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<VerifyAuditChainQuery, Result<AuditChainVerifyDto>>
 {
-    public async Task<Result<AuditChainVerifyDto>> Handle(VerifyAuditChainQuery q, CancellationToken ct)
+    public async ValueTask<Result<AuditChainVerifyDto>> Handle(VerifyAuditChainQuery q, CancellationToken ct)
     {
         var rows = await LoadRowsAsync(db, q.From, q.To, ct);
         var result = AuditChainVerifier.Verify(AuditChainService.ScopeConfigurationAudits, rows);
@@ -47,7 +47,7 @@ public sealed class VerifyAuditChainQueryHandler(DiscoveryDbContext db)
 public sealed class ExportAuditChainQueryHandler(DiscoveryDbContext db)
     : IRequestHandler<ExportAuditChainQuery, Result<AuditChainExportDto>>
 {
-    public async Task<Result<AuditChainExportDto>> Handle(ExportAuditChainQuery q, CancellationToken ct)
+    public async ValueTask<Result<AuditChainExportDto>> Handle(ExportAuditChainQuery q, CancellationToken ct)
     {
         var rows = await VerifyAuditChainQueryHandler.LoadRowsAsync(db, q.From, q.To, ct);
         var format = string.Equals(q.Format, "csv", StringComparison.OrdinalIgnoreCase) ? "csv" : "json";

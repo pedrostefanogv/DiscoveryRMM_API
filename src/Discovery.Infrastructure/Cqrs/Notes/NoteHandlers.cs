@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.Notes.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Notes;
 
@@ -12,7 +12,7 @@ public sealed class ListNotesPageQueryHandler(
     INoteService service
 ) : IRequestHandler<ListNotesPageQuery, Result<CursorPageDto<NoteDto>>>
 {
-    public async Task<Result<CursorPageDto<NoteDto>>> Handle(ListNotesPageQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<NoteDto>>> Handle(ListNotesPageQuery q, CancellationToken ct)
     {
         var page = await service.GetPageAsync(q.ClientId, q.SiteId, q.AgentId, q.Cursor, q.Limit, ct);
         var dtos = page.Items.Select(n => new NoteDto(
@@ -35,7 +35,7 @@ public sealed class GetNoteByIdQueryHandler(
     INoteService service
 ) : IRequestHandler<GetNoteByIdQuery, Result<NoteDto>>
 {
-    public async Task<Result<NoteDto>> Handle(GetNoteByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<NoteDto>> Handle(GetNoteByIdQuery q, CancellationToken ct)
     {
         var note = await service.GetByIdAsync(q.Id, ct);
         return note is null
@@ -49,7 +49,7 @@ public sealed class CreateNoteCommandHandler(
     INoteService service
 ) : IRequestHandler<CreateNoteCommand, Result<NoteDto>>
 {
-    public async Task<Result<NoteDto>> Handle(CreateNoteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<NoteDto>> Handle(CreateNoteCommand cmd, CancellationToken ct)
     {
         var note = new EntityNote
         {
@@ -71,7 +71,7 @@ public sealed class UpdateNoteCommandHandler(
     INoteService service
 ) : IRequestHandler<UpdateNoteCommand, Result<NoteDto>>
 {
-    public async Task<Result<NoteDto>> Handle(UpdateNoteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<NoteDto>> Handle(UpdateNoteCommand cmd, CancellationToken ct)
     {
         var note = await service.GetByIdAsync(cmd.Id, ct);
         if (note is null)
@@ -92,7 +92,7 @@ public sealed class DeleteNoteCommandHandler(
     INoteService service
 ) : IRequestHandler<DeleteNoteCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteNoteCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteNoteCommand cmd, CancellationToken ct)
     {
         await service.DeleteAsync(cmd.Id, ct);
         return Result<VoidResult>.Success(VoidResult.Value);

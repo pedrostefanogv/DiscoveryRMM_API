@@ -1,7 +1,7 @@
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.MonitoringEvents.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.MonitoringEvents;
 
@@ -18,7 +18,7 @@ public sealed class ListMonitoringEventsQueryHandler(IAgentMonitoringEventReposi
 {
     private const int MaxLimit = 200;
 
-    public async Task<Result<IReadOnlyList<MonitoringEventDto>>> Handle(
+    public async ValueTask<Result<IReadOnlyList<MonitoringEventDto>>> Handle(
         ListMonitoringEventsQuery q, CancellationToken ct)
     {
         var limit = Math.Clamp(q.Limit, 1, MaxLimit);

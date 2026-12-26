@@ -4,7 +4,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.SoftwareInventory;
 
@@ -53,7 +53,7 @@ public sealed class ListAgentSoftwareQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<ListAgentSoftwareQuery, Result<SoftwareInventoryDto>>
 {
-    public async Task<Result<SoftwareInventoryDto>> Handle(ListAgentSoftwareQuery q, CancellationToken ct)
+    public async ValueTask<Result<SoftwareInventoryDto>> Handle(ListAgentSoftwareQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -80,7 +80,7 @@ public sealed class ListSoftwareInventoryQueryHandler(
     ISiteRepository siteRepo
 ) : IRequestHandler<ListSoftwareInventoryQuery, Result<SoftwareInventoryListDto>>
 {
-    public async Task<Result<SoftwareInventoryListDto>> Handle(ListSoftwareInventoryQuery q, CancellationToken ct)
+    public async ValueTask<Result<SoftwareInventoryListDto>> Handle(ListSoftwareInventoryQuery q, CancellationToken ct)
     {
         var resolved = await SoftwareInventoryScopeGuard.ResolveAuthorizedScopeAsync(q.Scope, q.ScopeId, scopeContext, siteRepo);
         if (resolved.IsFailure)
@@ -117,7 +117,7 @@ public sealed class ListSoftwareInstallationsQueryHandler(
     ISiteRepository siteRepo
 ) : IRequestHandler<ListSoftwareInstallationsQuery, Result<SoftwareInstallationsDto>>
 {
-    public async Task<Result<SoftwareInstallationsDto>> Handle(ListSoftwareInstallationsQuery q, CancellationToken ct)
+    public async ValueTask<Result<SoftwareInstallationsDto>> Handle(ListSoftwareInstallationsQuery q, CancellationToken ct)
     {
         var resolved = await SoftwareInventoryScopeGuard.ResolveAuthorizedScopeAsync(q.Scope, q.ScopeId, scopeContext, siteRepo);
         if (resolved.IsFailure)
@@ -155,7 +155,7 @@ public sealed class GetSoftwareInventoryScopeSnapshotQueryHandler(
     ISiteRepository siteRepo
 ) : IRequestHandler<GetSoftwareInventoryScopeSnapshotQuery, Result<ScopeSnapshotDto>>
 {
-    public async Task<Result<ScopeSnapshotDto>> Handle(GetSoftwareInventoryScopeSnapshotQuery q, CancellationToken ct)
+    public async ValueTask<Result<ScopeSnapshotDto>> Handle(GetSoftwareInventoryScopeSnapshotQuery q, CancellationToken ct)
     {
         var resolved = await SoftwareInventoryScopeGuard.ResolveAuthorizedScopeAsync(q.Scope, q.ScopeId, scopeContext, siteRepo);
         if (resolved.IsFailure)
@@ -180,7 +180,7 @@ public sealed class GetSoftwareInventorySnapshotQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetSoftwareInventorySnapshotQuery, Result<SnapshotDto>>
 {
-    public async Task<Result<SnapshotDto>> Handle(GetSoftwareInventorySnapshotQuery q, CancellationToken ct)
+    public async ValueTask<Result<SnapshotDto>> Handle(GetSoftwareInventorySnapshotQuery q, CancellationToken ct)
     {
         var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.View);
         if (!access.HasGlobalAccess)

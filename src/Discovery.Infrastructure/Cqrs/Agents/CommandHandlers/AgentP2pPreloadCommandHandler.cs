@@ -11,7 +11,7 @@ using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -154,7 +154,7 @@ public sealed class RequestP2pPreloadCommandHandler(
     IAppPackageRepository? appPackageRepo = null
 ) : IRequestHandler<RequestP2pPreloadCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(RequestP2pPreloadCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(RequestP2pPreloadCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
@@ -190,7 +190,7 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
     DiscoveryDbContext? db = null
 ) : IRequestHandler<RequestP2pPreloadForScopeCommand, Result<AutomationScopeDispatchResultDto>>
 {
-    public async Task<Result<AutomationScopeDispatchResultDto>> Handle(RequestP2pPreloadForScopeCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationScopeDispatchResultDto>> Handle(RequestP2pPreloadForScopeCommand cmd, CancellationToken ct)
     {
         var (payload, payloadError) = await P2pPreloadPayloadBuilder.BuildAsync(
             cmd.Packages,
@@ -513,7 +513,7 @@ public sealed class GetP2pPreloadStatusQueryHandler(
     IScopeContext? scopeContext = null
 ) : IRequestHandler<GetP2pPreloadStatusQuery, Result<P2pPreloadStatusDto>>
 {
-    public async Task<Result<P2pPreloadStatusDto>> Handle(GetP2pPreloadStatusQuery query, CancellationToken ct)
+    public async ValueTask<Result<P2pPreloadStatusDto>> Handle(GetP2pPreloadStatusQuery query, CancellationToken ct)
     {
         var packageId = query.PackageId?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(packageId))

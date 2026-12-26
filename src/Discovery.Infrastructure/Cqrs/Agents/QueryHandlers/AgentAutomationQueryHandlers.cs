@@ -6,7 +6,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
 
@@ -19,7 +19,7 @@ public sealed class GetAutomationExecutionsQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAutomationExecutionsQuery, Result<IReadOnlyList<AutomationExecutionDto>>>
 {
-    public async Task<Result<IReadOnlyList<AutomationExecutionDto>>> Handle(GetAutomationExecutionsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AutomationExecutionDto>>> Handle(GetAutomationExecutionsQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -72,7 +72,7 @@ public sealed class GetAgentAutomationPoliciesQueryHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<GetAgentAutomationPoliciesQuery, Result<AgentAutomationPolicyPreviewDto>>
 {
-    public async Task<Result<AgentAutomationPolicyPreviewDto>> Handle(GetAgentAutomationPoliciesQuery q, CancellationToken ct)
+    public async ValueTask<Result<AgentAutomationPolicyPreviewDto>> Handle(GetAgentAutomationPoliciesQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)

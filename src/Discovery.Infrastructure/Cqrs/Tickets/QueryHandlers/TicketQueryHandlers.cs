@@ -5,14 +5,14 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.QueryHandlers;
 
 public sealed class ListTicketsQueryHandler(ITicketQueryService queryService, IScopeContext scopeContext)
     : IRequestHandler<ListTicketsQuery, Result<CursorPageDto<TicketListItemDto>>>
 {
-    public async Task<Result<CursorPageDto<TicketListItemDto>>> Handle(ListTicketsQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<TicketListItemDto>>> Handle(ListTicketsQuery q, CancellationToken ct)
     {
         // Row-level security: injeta o ACL do usuário no filtro (mesmo padrão do Logs).
         var access = await scopeContext.GetAccessAsync(ResourceType.Tickets, ActionType.View);
@@ -31,7 +31,7 @@ public sealed class ListTicketsQueryHandler(ITicketQueryService queryService, IS
 public sealed class GetTicketByIdQueryHandler(ITicketQueryService queryService)
     : IRequestHandler<GetTicketByIdQuery, Result<TicketDetailDto>>
 {
-    public async Task<Result<TicketDetailDto>> Handle(GetTicketByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<TicketDetailDto>> Handle(GetTicketByIdQuery q, CancellationToken ct)
     {
         var dto = await queryService.GetTicketByIdAsync(q.Id, ct);
         if (dto is null)
@@ -43,7 +43,7 @@ public sealed class GetTicketByIdQueryHandler(ITicketQueryService queryService)
 public sealed class GetTicketSlaStatusQueryHandler(ISlaService slaService, ITicketRepository ticketRepo)
     : IRequestHandler<GetTicketSlaStatusQuery, Result<TicketSlaStatusDto>>
 {
-    public async Task<Result<TicketSlaStatusDto>> Handle(GetTicketSlaStatusQuery q, CancellationToken ct)
+    public async ValueTask<Result<TicketSlaStatusDto>> Handle(GetTicketSlaStatusQuery q, CancellationToken ct)
     {
         // Antes o handler descartava horas/percentual e devolvia o DTO com
         // expiração/pausa nulas — o endpoint /sla/status vinha vazio.
@@ -67,7 +67,7 @@ public sealed class GetTicketSlaStatusQueryHandler(ISlaService slaService, ITick
 public sealed class GetTicketCommentsQueryHandler(ITicketQueryService queryService)
     : IRequestHandler<GetTicketCommentsQuery, Result<CursorPageDto<TicketCommentDto>>>
 {
-    public async Task<Result<CursorPageDto<TicketCommentDto>>> Handle(GetTicketCommentsQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<TicketCommentDto>>> Handle(GetTicketCommentsQuery q, CancellationToken ct)
     {
         var result = await queryService.GetCommentsAsync(q.TicketId, q.Cursor, q.Limit, q.IncludeInternal, ct);
         return Result<CursorPageDto<TicketCommentDto>>.Success(result);

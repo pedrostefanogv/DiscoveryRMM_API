@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Tickets.Chat.Dtos;
 using Discovery.Core.Cqrs.Tickets.Chat.Queries;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Options;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.Chat;
@@ -12,7 +12,7 @@ namespace Discovery.Infrastructure.Cqrs.Tickets.Chat;
 public sealed class GetTicketChatStateQueryHandler(ITicketChatRepository chatRepository)
     : IRequestHandler<GetTicketChatStateQuery, Result<TicketChatStateDto>>
 {
-    public async Task<Result<TicketChatStateDto>> Handle(GetTicketChatStateQuery query, CancellationToken ct)
+    public async ValueTask<Result<TicketChatStateDto>> Handle(GetTicketChatStateQuery query, CancellationToken ct)
     {
         var session = await chatRepository.GetCurrentForTicketAsync(query.TicketId, ct);
         return Result<TicketChatStateDto>.Success(session is null
@@ -26,7 +26,7 @@ public sealed class GetTicketChatMessagesQueryHandler(
     ITicketChatRepository chatRepository)
     : IRequestHandler<GetTicketChatMessagesQuery, Result<IReadOnlyList<TicketChatMessageDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketChatMessageDto>>> Handle(GetTicketChatMessagesQuery query, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<TicketChatMessageDto>>> Handle(GetTicketChatMessagesQuery query, CancellationToken ct)
     {
         var limit = query.Limit <= 0 ? 200 : Math.Min(query.Limit, 500);
         var messages = query.BeforeSequence is > 0
@@ -46,7 +46,7 @@ public sealed class GetTicketChatHistoryQueryHandler(
     IOptions<TicketChatOptions> options)
     : IRequestHandler<GetTicketChatHistoryQuery, Result<IReadOnlyList<TicketChatSessionDto>>>
 {
-    public async Task<Result<IReadOnlyList<TicketChatSessionDto>>> Handle(GetTicketChatHistoryQuery query, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<TicketChatSessionDto>>> Handle(GetTicketChatHistoryQuery query, CancellationToken ct)
     {
         var take = query.Take <= 0 ? 20 : Math.Min(query.Take, Math.Max(1, options.Value.MaxHistoryPageSize));
         var sessions = query.UserId is { } userId
@@ -72,7 +72,7 @@ public sealed class GetTicketChatHistoryQueryHandler(
 public sealed class GetAgentActiveChatQueryHandler(ITicketChatRepository chatRepository)
     : IRequestHandler<GetAgentActiveChatQuery, Result<TicketChatStateDto>>
 {
-    public async Task<Result<TicketChatStateDto>> Handle(GetAgentActiveChatQuery query, CancellationToken ct)
+    public async ValueTask<Result<TicketChatStateDto>> Handle(GetAgentActiveChatQuery query, CancellationToken ct)
     {
         var session = await chatRepository.GetLatestForAgentAsync(query.AgentId, query.ClientUserId, ct);
         return Result<TicketChatStateDto>.Success(session is null
@@ -85,7 +85,7 @@ public sealed class GetAgentActiveChatQueryHandler(ITicketChatRepository chatRep
 public sealed class GetTicketChatSessionQueryHandler(ITicketChatRepository chatRepository)
     : IRequestHandler<GetTicketChatSessionQuery, Result<TicketChatStateDto>>
 {
-    public async Task<Result<TicketChatStateDto>> Handle(GetTicketChatSessionQuery query, CancellationToken ct)
+    public async ValueTask<Result<TicketChatStateDto>> Handle(GetTicketChatSessionQuery query, CancellationToken ct)
     {
         var session = await chatRepository.GetByIdAsync(query.SessionId, ct);
         return Result<TicketChatStateDto>.Success(session is null

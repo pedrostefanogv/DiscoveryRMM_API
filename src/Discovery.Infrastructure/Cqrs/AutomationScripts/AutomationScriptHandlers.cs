@@ -7,7 +7,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AutomationScripts;
 
@@ -32,7 +32,7 @@ internal static class AutomationScriptScopeGuard
 
 public sealed class ListAutomationScriptsQueryHandler(IAutomationScriptService svc, IScopeContext scopeContext) : IRequestHandler<ListAutomationScriptsQuery, Result<CursorPageDto<AutomationScriptSummaryDto>>>
 {
-    public async Task<Result<CursorPageDto<AutomationScriptSummaryDto>>> Handle(ListAutomationScriptsQuery q, CancellationToken ct)
+    public async ValueTask<Result<CursorPageDto<AutomationScriptSummaryDto>>> Handle(ListAutomationScriptsQuery q, CancellationToken ct)
     {
         // AccessList só garante Automation.View em algum escopo. O recorte é
         // aplicado no repositório (SQL), antes do cursor/Take.
@@ -47,7 +47,7 @@ public sealed class GetAutomationScriptByIdQueryHandler(
     IScopeContext scopeContext,
     ISiteRepository siteRepo) : IRequestHandler<GetAutomationScriptByIdQuery, Result<AutomationScriptDetailDto>>
 {
-    public async Task<Result<AutomationScriptDetailDto>> Handle(GetAutomationScriptByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutomationScriptDetailDto>> Handle(GetAutomationScriptByIdQuery q, CancellationToken ct)
     {
         var s = await svc.GetByIdAsync(q.Id, includeInactive: true, ct);
         if (s is null) return Result<AutomationScriptDetailDto>.Failure(Error.NotFound($"Script {q.Id} not found"));
@@ -66,7 +66,7 @@ public sealed class GetAutomationScriptAuditQueryHandler(
     ISiteRepository siteRepo,
     IAutomationScriptRepository? scriptRepo = null) : IRequestHandler<GetAutomationScriptAuditQuery, Result<IReadOnlyList<AutomationScriptAuditDto>>>
 {
-    public async Task<Result<IReadOnlyList<AutomationScriptAuditDto>>> Handle(GetAutomationScriptAuditQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AutomationScriptAuditDto>>> Handle(GetAutomationScriptAuditQuery q, CancellationToken ct)
     {
         Guid? scriptClientId;
         if (scriptRepo is null)
@@ -98,7 +98,7 @@ public sealed class GetAutomationScriptConsumeQueryHandler(
     IScopeContext scopeContext,
     ISiteRepository siteRepo) : IRequestHandler<GetAutomationScriptConsumeQuery, Result<AutomationScriptConsumeDto>>
 {
-    public async Task<Result<AutomationScriptConsumeDto>> Handle(GetAutomationScriptConsumeQuery q, CancellationToken ct)
+    public async ValueTask<Result<AutomationScriptConsumeDto>> Handle(GetAutomationScriptConsumeQuery q, CancellationToken ct)
     {
         // Verifica antes de consumir: GetConsumePayloadAsync registra um evento
         // "Consumed" na auditoria e não pode ser chamado para script alheio.
@@ -126,7 +126,7 @@ public sealed class CreateAutomationScriptCommandHandler(
     IAutomationScriptService svc,
     IScopeContext? scopeContext = null) : IRequestHandler<CreateAutomationScriptCommand, Result<AutomationScriptDetailDto>>
 {
-    public async Task<Result<AutomationScriptDetailDto>> Handle(CreateAutomationScriptCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationScriptDetailDto>> Handle(CreateAutomationScriptCommand cmd, CancellationToken ct)
     {
         var denied = await AutomationScriptScopeGuard.CheckClientAccessAsync(scopeContext, ActionType.Create, cmd.ClientId);
         if (denied is not null)
@@ -165,7 +165,7 @@ public sealed class UpdateAutomationScriptCommandHandler(
     IAutomationScriptService svc,
     IScopeContext? scopeContext = null) : IRequestHandler<UpdateAutomationScriptCommand, Result<AutomationScriptDetailDto>>
 {
-    public async Task<Result<AutomationScriptDetailDto>> Handle(UpdateAutomationScriptCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AutomationScriptDetailDto>> Handle(UpdateAutomationScriptCommand cmd, CancellationToken ct)
     {
         var existing = await svc.GetByIdAsync(cmd.Id, includeInactive: true, ct);
         if (existing is null) return Result<AutomationScriptDetailDto>.Failure(Error.NotFound($"Script {cmd.Id} not found"));
@@ -208,7 +208,7 @@ public sealed class DeleteAutomationScriptCommandHandler(
     IAutomationScriptService svc,
     IScopeContext? scopeContext = null) : IRequestHandler<DeleteAutomationScriptCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteAutomationScriptCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteAutomationScriptCommand cmd, CancellationToken ct)
     {
         var existing = await svc.GetByIdAsync(cmd.Id, includeInactive: true, ct);
         if (existing is null)

@@ -1,10 +1,13 @@
+using System.Reflection;
 using Discovery.Core.Cqrs;
 using Discovery.Core.Entities;
+using Discovery.Infrastructure.Cqrs.Behaviors;
 using Discovery.Infrastructure.Data;
 using Discovery.IntegrationTests.Fixtures;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Discovery.IntegrationTests;
 
@@ -28,6 +31,8 @@ public sealed class PostgresTransactionBehaviorTests
                 services.AddTransient<IRequestHandler<NestedSuccessThenOuterFailPgCommand, Result<VoidResult>>, NestedSuccessThenOuterFailPgCommandHandler>();
                 services.AddTransient<IRequestHandler<NestedSaveThenFailPgCommand, Result<VoidResult>>, NestedSaveThenFailPgCommandHandler>();
                 services.AddTransient<IRequestHandler<NestedSaveAndSucceedPgCommand, Result<VoidResult>>, NestedSaveAndSucceedPgCommandHandler>();
+                services.AddScoped(typeof(IPipelineBehavior<,>), typeof(TransactionBehavior<,>));
+                services.Replace(ServiceDescriptor.Scoped<IMediator, DynamicPgTestMediator>());
             });
     }
 
@@ -117,16 +122,52 @@ public sealed class PostgresTransactionBehaviorTests
         }
     }
 
-    public sealed record SaveThenFailPgCommand(Guid SavedId, Guid PendingId) : ICommand<Result<VoidResult>>;
-    public sealed record OuterWithNestedFailurePgCommand(Guid OuterId, Guid InnerId) : ICommand<Result<VoidResult>>;
-    public sealed record NestedSuccessThenOuterFailPgCommand(Guid OuterId, Guid InnerId) : ICommand<Result<VoidResult>>;
-    public sealed record NestedSaveThenFailPgCommand(Guid InnerId) : ICommand<Result<VoidResult>>;
-    public sealed record NestedSaveAndSucceedPgCommand(Guid InnerId) : ICommand<Result<VoidResult>>;
+    public sealed record SaveThenFailPgCommand(Guid SavedId, Guid PendingId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    public sealed record OuterWithNestedFailurePgCommand(Guid OuterId, Guid InnerId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    public sealed record NestedSuccessThenOuterFailPgCommand(Guid OuterId, Guid InnerId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    public sealed record NestedSaveThenFailPgCommand(Guid InnerId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+    public sealed record NestedSaveAndSucceedPgCommand(Guid InnerId) : Discovery.Core.Cqrs.ICommand<Result<VoidResult>>;
+
+    private sealed class DynamicPgTestMediator(IServiceProvider sp) : IMediator
+    {
+        private static readonly MethodInfo DispatchMethod =
+            typeof(DynamicPgTestMediator).GetMethod(nameof(DispatchTypedAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        public ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+            => (ValueTask<TResponse>)DispatchMethod.MakeGenericMethod(request.GetType(), typeof(TResponse))
+                .Invoke(this, [request, cancellationToken])!;
+        public ValueTask<TResponse> Send<TResponse>(Mediator.ICommand<TResponse> command, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)command, cancellationToken);
+        public ValueTask<TResponse> Send<TResponse>(Mediator.IQuery<TResponse> query, CancellationToken cancellationToken = default)
+            => Send((IRequest<TResponse>)query, cancellationToken);
+        public ValueTask<object?> Send(object message, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public IAsyncEnumerable<object?> CreateStream(object message, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification => ValueTask.CompletedTask;
+        public ValueTask Publish(object notification, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        private ValueTask<TResponse> DispatchTypedAsync<TRequest, TResponse>(TRequest request, CancellationToken ct)
+            where TRequest : IRequest<TResponse>
+        {
+            var handler = sp.GetRequiredService<IRequestHandler<TRequest, TResponse>>();
+            var behaviors = sp.GetServices<IPipelineBehavior<TRequest, TResponse>>().ToArray();
+            MessageHandlerDelegate<TRequest, TResponse> next = (req, token) => handler.Handle(req, token);
+            for (var i = behaviors.Length - 1; i >= 0; i--)
+            {
+                var behavior = behaviors[i];
+                var currentNext = next;
+                next = (req, token) => behavior.Handle(req, currentNext, token);
+            }
+            return next(request, ct);
+        }
+    }
 
     private sealed class SaveThenFailPgCommandHandler(DiscoveryDbContext db)
         : IRequestHandler<SaveThenFailPgCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(SaveThenFailPgCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(SaveThenFailPgCommand request, CancellationToken ct)
         {
             var now = DateTime.UtcNow;
             db.Clients.Add(new Client { Id = request.SavedId, Name = $"PG-Saved-{request.SavedId:N}", IsActive = true, CreatedAt = now, UpdatedAt = now });
@@ -140,7 +181,7 @@ public sealed class PostgresTransactionBehaviorTests
     private sealed class OuterWithNestedFailurePgCommandHandler(DiscoveryDbContext db, IMediator mediator)
         : IRequestHandler<OuterWithNestedFailurePgCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(OuterWithNestedFailurePgCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(OuterWithNestedFailurePgCommand request, CancellationToken ct)
         {
             var now = DateTime.UtcNow;
             db.Clients.Add(new Client { Id = request.OuterId, Name = $"PG-Outer-{request.OuterId:N}", IsActive = true, CreatedAt = now, UpdatedAt = now });
@@ -156,7 +197,7 @@ public sealed class PostgresTransactionBehaviorTests
     private sealed class NestedSuccessThenOuterFailPgCommandHandler(DiscoveryDbContext db, IMediator mediator)
         : IRequestHandler<NestedSuccessThenOuterFailPgCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(NestedSuccessThenOuterFailPgCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(NestedSuccessThenOuterFailPgCommand request, CancellationToken ct)
         {
             var now = DateTime.UtcNow;
             db.Clients.Add(new Client { Id = request.OuterId, Name = $"PG-OuterFail-{request.OuterId:N}", IsActive = true, CreatedAt = now, UpdatedAt = now });
@@ -172,7 +213,7 @@ public sealed class PostgresTransactionBehaviorTests
     private sealed class NestedSaveThenFailPgCommandHandler(DiscoveryDbContext db)
         : IRequestHandler<NestedSaveThenFailPgCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(NestedSaveThenFailPgCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(NestedSaveThenFailPgCommand request, CancellationToken ct)
         {
             var now = DateTime.UtcNow;
             db.Clients.Add(new Client { Id = request.InnerId, Name = $"PG-InnerFail-{request.InnerId:N}", IsActive = true, CreatedAt = now, UpdatedAt = now });
@@ -184,7 +225,7 @@ public sealed class PostgresTransactionBehaviorTests
     private sealed class NestedSaveAndSucceedPgCommandHandler(DiscoveryDbContext db)
         : IRequestHandler<NestedSaveAndSucceedPgCommand, Result<VoidResult>>
     {
-        public async Task<Result<VoidResult>> Handle(NestedSaveAndSucceedPgCommand request, CancellationToken ct)
+        public async ValueTask<Result<VoidResult>> Handle(NestedSaveAndSucceedPgCommand request, CancellationToken ct)
         {
             var now = DateTime.UtcNow;
             db.Clients.Add(new Client { Id = request.InnerId, Name = $"PG-InnerOk-{request.InnerId:N}", IsActive = true, CreatedAt = now, UpdatedAt = now });

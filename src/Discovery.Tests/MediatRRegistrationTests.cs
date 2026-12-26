@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Agents.Notifications.Commands;
 using Discovery.Core.Cqrs.Agents.StartupTasks.Commands;
 using Discovery.Api.Cqrs.DependencyInjection;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Discovery.Tests;

@@ -145,12 +145,21 @@ public class DashboardService : IDashboardService
         var commandsTotal = commandCounts.Values.Sum();
         var commandsSuccessRate = CalculateSuccessRate(commandsCompleted, commandsFailed);
 
-        var ticketsTotal = await scopedTickets.CountAsync(cancellationToken);
-        var ticketsOpen = await scopedTickets.CountAsync(t => t.ClosedAt == null, cancellationToken);
-        var ticketsClosed = await scopedTickets.CountAsync(t => t.ClosedAt != null, cancellationToken);
-        var ticketsSlaBreachedOpen = await scopedTickets.CountAsync(
-            t => t.ClosedAt == null && t.SlaBreached,
-            cancellationToken);
+        var ticketAgg = await scopedTickets
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                Open = g.Count(t => t.ClosedAt == null),
+                Closed = g.Count(t => t.ClosedAt != null),
+                SlaBreachedOpen = g.Count(t => t.ClosedAt == null && t.SlaBreached)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var ticketsTotal = ticketAgg?.Total ?? 0;
+        var ticketsOpen = ticketAgg?.Open ?? 0;
+        var ticketsClosed = ticketAgg?.Closed ?? 0;
+        var ticketsSlaBreachedOpen = ticketAgg?.SlaBreachedOpen ?? 0;
 
         var logCounts = await scopedLogsWindow
             .GroupBy(l => l.Level)
@@ -178,15 +187,31 @@ public class DashboardService : IDashboardService
         var automationSuccessRate = CalculateSuccessRate(automationCompleted, automationFailed);
 
         // ── Clients & Sites counts ────────────────────────────────────
-        var (clientsTotal, clientsActive) = level switch
+        int clientsTotal;
+        int clientsActive;
+        if (level == DashboardScopeLevel.Global)
         {
-            DashboardScopeLevel.Global => (
-                await _db.Clients.AsNoTracking().CountAsync(cancellationToken),
-                await _db.Clients.AsNoTracking().CountAsync(c => c.IsActive, cancellationToken)),
-            DashboardScopeLevel.Client => (1, 1),
-            DashboardScopeLevel.Site => (1, 1),
-            _ => (0, 0)
-        };
+            var clientAgg = await _db.Clients.AsNoTracking()
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    Total = g.Count(),
+                    Active = g.Count(c => c.IsActive)
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+            clientsTotal = clientAgg?.Total ?? 0;
+            clientsActive = clientAgg?.Active ?? 0;
+        }
+        else if (level is DashboardScopeLevel.Client or DashboardScopeLevel.Site)
+        {
+            clientsTotal = 1;
+            clientsActive = 1;
+        }
+        else
+        {
+            clientsTotal = 0;
+            clientsActive = 0;
+        }
 
         var sitesTotal = level switch
         {
@@ -242,24 +267,76 @@ public class DashboardService : IDashboardService
     private async Task<Dictionary<Guid, int>> ResolveGraceBySiteAsync(IEnumerable<Guid> siteIds)
     {
         var distinctIds = siteIds.Distinct().ToList();
+        var result = new Dictionary<Guid, int>(distinctIds.Count);
         if (distinctIds.Count == 0)
-            return new Dictionary<Guid, int>();
+            return result;
 
-        var tasks = distinctIds.Select(async siteId =>
+        // Consulta em lote única quando as tabelas de configuração estão no modelo EF
+        // (evita N roundtrips e o bug latente de Task.WhenAll sobre DbContext scoped).
+        // Em contextos de teste reduzidos, cai no resolver sequencial.
+        if (_db.Model.FindEntityType(typeof(ServerConfiguration)) is null ||
+            _db.Model.FindEntityType(typeof(SiteConfiguration)) is null ||
+            _db.Model.FindEntityType(typeof(ClientConfiguration)) is null)
         {
-            try
+            foreach (var siteId in distinctIds)
             {
-                var resolved = await _configurationResolver.ResolveForSiteAsync(siteId);
-                return (siteId, grace: resolved.AgentOnlineGraceSeconds);
+                try
+                {
+                    var resolved = await _configurationResolver.ResolveForSiteAsync(siteId);
+                    result[siteId] = resolved.AgentOnlineGraceSeconds;
+                }
+                catch
+                {
+                    result[siteId] = DefaultOnlineGraceSeconds;
+                }
             }
-            catch
-            {
-                return (siteId, grace: DefaultOnlineGraceSeconds);
-            }
-        });
+            return result;
+        }
 
-        var values = await Task.WhenAll(tasks);
-        return values.ToDictionary(item => item.siteId, item => item.grace);
+        var serverGrace = await _db.ServerConfigurations
+            .AsNoTracking()
+            .OrderBy(s => s.Id)
+            .Select(s => (int?)s.AgentOnlineGraceSeconds)
+            .FirstOrDefaultAsync() ?? DefaultOnlineGraceSeconds;
+
+        var siteClientMap = await _db.Sites
+            .AsNoTracking()
+            .Where(s => distinctIds.Contains(s.Id))
+            .Select(s => new { s.Id, s.ClientId })
+            .ToDictionaryAsync(s => s.Id, s => s.ClientId);
+
+        var siteOverrides = await _db.SiteConfigurations
+            .AsNoTracking()
+            .Where(c => distinctIds.Contains(c.SiteId))
+            .Select(c => new { c.SiteId, c.AgentOnlineGraceSeconds })
+            .ToDictionaryAsync(c => c.SiteId, c => c.AgentOnlineGraceSeconds);
+
+        var clientIds = siteClientMap.Values.Distinct().ToList();
+        var clientOverrides = clientIds.Count == 0
+            ? new Dictionary<Guid, int?>()
+            : await _db.ClientConfigurations
+                .AsNoTracking()
+                .Where(c => clientIds.Contains(c.ClientId))
+                .Select(c => new { c.ClientId, c.AgentOnlineGraceSeconds })
+                .ToDictionaryAsync(c => c.ClientId, c => c.AgentOnlineGraceSeconds);
+
+        foreach (var siteId in distinctIds)
+        {
+            if (siteOverrides.TryGetValue(siteId, out var siteGrace) && siteGrace.HasValue)
+            {
+                result[siteId] = siteGrace.Value;
+                continue;
+            }
+            if (siteClientMap.TryGetValue(siteId, out var clientId) &&
+                clientOverrides.TryGetValue(clientId, out var clientGrace) && clientGrace.HasValue)
+            {
+                result[siteId] = clientGrace.Value;
+                continue;
+            }
+            result[siteId] = serverGrace;
+        }
+
+        return result;
     }
 
     private async Task<IReadOnlyDictionary<Guid, HeartbeatCacheEntry>> GetHeartbeatSnapshotAsync(

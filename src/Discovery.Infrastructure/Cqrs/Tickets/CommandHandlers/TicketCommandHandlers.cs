@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Tickets.Commands;
 using Discovery.Core.Cqrs.Tickets.Dtos;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using TicketCommandService = Discovery.Infrastructure.Services.TicketCommandService;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets.CommandHandlers;
@@ -14,7 +14,7 @@ public sealed class CreateTicketCommandHandler(
     IDepartmentCustomFieldService departmentCustomFieldService
 ) : IRequestHandler<CreateTicketCommand, Result<TicketDetailDto>>
 {
-    public async Task<Result<TicketDetailDto>> Handle(CreateTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketDetailDto>> Handle(CreateTicketCommand cmd, CancellationToken ct)
     {
         // Template (opcional) + validação dos campos personalizados + snapshot.
         var submission = await ticketSubmissionService.PrepareAsync(
@@ -72,7 +72,7 @@ public sealed class UpdateTicketCommandHandler(
     ITicketCommandService ticketCommandService
 ) : IRequestHandler<UpdateTicketCommand, Result<TicketDetailDto>>
 {
-    public async Task<Result<TicketDetailDto>> Handle(UpdateTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TicketDetailDto>> Handle(UpdateTicketCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -106,7 +106,7 @@ public sealed class TransitionTicketStateCommandHandler(
     ITicketRepository ticketRepo
 ) : IRequestHandler<TransitionTicketStateCommand, Result<TransitionTicketStateResult>>
 {
-    public async Task<Result<TransitionTicketStateResult>> Handle(TransitionTicketStateCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<TransitionTicketStateResult>> Handle(TransitionTicketStateCommand cmd, CancellationToken ct)
     {
         // Captura o estado anterior ANTES da transição: o handler devolvia o
         // novo estado nas duas posições (Previous == New).
@@ -122,7 +122,7 @@ public sealed class AddTicketCommentCommandHandler(
     ITicketCommandService ticketCommandService
 ) : IRequestHandler<AddTicketCommentCommand, Result<AddTicketCommentResult>>
 {
-    public async Task<Result<AddTicketCommentResult>> Handle(AddTicketCommentCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AddTicketCommentResult>> Handle(AddTicketCommentCommand cmd, CancellationToken ct)
     {
         try
         {
@@ -141,7 +141,7 @@ public sealed class AssignTicketCommandHandler(
     ITicketCommandService ticketCommandService
 ) : IRequestHandler<AssignTicketCommand, Result<AssignTicketResult>>
 {
-    public async Task<Result<AssignTicketResult>> Handle(AssignTicketCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AssignTicketResult>> Handle(AssignTicketCommand cmd, CancellationToken ct)
     {
         try
         {

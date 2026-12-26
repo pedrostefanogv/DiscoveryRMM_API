@@ -3,7 +3,7 @@ using Discovery.Core.Cqrs.Roles.Commands;
 using Discovery.Core.Cqrs.Roles.Queries;
 using Discovery.Core.DTOs.Roles;
 using Discovery.Core.Enums.Identity;
-using MediatR;
+using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 using Discovery.Api;

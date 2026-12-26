@@ -7,7 +7,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Agents.CommandHandlers;
 
@@ -21,7 +21,7 @@ public sealed class UpdateAgentSoftwareCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<UpdateAgentSoftwareCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(UpdateAgentSoftwareCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(UpdateAgentSoftwareCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -104,7 +104,7 @@ public sealed class InstallAgentSoftwareCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<InstallAgentSoftwareCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(InstallAgentSoftwareCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(InstallAgentSoftwareCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
@@ -178,7 +178,7 @@ public sealed class UninstallAgentSoftwareCommandHandler(
     IAutomationExecutionReportRepository reportRepo
 ) : IRequestHandler<UninstallAgentSoftwareCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(UninstallAgentSoftwareCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(UninstallAgentSoftwareCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)

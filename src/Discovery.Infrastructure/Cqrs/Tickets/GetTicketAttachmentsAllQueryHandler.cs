@@ -2,7 +2,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Tickets.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Infrastructure.Data;
-using MediatR;
+using Mediator;
 using Microsoft.EntityFrameworkCore;
 
 namespace Discovery.Infrastructure.Cqrs.Tickets;
@@ -23,7 +23,7 @@ public sealed class GetTicketAttachmentsAllQueryHandler(
     private const string TicketEntityType = "Ticket";
     private const string CommentEntityType = "TicketComment";
 
-    public async Task<Result<CursorPageDto<TicketAttachmentEntryDto>>> Handle(
+    public async ValueTask<Result<CursorPageDto<TicketAttachmentEntryDto>>> Handle(
         GetTicketAttachmentsAllQuery q, CancellationToken ct)
     {
         var limit = Math.Clamp(q.Limit, 1, 200);

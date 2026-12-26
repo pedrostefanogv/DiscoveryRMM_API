@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.AgentAuth.Knowledge;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
 
@@ -14,7 +14,7 @@ public sealed class GetKnowledgeArticlesHandler(
     IKnowledgeArticleRepository knowledgeRepo
 ) : IRequestHandler<GetKnowledgeArticlesQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetKnowledgeArticlesQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetKnowledgeArticlesQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -82,7 +82,7 @@ public sealed class GetKnowledgeArticleHandler(
     IKnowledgeArticleRepository knowledgeRepo
 ) : IRequestHandler<GetKnowledgeArticleQuery, Result<object>>
 {
-    public async Task<Result<object>> Handle(GetKnowledgeArticleQuery q, CancellationToken ct)
+    public async ValueTask<Result<object>> Handle(GetKnowledgeArticleQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
@@ -136,7 +136,7 @@ public sealed class GetKnowledgeArticlePagesHandler(
     IKnowledgeArticlePageRepository pageRepo)
     : IRequestHandler<GetKnowledgeArticlePagesQuery, Result<IReadOnlyList<ArticlePageTreeNode>>>
 {
-    public async Task<Result<IReadOnlyList<ArticlePageTreeNode>>> Handle(GetKnowledgeArticlePagesQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<ArticlePageTreeNode>>> Handle(GetKnowledgeArticlePagesQuery q, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)

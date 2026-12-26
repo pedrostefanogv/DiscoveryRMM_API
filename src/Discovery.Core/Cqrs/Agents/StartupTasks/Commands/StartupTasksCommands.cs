@@ -5,7 +5,7 @@ using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.Interfaces.Auth;
-using MediatR;
+using Mediator;
 using System.Text.Json;
 
 namespace Discovery.Core.Cqrs.Agents.StartupTasks.Commands;
@@ -52,7 +52,7 @@ public sealed class StartupItemActionCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<StartupItemActionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(StartupItemActionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(StartupItemActionCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));
@@ -85,7 +85,7 @@ public sealed class ScheduledTaskActionCommandHandler(
     IScopeContext scopeContext
 ) : IRequestHandler<ScheduledTaskActionCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(ScheduledTaskActionCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(ScheduledTaskActionCommand cmd, CancellationToken ct)
     {
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null) return Result<VoidResult>.Failure(Error.NotFound("Agent not found."));

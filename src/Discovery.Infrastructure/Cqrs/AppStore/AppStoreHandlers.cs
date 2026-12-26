@@ -4,7 +4,7 @@ using Discovery.Core.Cqrs.AppStore.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
-using MediatR;
+using Mediator;
 using Microsoft.Extensions.Logging;
 
 namespace Discovery.Infrastructure.Cqrs.AppStore;
@@ -14,7 +14,7 @@ namespace Discovery.Infrastructure.Cqrs.AppStore;
 public sealed class SearchAppStoreQueryHandler(IAppStoreService svc)
     : IRequestHandler<SearchAppStoreQuery, Result<AppCatalogSearchResultDto>>
 {
-    public async Task<Result<AppCatalogSearchResultDto>> Handle(SearchAppStoreQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppCatalogSearchResultDto>> Handle(SearchAppStoreQuery q, CancellationToken ct)
     {
         var result = await svc.SearchCatalogAsync(q.InstallationType, q.Search, q.Architecture, q.Limit, q.Cursor, ct);
         return Result<AppCatalogSearchResultDto>.Success(result);
@@ -24,7 +24,7 @@ public sealed class SearchAppStoreQueryHandler(IAppStoreService svc)
 public sealed class GetAppStoreCatalogQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetAppStoreCatalogQuery, Result<AppCatalogSearchResultDto>>
 {
-    public async Task<Result<AppCatalogSearchResultDto>> Handle(GetAppStoreCatalogQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppCatalogSearchResultDto>> Handle(GetAppStoreCatalogQuery q, CancellationToken ct)
     {
         var instType = (AppInstallationType)q.InstallationType;
         var result = await svc.SearchCatalogAsync(instType, q.Search, q.Architecture, q.Limit, q.Cursor, ct);
@@ -35,7 +35,7 @@ public sealed class GetAppStoreCatalogQueryHandler(IAppStoreService svc)
 public sealed class GetCatalogPackageByIdQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetCatalogPackageByIdQuery, Result<AppCatalogPackageDto>>
 {
-    public async Task<Result<AppCatalogPackageDto>> Handle(GetCatalogPackageByIdQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppCatalogPackageDto>> Handle(GetCatalogPackageByIdQuery q, CancellationToken ct)
     {
         var pkg = await svc.GetCatalogPackageByIdAsync((AppInstallationType)q.InstallationType, q.PackageId, ct);
         return pkg is null
@@ -49,7 +49,7 @@ public sealed class GetCatalogPackageByIdQueryHandler(IAppStoreService svc)
 public sealed class UpsertCustomAppPackageCommandHandler(IAppStoreService svc)
     : IRequestHandler<UpsertCustomAppPackageCommand, Result<AppCatalogPackageDto>>
 {
-    public async Task<Result<AppCatalogPackageDto>> Handle(UpsertCustomAppPackageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AppCatalogPackageDto>> Handle(UpsertCustomAppPackageCommand cmd, CancellationToken ct)
     {
         var request = new UpsertCustomAppCatalogPackageRequest
         {
@@ -111,7 +111,7 @@ public sealed class DeleteCustomAppPackageCommandHandler(
     IAppStoreService appStore)
     : IRequestHandler<DeleteCustomAppPackageCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteCustomAppPackageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteCustomAppPackageCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.PackageId))
             return Result<VoidResult>.Failure(Error.Validation("packageId", "PackageId e obrigatorio."));
@@ -201,7 +201,7 @@ public sealed class DeleteCustomAppPackageCommandHandler(
 public sealed class RestoreCustomAppPackageCommandHandler(IAppPackageRepository repository)
     : IRequestHandler<RestoreCustomAppPackageCommand, Result<RestoreCustomAppPackageResult>>
 {
-    public async Task<Result<RestoreCustomAppPackageResult>> Handle(RestoreCustomAppPackageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<RestoreCustomAppPackageResult>> Handle(RestoreCustomAppPackageCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.PackageId))
             return Result<RestoreCustomAppPackageResult>.Failure(Error.Validation("packageId", "PackageId e obrigatorio."));
@@ -228,7 +228,7 @@ public sealed class PurgeCustomAppPackageCommandHandler(
     ILogger<PurgeCustomAppPackageCommandHandler> logger)
     : IRequestHandler<PurgeCustomAppPackageCommand, Result<PurgeCustomAppPackageResult>>
 {
-    public async Task<Result<PurgeCustomAppPackageResult>> Handle(PurgeCustomAppPackageCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<PurgeCustomAppPackageResult>> Handle(PurgeCustomAppPackageCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.PackageId))
             return Result<PurgeCustomAppPackageResult>.Failure(Error.Validation("packageId", "PackageId e obrigatorio."));
@@ -366,7 +366,7 @@ public sealed class PurgeCustomAppPackageCommandHandler(
 public sealed class CleanupOrphanApprovalRulesCommandHandler(IAppStoreService appStore)
     : IRequestHandler<CleanupOrphanApprovalRulesCommand, Result<CleanupOrphanApprovalRulesResult>>
 {
-    public async Task<Result<CleanupOrphanApprovalRulesResult>> Handle(CleanupOrphanApprovalRulesCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<CleanupOrphanApprovalRulesResult>> Handle(CleanupOrphanApprovalRulesCommand cmd, CancellationToken ct)
     {
         var result = await appStore.CleanupOrphanApprovalRulesAsync(cmd.DryRun, cmd.ChangedBy, ct);
         return Result<CleanupOrphanApprovalRulesResult>.Success(result);
@@ -376,7 +376,7 @@ public sealed class CleanupOrphanApprovalRulesCommandHandler(IAppStoreService ap
 public sealed class DeleteCustomAppPackageFileCommandHandler(IAppStoreService svc)
     : IRequestHandler<DeleteCustomAppPackageFileCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteCustomAppPackageFileCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteCustomAppPackageFileCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.PackageId))
             return Result<VoidResult>.Failure(Error.Validation("packageId", "PackageId e obrigatorio."));
@@ -393,7 +393,7 @@ public sealed class DeleteCustomAppPackageFileCommandHandler(IAppStoreService sv
 public sealed class DeleteCustomAppPackageIconCommandHandler(IAppStoreService svc)
     : IRequestHandler<DeleteCustomAppPackageIconCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteCustomAppPackageIconCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteCustomAppPackageIconCommand cmd, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cmd.PackageId))
             return Result<VoidResult>.Failure(Error.Validation("packageId", "PackageId e obrigatorio."));
@@ -412,7 +412,7 @@ public sealed class DeleteCustomAppPackageIconCommandHandler(IAppStoreService sv
 public sealed class GetAppStoreEffectiveAppsQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetAppStoreEffectiveAppsQuery, Result<IReadOnlyList<EffectiveApprovedAppDto>>>
 {
-    public async Task<Result<IReadOnlyList<EffectiveApprovedAppDto>>> Handle(GetAppStoreEffectiveAppsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<EffectiveApprovedAppDto>>> Handle(GetAppStoreEffectiveAppsQuery q, CancellationToken ct)
     {
         var apps = await svc.GetEffectiveAppsAsync(q.ClientId, q.SiteId, q.AgentId, q.InstallationType, ct);
         return Result<IReadOnlyList<EffectiveApprovedAppDto>>.Success(apps);
@@ -424,7 +424,7 @@ public sealed class GetAppStoreEffectiveAppsQueryHandler(IAppStoreService svc)
 public sealed class GetAppStoreApprovalsQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetAppStoreApprovalsQuery, Result<IReadOnlyList<AppApprovalRuleResolvedDto>>>
 {
-    public async Task<Result<IReadOnlyList<AppApprovalRuleResolvedDto>>> Handle(GetAppStoreApprovalsQuery q, CancellationToken ct)
+    public async ValueTask<Result<IReadOnlyList<AppApprovalRuleResolvedDto>>> Handle(GetAppStoreApprovalsQuery q, CancellationToken ct)
     {
         var instType = (AppInstallationType)(q.InstallationType ?? 0);
         var rules = await svc.GetRulesByScopeAsync(q.ScopeType ?? AppApprovalScopeType.Global, q.ScopeId, instType, ct);
@@ -435,7 +435,7 @@ public sealed class GetAppStoreApprovalsQueryHandler(IAppStoreService svc)
 public sealed class UpsertAppApprovalRuleCommandHandler(IAppStoreService svc)
     : IRequestHandler<UpsertAppApprovalRuleCommand, Result<AppApprovalRuleResolvedDto>>
 {
-    public async Task<Result<AppApprovalRuleResolvedDto>> Handle(UpsertAppApprovalRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<AppApprovalRuleResolvedDto>> Handle(UpsertAppApprovalRuleCommand cmd, CancellationToken ct)
     {
         var rule = await svc.UpsertRuleAsync(
             cmd.ScopeType, cmd.ScopeId,
@@ -449,7 +449,7 @@ public sealed class UpsertAppApprovalRuleCommandHandler(IAppStoreService svc)
 public sealed class DeleteAppApprovalRuleCommandHandler(IAppStoreService svc)
     : IRequestHandler<DeleteAppApprovalRuleCommand, Result<VoidResult>>
 {
-    public async Task<Result<VoidResult>> Handle(DeleteAppApprovalRuleCommand cmd, CancellationToken ct)
+    public async ValueTask<Result<VoidResult>> Handle(DeleteAppApprovalRuleCommand cmd, CancellationToken ct)
     {
         var deleted = await svc.DeleteRuleAsync(cmd.RuleId, cmd.Reason, cmd.ChangedBy, cmd.IpAddress, ct);
         // Regra inexistente não é sucesso silencioso: a UI avisava "Regra removida"
@@ -463,7 +463,7 @@ public sealed class DeleteAppApprovalRuleCommandHandler(IAppStoreService svc)
 public sealed class GetAppStoreResolvedApprovalsQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetAppStoreResolvedApprovalsQuery, Result<AppApprovalResolvedPageDto>>
 {
-    public async Task<Result<AppApprovalResolvedPageDto>> Handle(GetAppStoreResolvedApprovalsQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppApprovalResolvedPageDto>> Handle(GetAppStoreResolvedApprovalsQuery q, CancellationToken ct)
     {
         // Escopo sem id não tem cadeia para resolver: antes isso virava
         // InvalidOperationException (500) dentro do service. A aba também não
@@ -488,7 +488,7 @@ public sealed class GetAppStoreResolvedApprovalsQueryHandler(IAppStoreService sv
 public sealed class GetAppStoreUpdateIntentQueryHandler(IAppStoreUpdateIntentService svc)
     : IRequestHandler<GetAppStoreUpdateIntentQuery, Result<AppStoreUpdateIntentPageDto>>
 {
-    public async Task<Result<AppStoreUpdateIntentPageDto>> Handle(GetAppStoreUpdateIntentQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppStoreUpdateIntentPageDto>> Handle(GetAppStoreUpdateIntentQuery q, CancellationToken ct)
     {
         if (!Enum.IsDefined(q.ScopeType))
         {
@@ -519,7 +519,7 @@ public sealed class GetAppStoreUpdateIntentQueryHandler(IAppStoreUpdateIntentSer
 public sealed class GetAppStoreApprovalAuditQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetAppStoreApprovalAuditQuery, Result<AppApprovalAuditPageDto>>
 {
-    public async Task<Result<AppApprovalAuditPageDto>> Handle(GetAppStoreApprovalAuditQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppApprovalAuditPageDto>> Handle(GetAppStoreApprovalAuditQuery q, CancellationToken ct)
     {
         var instType = (AppInstallationType)(q.InstallationType ?? 0);
         var page = await svc.GetAuditHistoryAsync(instType, q.PackageId, q.ScopeType, q.ScopeId, q.ChangedBy, q.ChangedFrom, q.ChangedTo, q.ChangeType, q.Limit, q.Cursor, ct);
@@ -532,7 +532,7 @@ public sealed class GetAppStoreApprovalAuditQueryHandler(IAppStoreService svc)
 public sealed class GetAppStorePackageDiffQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetAppStorePackageDiffQuery, Result<AppApprovalPackageDiffDto>>
 {
-    public async Task<Result<AppApprovalPackageDiffDto>> Handle(GetAppStorePackageDiffQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppApprovalPackageDiffDto>> Handle(GetAppStorePackageDiffQuery q, CancellationToken ct)
     {
         var diff = await svc.GetPackageDiffAsync(q.ScopeType, q.ScopeId, q.InstallationType, q.PackageId, ct);
         return Result<AppApprovalPackageDiffDto>.Success(diff);
@@ -544,7 +544,7 @@ public sealed class GetAppStorePackageDiffQueryHandler(IAppStoreService svc)
 public sealed class GetAppStoreEffectiveDiffsQueryHandler(IAppStoreService svc)
     : IRequestHandler<GetAppStoreEffectiveDiffsQuery, Result<AppEffectivePackageDiffPageDto>>
 {
-    public async Task<Result<AppEffectivePackageDiffPageDto>> Handle(GetAppStoreEffectiveDiffsQuery q, CancellationToken ct)
+    public async ValueTask<Result<AppEffectivePackageDiffPageDto>> Handle(GetAppStoreEffectiveDiffsQuery q, CancellationToken ct)
     {
         var instType = (AppInstallationType)q.InstallationType;
         var page = await svc.GetEffectiveAppDiffsAsync(q.ScopeType, q.ScopeId, instType, q.Search, q.Limit, q.Cursor, ct);
