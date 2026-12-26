@@ -47,5 +47,7 @@ public sealed record TicketCommentDto(
     string? DeletedBy = null,
     IReadOnlyList<TicketCommentAttachmentDto>? Attachments = null,
     Guid? AuthorClientUserId = null,
-    string? AuthorAuthMethod = null
+    string? AuthorAuthMethod = null,
+    string? SourceChannel = null,
+    string? AiAnalysisJson = null
 );

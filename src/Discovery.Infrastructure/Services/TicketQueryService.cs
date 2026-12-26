@@ -180,7 +180,9 @@ public sealed class TicketQueryService : ITicketQueryService
                 c.AuthorClientUserId,
                 c.AuthorClientUserId != null && c.AuthorClientUserId == ticketInfo.RequesterClientUserId
                     ? ticketInfo.RequesterAuthMethod
-                    : null))
+                    : null,
+                c.SourceChannel,
+                c.AiAnalysisJson))
             .ToListAsync(ct);
 
         var hm = items.Count > limit;
