@@ -117,6 +117,10 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.EmailUsernameEncrypted).HasColumnName("email_username_encrypted");
             entity.Property(config => config.EmailPasswordEncrypted).HasColumnName("email_password_encrypted");
             entity.Property(config => config.EmailApiTokenEncrypted).HasColumnName("email_api_token_encrypted");
+            entity.Property(config => config.TicketEmailSettingsJson).HasColumnName("ticket_email_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailInboundSettingsJson).HasColumnName("email_inbound_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailInboundUsernameEncrypted).HasColumnName("email_inbound_username_encrypted");
+            entity.Property(config => config.EmailInboundPasswordEncrypted).HasColumnName("email_inbound_password_encrypted");
             entity.Property(config => config.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(config => config.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
             entity.Property(config => config.CreatedBy).HasColumnName("created_by").HasMaxLength(256);
@@ -194,6 +198,10 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.EmailUsernameEncrypted).HasColumnName("email_username_encrypted");
             entity.Property(config => config.EmailPasswordEncrypted).HasColumnName("email_password_encrypted");
             entity.Property(config => config.EmailApiTokenEncrypted).HasColumnName("email_api_token_encrypted");
+            entity.Property(config => config.TicketEmailSettingsJson).HasColumnName("ticket_email_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailInboundSettingsJson).HasColumnName("email_inbound_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailInboundUsernameEncrypted).HasColumnName("email_inbound_username_encrypted");
+            entity.Property(config => config.EmailInboundPasswordEncrypted).HasColumnName("email_inbound_password_encrypted");
             entity.Property(config => config.ClientPortalEnabled).HasColumnName("client_portal_enabled");
             entity.Property(config => config.AgentUserAuthMode).HasColumnName("agent_user_auth_mode").HasMaxLength(24);
             entity.Property(config => config.AdAgentAssertionEnabled).HasColumnName("ad_agent_assertion_enabled");
@@ -277,6 +285,10 @@ public partial class DiscoveryDbContext
             entity.Property(config => config.EmailUsernameEncrypted).HasColumnName("email_username_encrypted");
             entity.Property(config => config.EmailPasswordEncrypted).HasColumnName("email_password_encrypted");
             entity.Property(config => config.EmailApiTokenEncrypted).HasColumnName("email_api_token_encrypted");
+            entity.Property(config => config.TicketEmailSettingsJson).HasColumnName("ticket_email_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailInboundSettingsJson).HasColumnName("email_inbound_settings_json").HasColumnType("jsonb");
+            entity.Property(config => config.EmailInboundUsernameEncrypted).HasColumnName("email_inbound_username_encrypted");
+            entity.Property(config => config.EmailInboundPasswordEncrypted).HasColumnName("email_inbound_password_encrypted");
             entity.Property(config => config.ClientPortalEnabled).HasColumnName("client_portal_enabled");
             entity.Property(config => config.AgentUserAuthMode).HasColumnName("agent_user_auth_mode").HasMaxLength(24);
             entity.Property(config => config.AdAgentAssertionEnabled).HasColumnName("ad_agent_assertion_enabled");

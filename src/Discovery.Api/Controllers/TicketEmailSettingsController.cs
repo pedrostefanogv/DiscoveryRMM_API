@@ -8,7 +8,6 @@ using Discovery.Core.Interfaces.Security;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services.Email;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,7 +16,6 @@ namespace Discovery.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/ticket-email")]
-[Authorize]
 public sealed class TicketEmailSettingsController(
     DiscoveryDbContext db,
     ITicketEmailSettingsResolver resolver,

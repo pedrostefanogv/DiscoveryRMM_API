@@ -34,6 +34,7 @@ public partial class DiscoveryDbContext
             entity.Property(ticket => ticket.RequesterUserId).HasColumnName("requester_user_id");
             entity.Property(ticket => ticket.RequesterClientUserId).HasColumnName("requester_client_user_id");
             entity.Property(ticket => ticket.RequesterAuthMethod).HasColumnName("requester_auth_method").HasMaxLength(32);
+            entity.Property(ticket => ticket.EmailThreadKey).HasColumnName("email_thread_key").HasMaxLength(64);
             entity.HasIndex(ticket => new { ticket.ClientId, ticket.RequesterClientUserId, ticket.CreatedAt })
                 .IsDescending(false, false, true)
                 .HasDatabaseName("ix_tickets_client_req_cu_created");
@@ -82,6 +83,10 @@ public partial class DiscoveryDbContext
             entity.Property(comment => comment.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(comment => comment.DeletedAt).HasColumnName("deleted_at").HasColumnType("timestamptz");
             entity.Property(comment => comment.DeletedBy).HasColumnName("deleted_by").HasMaxLength(200);
+            entity.Property(comment => comment.SourceChannel).HasColumnName("source_channel").HasMaxLength(32);
+            entity.Property(comment => comment.ExternalMessageId).HasColumnName("external_message_id").HasMaxLength(255);
+            entity.Property(comment => comment.RawSanitizedContent).HasColumnName("raw_sanitized_content");
+            entity.Property(comment => comment.AiAnalysisJson).HasColumnName("ai_analysis_json").HasColumnType("jsonb");
 
             entity.HasOne<Ticket>().WithMany().HasForeignKey(comment => comment.TicketId).OnDelete(DeleteBehavior.Restrict);
         });
