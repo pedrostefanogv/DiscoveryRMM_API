@@ -109,11 +109,24 @@ public sealed class TicketAccessLinkService(
         return true;
     }
 
-    public async Task<bool> RequestOtpAsync(string rawToken, CancellationToken ct = default)
+    public async Task<bool> RequestOtpAsync(string rawToken, string? email = null, CancellationToken ct = default)
     {
         var link = await ValidateTokenAsync(rawToken, ct).ConfigureAwait(false);
         if (link is null)
             return false;
+
+        if (email is not null)
+        {
+            var normalizedInput = email.Trim().ToLowerInvariant();
+            var normalizedExpected = link.RecipientEmail.Trim().ToLowerInvariant();
+            var inputHash = SHA256.HashData(Encoding.UTF8.GetBytes(normalizedInput));
+            var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(normalizedExpected));
+            if (!CryptographicOperations.FixedTimeEquals(inputHash, expectedHash))
+            {
+                logger.LogInformation("Solicitação de OTP ignorada no chamado {TicketId}: e-mail informado não corresponde ao vínculo do link.", link.TicketId);
+                return false;
+            }
+        }
 
         var ticket = await db.Tickets.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == link.TicketId && t.DeletedAt == null, ct)

@@ -500,7 +500,12 @@ public sealed class TicketEmailEvolutionTests
         Assert.That(created.Url, Does.StartWith("https://rmm.exemplo.com/public/tickets/"));
         Assert.That(await svc.ValidateTokenAsync(created.RawToken), Is.Not.Null);
 
-        Assert.That(await svc.RequestOtpAsync(created.RawToken), Is.True);
+        // E-mail diferente do vinculado não envia OTP (proteção anti-enumeração)
+        Assert.That(await svc.RequestOtpAsync(created.RawToken, "invasor@outro.com"), Is.False);
+        Assert.That(outbox.Enqueued, Is.Empty);
+
+        // E-mail correto envia OTP normalmente
+        Assert.That(await svc.RequestOtpAsync(created.RawToken, "USER@EMPRESA.COM"), Is.True);
         var code = outbox.Enqueued.Single().TextBody!.Replace("CODE=", "").Trim();
         Assert.That(await svc.VerifyOtpAsync(created.RawToken, "000000"), Is.False);
         Assert.That(await svc.VerifyOtpAsync(created.RawToken, code), Is.True);

@@ -27,6 +27,7 @@ public sealed class PublicTicketAccessController(
 {
     private const string UnlockCookiePrefix = "rmm_tkt_unlock_";
 
+    public sealed record OtpRequestBody(string Email);
     public sealed record OtpVerifyRequest(string Code);
     public sealed record PublicCommentRequest(string Content);
     public sealed record PublicRateRequest(int Rating, string? Feedback);
@@ -55,19 +56,30 @@ public sealed class PublicTicketAccessController(
             allowComment = link.AllowComment,
             allowAttachments = link.AllowAttachments,
             allowReopen = link.AllowReopen,
-            maskedEmail = MaskEmail(link.RecipientEmail),
             expiresAtUtc = link.ExpiresAtUtc
         });
     }
 
     [HttpPost("{token}/otp/request")]
-    public async Task<IActionResult> RequestOtp(string token, CancellationToken ct)
+    public async Task<IActionResult> RequestOtp(string token, [FromBody] OtpRequestBody? request, CancellationToken ct)
     {
-        var ok = await linkService.RequestOtpAsync(token, ct);
-        if (!ok)
+        var link = await linkService.ValidateTokenAsync(token, ct);
+        if (link is null)
             return NotFound(new { error = "Link inválido, revogado ou expirado." });
 
-        return Ok(new { sent = true });
+        var email = request?.Email?.Trim();
+        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
+            return BadRequest(new { error = "Informe um endereço de e-mail válido." });
+
+        // Anti-enumeração: sempre retorna 200 com mensagem neutra, mesmo se o e-mail
+        // não corresponder ao destinatário vinculado ao link (nesse caso nada é enviado).
+        await linkService.RequestOtpAsync(token, email, ct);
+
+        return Ok(new
+        {
+            sent = true,
+            message = "Se o e-mail informado estiver vinculado a este chamado, enviaremos o código de verificação em instantes."
+        });
     }
 
     [HttpPost("{token}/otp/verify")]
@@ -348,12 +360,5 @@ public sealed class PublicTicketAccessController(
         }
 
         return fallbackEmail;
-    }
-
-    private static string MaskEmail(string email)
-    {
-        var at = email.IndexOf('@');
-        if (at <= 1) return "***";
-        return $"{email[0]}***{email[at - 1]}{email[at..]}";
     }
 }

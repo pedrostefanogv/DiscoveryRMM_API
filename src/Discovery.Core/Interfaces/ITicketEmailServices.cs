@@ -69,7 +69,7 @@ public interface ITicketAccessLinkService
 
     Task<TicketAccessLink?> ValidateTokenAsync(string rawToken, CancellationToken ct = default);
     Task<bool> RevokeAsync(Guid linkId, Guid ticketId, CancellationToken ct = default);
-    Task<bool> RequestOtpAsync(string rawToken, CancellationToken ct = default);
+    Task<bool> RequestOtpAsync(string rawToken, string? email = null, CancellationToken ct = default);
     Task<bool> VerifyOtpAsync(string rawToken, string code, CancellationToken ct = default);
     string HashToken(string rawToken);
 }
