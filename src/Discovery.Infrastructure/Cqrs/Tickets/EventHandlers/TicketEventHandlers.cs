@@ -40,3 +40,25 @@ public sealed class SlaBreachLogHandler(
             await kpiCache.InvalidateAllAsync(ct);
     }
 }
+
+public sealed class TicketAssignedLogHandler(
+    ILogger<TicketAssignedLogHandler> logger,
+    ITicketKpiCacheService? kpiCache = null) : INotificationHandler<TicketAssignedEvent>
+{
+    public async ValueTask Handle(TicketAssignedEvent e, CancellationToken ct)
+    {
+        logger.LogInformation("Ticket {Id} assigned: {Prev}->{New}", e.TicketId, e.PreviousAssigneeId, e.NewAssigneeId);
+        if (kpiCache is not null)
+            await kpiCache.InvalidateAllAsync(ct);
+    }
+}
+
+public sealed class TicketCommentAddedLogHandler(
+    ILogger<TicketCommentAddedLogHandler> logger) : INotificationHandler<TicketCommentAddedEvent>
+{
+    public ValueTask Handle(TicketCommentAddedEvent e, CancellationToken ct)
+    {
+        logger.LogInformation("Ticket {Id} comment {CommentId} added (internal={IsInternal})", e.TicketId, e.CommentId, e.IsInternal);
+        return ValueTask.CompletedTask;
+    }
+}
