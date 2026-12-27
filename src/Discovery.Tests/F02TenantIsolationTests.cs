@@ -26,6 +26,7 @@ using Discovery.Core.Cqrs.WorkflowProfiles.Commands;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Entities.Identity;
+using Discovery.Core.Entities.Portal;
 using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
@@ -395,11 +396,13 @@ public class F02TenantIsolationTests
         Assert.That(csatScoped.Value!.Total, Is.EqualTo(1));
         Assert.That(csatScoped.Value!.Average, Is.EqualTo(5d));
 
-        // Service Board (open ticket in each site)
+        // Service Board (open ticket in each site + sensor alert in B1 that must stay isolated)
+        var sensorDefId = Guid.NewGuid();
+        db.SensorDefinitions.Add(new SensorDefinition { Id = sensorDefId, Name = "CPU Alto", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.AgentSensorStates.Add(new AgentSensorState { Id = Guid.NewGuid(), AgentId = AgentB1, SensorId = sensorDefId, Status = SensorStatus.Failing, Severity = SensorSeverity.Critical, LastStatusChangedAt = now, UpdatedAt = now });
         db.Tickets.AddRange(
             new Ticket { Id = Guid.NewGuid(), ClientId = ClientA, SiteId = SiteA1, Title = "Open A1", Priority = TicketPriority.High, CreatedAt = now, UpdatedAt = now },
             new Ticket { Id = Guid.NewGuid(), ClientId = ClientB, SiteId = SiteB1, Title = "Open B1", Priority = TicketPriority.Critical, CreatedAt = now, UpdatedAt = now });
-        db.AgentAlertDefinitions.Add(new AgentAlertDefinition { Id = Guid.NewGuid(), Title = "Global Label Alert", Icon = "warning", Status = AlertDefinitionStatus.Dispatched, ScopeType = AlertScopeType.Label, ScopeLabelName = "VIP", CreatedAt = now, UpdatedAt = now });
         await db.SaveChangesAsync();
 
         var boardHandler = new GetServiceBoardQueryHandler(db, scopeSiteA1);
@@ -556,9 +559,11 @@ public class F02TenantIsolationTests
                 typeof(Client), typeof(Site), typeof(Agent),
                 typeof(User),
                 typeof(CustomFieldDefinition), typeof(CustomFieldValue),
-                typeof(Department), typeof(Ticket), typeof(WorkflowState),
+                typeof(Department), typeof(DepartmentMember), typeof(Ticket), typeof(TicketWorklog), typeof(WorkflowState),
+                typeof(ClientUser),
                 typeof(AutomationTaskDefinition), typeof(AutomationExecutionReport),
                 typeof(AgentWindowsUpdate), typeof(AgentAlertDefinition),
+                typeof(SensorDefinition), typeof(AgentSensorState),
                 typeof(TicketSavedView)
             };
 
@@ -576,12 +581,17 @@ public class F02TenantIsolationTests
             modelBuilder.Entity<CustomFieldDefinition>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<CustomFieldValue>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<Department>(e => e.HasKey(x => x.Id));
+            modelBuilder.Entity<DepartmentMember>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<Ticket>(e => e.HasKey(x => x.Id));
+            modelBuilder.Entity<TicketWorklog>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<WorkflowState>(e => e.HasKey(x => x.Id));
+            modelBuilder.Entity<ClientUser>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<AutomationTaskDefinition>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<AutomationExecutionReport>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<AgentWindowsUpdate>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<AgentAlertDefinition>(e => e.HasKey(x => x.Id));
+            modelBuilder.Entity<SensorDefinition>(e => e.HasKey(x => x.Id));
+            modelBuilder.Entity<AgentSensorState>(e => e.HasKey(x => x.Id));
             modelBuilder.Entity<TicketSavedView>(e => e.HasKey(x => x.Id));
         }
     }

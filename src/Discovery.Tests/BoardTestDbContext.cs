@@ -1,7 +1,8 @@
 using Discovery.Core.Entities;
+using Discovery.Core.Entities.Identity;
+using Discovery.Core.Entities.Portal;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
-using NUnit.Framework;
 
 namespace Discovery.Tests;
 
@@ -26,14 +27,19 @@ internal sealed class BoardTestDbContext(DbContextOptions<DiscoveryDbContext> op
             typeof(Agent),
             typeof(AgentWindowsUpdate),
             typeof(AgentWindowsUpdateSnapshot),
-            // Origem de terceiros da política de patches (D22): a conformidade
-            // resolve a política efetiva por escopo, então o contexto reduzido
-            // precisa conhece-la.
             typeof(PatchPolicy),
             typeof(Ticket),
+            typeof(WorkflowState),
+            typeof(Department),
+            typeof(DepartmentMember),
+            typeof(TicketWorklog),
+            typeof(User),
+            typeof(ClientUser),
             typeof(AutomationTaskDefinition),
             typeof(AutomationExecutionReport),
-            typeof(AgentAlertDefinition)
+            typeof(AgentAlertDefinition),
+            typeof(SensorDefinition),
+            typeof(AgentSensorState)
         };
 
         foreach (var entityType in typeof(Client).Assembly.GetTypes()
@@ -51,8 +57,16 @@ internal sealed class BoardTestDbContext(DbContextOptions<DiscoveryDbContext> op
         modelBuilder.Entity<AgentWindowsUpdateSnapshot>(entity => entity.HasKey(item => item.AgentId));
         modelBuilder.Entity<PatchPolicy>(entity => entity.HasKey(item => item.Id));
         modelBuilder.Entity<Ticket>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<WorkflowState>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<Department>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<DepartmentMember>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<TicketWorklog>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<User>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<ClientUser>(entity => entity.HasKey(item => item.Id));
         modelBuilder.Entity<AutomationTaskDefinition>(entity => entity.HasKey(item => item.Id));
         modelBuilder.Entity<AutomationExecutionReport>(entity => entity.HasKey(item => item.Id));
         modelBuilder.Entity<AgentAlertDefinition>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<SensorDefinition>(entity => entity.HasKey(item => item.Id));
+        modelBuilder.Entity<AgentSensorState>(entity => entity.HasKey(item => item.Id));
     }
 }

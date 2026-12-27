@@ -1,5 +1,6 @@
 using Discovery.Core.Cqrs.Dashboard.Queries;
 using Discovery.Core.Enums.Identity;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Api.Filters;
 using Mediator;
 using Microsoft.AspNetCore.Mvc;
@@ -61,14 +62,57 @@ public class DashboardController : ControllerBase
     }
 
     [HttpGet("dashboard/service-board")]
-    [RequirePermission(ResourceType.Dashboard, ActionType.View, ScopeSource.AccessList)]
+    [RequireUserAuth]
     public async Task<IActionResult> GetServiceBoard(
+        [FromServices] IScopeContext scopeContext,
         [FromQuery] Guid? clientId = null,
         [FromQuery] Guid? siteId = null,
         [FromQuery] int limit = 50,
+        [FromQuery] int? pageSize = null,
+        [FromQuery] int page = 1,
+        [FromQuery] string? lens = null,
+        [FromQuery] Guid? departmentId = null,
+        [FromQuery] Guid? assignedToUserId = null,
+        [FromQuery] string? kinds = null,
+        [FromQuery] string? severity = null,
+        [FromQuery] string? slaStatus = null,
+        [FromQuery] string? search = null,
+        [FromQuery] bool includeManagerMetrics = false,
         CancellationToken cancellationToken = default)
     {
-        var result = await _mediator.Send(new GetServiceBoardQuery(clientId, siteId, limit), cancellationToken);
+        if (HttpContext.Items["UserId"] is Guid userId)
+        {
+            scopeContext.SetUserId(userId);
+        }
+
+        var effectiveLimit = pageSize ?? limit;
+        var result = await _mediator.Send(new GetServiceBoardQuery(
+            clientId,
+            siteId,
+            effectiveLimit,
+            page,
+            lens,
+            departmentId,
+            assignedToUserId,
+            kinds,
+            severity,
+            slaStatus,
+            search,
+            includeManagerMetrics), cancellationToken);
+
+        if (result.IsSuccess && result.Value is not null && !string.IsNullOrWhiteSpace(result.Value.ETag))
+        {
+            var etag = result.Value.ETag;
+            Response.Headers.ETag = etag;
+            Response.Headers.CacheControl = "private, no-cache";
+
+            if (Request.Headers.TryGetValue("If-None-Match", out var ifNoneMatch) &&
+                ifNoneMatch.Any(v => string.Equals(v?.Trim(), etag, StringComparison.Ordinal)))
+            {
+                return StatusCode(StatusCodes.Status304NotModified);
+            }
+        }
+
         return result.ToActionResult();
     }
 
