@@ -91,6 +91,42 @@ public partial class DiscoveryDbContext
             entity.HasOne<Ticket>().WithMany().HasForeignKey(comment => comment.TicketId).OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<TicketAiSummary>(entity =>
+        {
+            entity.ToTable("ticket_ai_summaries");
+            entity.HasKey(summary => summary.TicketId);
+            entity.HasIndex(summary => summary.ClientId).HasDatabaseName("ix_ticket_ai_summaries_client_id");
+            entity.HasIndex(summary => summary.DepartmentId).HasDatabaseName("ix_ticket_ai_summaries_department_id");
+            entity.HasIndex(summary => new { summary.Status, summary.NextRunAfterUtc }).HasDatabaseName("ix_ticket_ai_summaries_due");
+
+            entity.Property(summary => summary.TicketId).HasColumnName("ticket_id").ValueGeneratedNever();
+            entity.Property(summary => summary.ClientId).HasColumnName("client_id");
+            entity.Property(summary => summary.SiteId).HasColumnName("site_id");
+            entity.Property(summary => summary.DepartmentId).HasColumnName("department_id");
+            entity.Property(summary => summary.Category).HasColumnName("category").HasMaxLength(120);
+            entity.Property(summary => summary.SummaryKind).HasColumnName("summary_kind").HasMaxLength(24);
+            entity.Property(summary => summary.SummaryMarkdown).HasColumnName("summary_markdown");
+            entity.Property(summary => summary.SourceContentHash).HasColumnName("source_content_hash").HasMaxLength(64);
+            entity.Property(summary => summary.SourceLastActivityAtUtc).HasColumnName("source_last_activity_at_utc").HasColumnType("timestamptz");
+            entity.Property(summary => summary.SourceCommentCount).HasColumnName("source_comment_count");
+            entity.Property(summary => summary.IncludesInternalNotes).HasColumnName("includes_internal_notes");
+            entity.Property(summary => summary.Status).HasColumnName("status").HasMaxLength(32);
+            entity.Property(summary => summary.LastError).HasColumnName("last_error").HasMaxLength(500);
+            entity.Property(summary => summary.ModelVersion).HasColumnName("model_version").HasMaxLength(120);
+            entity.Property(summary => summary.TokensUsed).HasColumnName("tokens_used");
+            entity.Property(summary => summary.PromptVersionHash).HasColumnName("prompt_version_hash").HasMaxLength(64);
+            entity.Property(summary => summary.Version).HasColumnName("version");
+            entity.Property(summary => summary.RagReady).HasColumnName("rag_ready");
+            entity.Property(summary => summary.RagIndexedAtUtc).HasColumnName("rag_indexed_at_utc").HasColumnType("timestamptz");
+            entity.Property(summary => summary.GeneratedAtUtc).HasColumnName("generated_at_utc").HasColumnType("timestamptz");
+            entity.Property(summary => summary.NextRunAfterUtc).HasColumnName("next_run_after_utc").HasColumnType("timestamptz");
+            entity.Property(summary => summary.MaxRunAtUtc).HasColumnName("max_run_at_utc").HasColumnType("timestamptz");
+            entity.Property(summary => summary.CooldownUntilUtc).HasColumnName("cooldown_until_utc").HasColumnType("timestamptz");
+            entity.Property(summary => summary.UpdatedAtUtc).HasColumnName("updated_at_utc").HasColumnType("timestamptz");
+
+            entity.HasOne<Ticket>().WithOne().HasForeignKey<TicketAiSummary>(summary => summary.TicketId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<WorkflowState>(entity =>
         {
             entity.ToTable("workflow_states");

@@ -371,9 +371,12 @@ public class OpenAiProvider : ILlmProvider
             || (!string.IsNullOrWhiteSpace(baseUrl) && baseUrl.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase));
         if (!isOpenRouter) return;
 
-        // Reasoning ATIVO por padrão (decisão do usuário): o modelo continua
-        // pensando. "none" desligaria o raciocínio — NÃO usar.
-        var effort = ResolveReasoningEffort(options);
+        // Reasoning ATIVO por padrão (decisão do usuário); quando explicitamente
+        // desativado pelo chamador (ex.: resumo executivo em background para
+        // FinOps), envia effort="none" mantendo exclude=true.
+        var effort = options.ReasoningEnabled
+            ? ResolveReasoningEffort(options)
+            : "none";
 
         // UMA chave, dois controles — "exclude" é o que impede o vazamento.
         // Enviado SEMPRE (não só quando habilitado): o modelo pensa por

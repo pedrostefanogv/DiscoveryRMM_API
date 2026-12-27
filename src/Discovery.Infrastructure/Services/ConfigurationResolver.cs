@@ -839,10 +839,63 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         if (!string.IsNullOrWhiteSpace(ov.PromptTemplate)) target.PromptTemplate = ov.PromptTemplate;
         if (ov.Temperature.HasValue) target.Temperature = ov.Temperature.Value;
         if (ov.MaxTokensPerRequest.HasValue) target.MaxTokensPerRequest = ov.MaxTokensPerRequest.Value;
+        if (ov.BudgetUsdMonthly.HasValue) target.BudgetUsdMonthly = ov.BudgetUsdMonthly.Value;
         if (ov.MaxHistoryMessages.HasValue) target.MaxHistoryMessages = ov.MaxHistoryMessages.Value;
         if (ov.MaxKbContextTokens.HasValue) target.MaxKbContextTokens = ov.MaxKbContextTokens.Value;
         if (ov.MaxKbChunks.HasValue) target.MaxKbChunks = ov.MaxKbChunks.Value;
         if (ov.MinSimilarityScore.HasValue) target.MinSimilarityScore = ov.MinSimilarityScore.Value;
+
+        if (ov.ExecutiveSummaryAutoEnabled.HasValue)
+            target.ExecutiveSummaryAutoEnabled = ov.ExecutiveSummaryAutoEnabled.Value;
+        if (ov.ExecutiveSummaryQuietWindowMinutes.HasValue)
+            target.ExecutiveSummaryQuietWindowMinutes = Math.Clamp(ov.ExecutiveSummaryQuietWindowMinutes.Value, 1, 120);
+        if (ov.ExecutiveSummaryMaxDelayMinutes.HasValue)
+            target.ExecutiveSummaryMaxDelayMinutes = Math.Clamp(ov.ExecutiveSummaryMaxDelayMinutes.Value, target.ExecutiveSummaryQuietWindowMinutes, 240);
+        if (target.ExecutiveSummaryMaxDelayMinutes < target.ExecutiveSummaryQuietWindowMinutes)
+            target.ExecutiveSummaryMaxDelayMinutes = target.ExecutiveSummaryQuietWindowMinutes;
+        if (ov.ExecutiveSummaryCooldownMinutes.HasValue)
+            target.ExecutiveSummaryCooldownMinutes = Math.Clamp(ov.ExecutiveSummaryCooldownMinutes.Value, 5, 1440);
+        if (ov.ExecutiveSummaryMinComments.HasValue)
+            target.ExecutiveSummaryMinComments = Math.Clamp(ov.ExecutiveSummaryMinComments.Value, 0, 20);
+        if (ov.ExecutiveSummaryMinChars.HasValue)
+            target.ExecutiveSummaryMinChars = Math.Clamp(ov.ExecutiveSummaryMinChars.Value, 0, 5000);
+        if (ov.ExecutiveSummaryIncludeInternalNotes.HasValue)
+            target.ExecutiveSummaryIncludeInternalNotes = ov.ExecutiveSummaryIncludeInternalNotes.Value;
+        if (ov.ExecutiveSummaryGenerateOnClose.HasValue)
+            target.ExecutiveSummaryGenerateOnClose = ov.ExecutiveSummaryGenerateOnClose.Value;
+        if (ov.ExecutiveSummaryDisableReasoning.HasValue)
+            target.ExecutiveSummaryDisableReasoning = ov.ExecutiveSummaryDisableReasoning.Value;
+        if (ov.ExecutiveSummaryModelOverride is not null)
+            target.ExecutiveSummaryModelOverride = string.IsNullOrWhiteSpace(ov.ExecutiveSummaryModelOverride)
+                ? null
+                : ov.ExecutiveSummaryModelOverride.Trim();
+        if (ov.ExecutiveSummaryDailyBudgetPercent.HasValue)
+            target.ExecutiveSummaryDailyBudgetPercent = Math.Clamp(ov.ExecutiveSummaryDailyBudgetPercent.Value, 5, 100);
+
+        if (ov.ProcedurePrompts is { Count: > 0 })
+            target.ProcedurePrompts = MergePromptDictionary(target.ProcedurePrompts, ov.ProcedurePrompts);
+
+        if (ov.ToolPromptOverrides is { Count: > 0 })
+            target.ToolPromptOverrides = MergePromptDictionary(target.ToolPromptOverrides, ov.ToolPromptOverrides);
+    }
+
+    private static Dictionary<string, string> MergePromptDictionary(
+        Dictionary<string, string>? existing,
+        Dictionary<string, string> overrides)
+    {
+        var merged = existing is { Count: > 0 }
+            ? new Dictionary<string, string>(existing, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var kv in overrides)
+        {
+            if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value))
+                continue;
+
+            merged[kv.Key.Trim()] = kv.Value.Trim();
+        }
+
+        return merged;
     }
 
     private static T DeserializeOrDefault<T>(string? json) where T : new()

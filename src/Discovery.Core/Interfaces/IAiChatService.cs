@@ -108,6 +108,29 @@ public interface IAiChatService
             : ProcessTicketPromptJsonAsync(defaultSystemPrompt, userMessage, siteId, maxTokens, temperature, responseFormat, departmentId, images, ct);
 
     /// <summary>
+    /// Sobrecarga de <see cref="ProcessProcedurePromptAsync"/> com overrides explícitos
+    /// de reasoning e modelo (usada pelo resumo executivo para governança FinOps).
+    /// A implementação padrão delega para a sobrecarga anterior para preservar
+    /// compatibilidade com fakes de teste existentes.
+    /// </summary>
+    Task<LlmResponse> ProcessProcedurePromptAsync(
+        string procedureKey,
+        string defaultSystemPrompt,
+        string userMessage,
+        Guid siteId,
+        int maxTokens,
+        double temperature,
+        Guid? departmentId,
+        string? responseFormat,
+        IReadOnlyList<string>? images,
+        bool? reasoningEnabledOverride,
+        string? modelOverride,
+        CancellationToken ct = default)
+        => ProcessProcedurePromptAsync(
+            procedureKey, defaultSystemPrompt, userMessage, siteId,
+            maxTokens, temperature, departmentId, responseFormat, images, ct);
+
+    /// <summary>
     /// Responde via SSE streaming — emite chunks incrementais enquanto o LLM gera tokens.
     /// Suporta tool calls (loop de MCP tools) e RAG departamental.
     /// </summary>

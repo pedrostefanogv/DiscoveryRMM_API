@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Discovery.Core.Configuration;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
@@ -16,6 +17,10 @@ namespace Discovery.Infrastructure.Services;
 public class ConfigurationService : IConfigurationService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions AiOverrideJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
     private const string ServerConfigCacheKey = "config:server";
     private static readonly int ServerConfigCacheTtlSeconds = (int)TimeSpan.FromMinutes(5).TotalSeconds;
 
@@ -384,7 +389,7 @@ public class ConfigurationService : IConfigurationService
                 continue;
             }
 
-            converted = ProtectPatchValue(key, converted);
+            converted = ProtectPatchValue(key, converted, isOverrideScope: true);
 
             if (prop.Name.Equals(nameof(ClientConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
                 && converted is string emailJson)
@@ -590,7 +595,7 @@ public class ConfigurationService : IConfigurationService
                 continue;
             }
 
-            converted = ProtectPatchValue(key, converted);
+            converted = ProtectPatchValue(key, converted, isOverrideScope: true);
 
             if (prop.Name.Equals(nameof(SiteConfiguration.EmailSettingsJson), StringComparison.OrdinalIgnoreCase)
                 && converted is string emailJson)
@@ -1930,7 +1935,7 @@ public class ConfigurationService : IConfigurationService
         config.AIIntegrationSettingsJson = SanitizeAiOverrideJson(config.AIIntegrationSettingsJson);
     }
 
-    private object? ProtectPatchValue(string key, object? converted)
+    private object? ProtectPatchValue(string key, object? converted, bool isOverrideScope = false)
     {
         if (converted is null)
             return null;
@@ -1946,7 +1951,10 @@ public class ConfigurationService : IConfigurationService
             key.Equals(nameof(ClientConfiguration.AIIntegrationSettingsJson), StringComparison.OrdinalIgnoreCase) ||
             key.Equals(nameof(SiteConfiguration.AIIntegrationSettingsJson), StringComparison.OrdinalIgnoreCase))
         {
-            return converted is string json ? ProtectAiJson(json) : converted;
+            if (converted is not string json)
+                return converted;
+
+            return isOverrideScope ? SanitizeAiOverrideJson(json) : ProtectAiJson(json);
         }
 
         return converted;
@@ -1984,26 +1992,11 @@ public class ConfigurationService : IConfigurationService
 
         try
         {
-            var full = JsonSerializer.Deserialize<AIIntegrationSettings>(json, JsonSerializerOptions.Web);
-            if (full is null)
+            var ov = JsonSerializer.Deserialize<AIIntegrationSettingsOverride>(json, JsonSerializerOptions.Web);
+            if (ov is null)
                 return null;
 
-            var ov = new AIIntegrationSettingsOverride
-            {
-                Enabled              = full.Enabled,
-                ChatAIEnabled        = full.ChatAIEnabled,
-                KnowledgeBaseEnabled = full.KnowledgeBaseEnabled,
-                ChatModel            = full.ChatModel,
-                PromptTemplate       = full.PromptTemplate,
-                Temperature          = full.Temperature,
-                MaxTokensPerRequest  = full.MaxTokensPerRequest,
-                MaxHistoryMessages   = full.MaxHistoryMessages,
-                MaxKbContextTokens   = full.MaxKbContextTokens,
-                MaxKbChunks          = full.MaxKbChunks,
-                MinSimilarityScore   = full.MinSimilarityScore,
-            };
-
-            return JsonSerializer.Serialize(ov, JsonSerializerOptions.Web);
+            return JsonSerializer.Serialize(ov, AiOverrideJsonOptions);
         }
         catch
         {

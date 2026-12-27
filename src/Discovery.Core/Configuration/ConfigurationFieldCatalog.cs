@@ -119,6 +119,10 @@ public static class ConfigurationFieldCatalog
     ///
     /// Quando AIIntegrationSettingsJson é salvo em ClientConfiguration ou SiteConfiguration,
     /// esses campos são removidos automaticamente pelo SanitizeAiOverrideJson.
+    ///
+    /// Nota: os campos <c>ExecutiveSummary*</c> e <c>ProcedurePrompts</c> (incluindo
+    /// <c>ticket_summary</c> e <c>ticket_closure_summary</c>) NÃO pertencem a esta lista —
+    /// são herdáveis (<c>Server → Client → Site</c>) via <see cref="Discovery.Core.ValueObjects.AIIntegrationSettingsOverride"/>.
     /// </summary>
     public static readonly HashSet<string> AiGlobalOnlyFields = new(StringComparer.OrdinalIgnoreCase)
     {

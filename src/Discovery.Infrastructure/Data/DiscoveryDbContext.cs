@@ -45,6 +45,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<SiteConfiguration> SiteConfigurations => Set<SiteConfiguration>();
     public DbSet<Ticket> Tickets => Set<Ticket>();
     public DbSet<TicketComment> TicketComments => Set<TicketComment>();
+    public DbSet<TicketAiSummary> TicketAiSummaries => Set<TicketAiSummary>();
     public DbSet<TicketAccessLink> TicketAccessLinks => Set<TicketAccessLink>();
     public DbSet<TicketEmailPendingEvent> TicketEmailPendingEvents => Set<TicketEmailPendingEvent>();
     public DbSet<EmailInboundLog> EmailInboundLogs => Set<EmailInboundLog>();
@@ -282,7 +283,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
             b.Property(x => x.Transport).HasMaxLength(32);
             b.Property(x => x.MessageId).HasMaxLength(500);
             b.Property(x => x.Source).HasMaxLength(64);
-            b.Property(x => x.HeadersJson).HasColumnType("jsonb");
+            b.Property(x => x.HeadersJson).HasColumnName("headers_json").HasColumnType("jsonb");
             b.HasIndex(x => x.TicketId);
         });
 

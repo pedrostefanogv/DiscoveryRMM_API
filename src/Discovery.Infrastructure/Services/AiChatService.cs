@@ -453,6 +453,15 @@ public class AiChatService : IAiChatService
         IReadOnlyList<string>? images = null, CancellationToken ct = default)
         => ExecuteTicketPromptAsync(defaultSystemPrompt, userMessage, siteId, maxTokens, temperature, responseFormat, images, ct, procedureKey);
 
+    public Task<LlmResponse> ProcessProcedurePromptAsync(
+        string procedureKey, string defaultSystemPrompt, string userMessage, Guid siteId,
+        int maxTokens, double temperature, Guid? departmentId, string? responseFormat,
+        IReadOnlyList<string>? images, bool? reasoningEnabledOverride, string? modelOverride,
+        CancellationToken ct = default)
+        => ExecuteTicketPromptAsync(
+            defaultSystemPrompt, userMessage, siteId, maxTokens, temperature,
+            responseFormat, images, ct, procedureKey, reasoningEnabledOverride, modelOverride);
+
     /// <summary>
     /// Execução única dos prompts de ticket: resolve credenciais/escopo, aplica o
     /// teto de tokens efetivo e respeita rate limit + budget diário de IA
@@ -461,7 +470,8 @@ public class AiChatService : IAiChatService
     /// </summary>
     private async Task<LlmResponse> ExecuteTicketPromptAsync(
         string systemPrompt, string userMessage, Guid siteId, int maxTokens, double temperature,
-        string? responseFormat, IReadOnlyList<string>? images, CancellationToken ct, string? procedureKey = null)
+        string? responseFormat, IReadOnlyList<string>? images, CancellationToken ct,
+        string? procedureKey = null, bool? reasoningEnabledOverride = null, string? modelOverride = null)
     {
         var (aiSettings, clientId) = await ResolveScopeAsync(siteId, ct);
         if (!aiSettings.Enabled || string.IsNullOrWhiteSpace(aiSettings.ApiKey)) throw new InvalidOperationException("IA não configurada.");
@@ -476,12 +486,23 @@ public class AiChatService : IAiChatService
                 "{\"chosenUserId\":\"<uuid de um candidato>\",\"confidence\":<0..1>,\"difficulty\":<1..5>,\"rationale\":\"<1-3 frases explicando a escolha>\"}";
         }
 
+        var effectiveModel = !string.IsNullOrWhiteSpace(modelOverride)
+            ? modelOverride.Trim()
+            : aiSettings.ChatModel;
+        var budgetSettings = !string.IsNullOrWhiteSpace(modelOverride)
+            ? new AIIntegrationSettings
+            {
+                ChatModel = effectiveModel,
+                MaxTokensPerRequest = aiSettings.MaxTokensPerRequest
+            }
+            : aiSettings;
+
         // Orçamento de tokens AUTOMÁTICO para todos os fluxos de IA de ticket:
         // menor entre o pedido, a configuração do tenant, a capacidade real do
         // modelo (catálogo, cacheado) e o teto do produto. Antes o teto do modelo
         // só era aplicado na triagem; os demais fluxos podiam passar do limite.
         var budget = await _tokenBudgetResolver.ResolveAsync(
-            siteId, clientId, aiSettings, maxTokens, null, ct);
+            siteId, clientId, budgetSettings, maxTokens, null, ct);
         var effectiveMaxTokens = Math.Clamp(
             budget.MaxOutputTokens,
             AiTokenLimits.MinimumOutputTokens,
@@ -489,7 +510,7 @@ public class AiChatService : IAiChatService
 
         var scopeClientId = clientId ?? Guid.Empty;
         var acquired = false;
-        if (aiSettings.CostControlEnabled)
+        if (aiSettings.CostControlEnabled || aiSettings.BudgetUsdMonthly is > 0)
         {
             acquired = await _costControl.TryAcquireAsync(scopeClientId, siteId, aiSettings, ct);
             if (!acquired)
@@ -503,7 +524,7 @@ public class AiChatService : IAiChatService
         var options = new LlmOptions(
             effectiveMaxTokens,
             temperature,
-            aiSettings.ChatModel,
+            effectiveModel,
             aiSettings.BaseUrl,
             aiSettings.ApiKey,
             Provider: aiSettings.Provider,
@@ -513,7 +534,7 @@ public class AiChatService : IAiChatService
             PresencePenalty: AiChatHelpers.ClampPenalty(aiSettings.PresencePenalty),
             Seed: aiSettings.Seed,
             ResponseFormat: responseFormat ?? aiSettings.ResponseFormat,
-            ReasoningEnabled: aiSettings.ReasoningEnabled,
+            ReasoningEnabled: reasoningEnabledOverride ?? aiSettings.ReasoningEnabled,
             ReasoningEffort: aiSettings.ReasoningEffort);
 
         // Todas as imagens do chamado são enviadas (sem teto de quantidade),

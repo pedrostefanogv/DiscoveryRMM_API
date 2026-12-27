@@ -36,6 +36,7 @@ public sealed class TicketCommandService : ITicketCommandService
     private readonly IAgentMessaging? _agentMessaging;
     private readonly ITicketApprovalRepository? _approvalRepository;
     private readonly ITicketEmailNotificationService? _ticketEmailNotification;
+    private readonly ITicketExecutiveSummaryService? _executiveSummary;
     private readonly ILogger<TicketCommandService>? _logger;
 
     public TicketCommandService(
@@ -58,7 +59,8 @@ public sealed class TicketCommandService : ITicketCommandService
         IAgentMessaging? agentMessaging = null,
         ITicketApprovalRepository? approvalRepository = null,
         ILogger<TicketCommandService>? logger = null,
-        ITicketEmailNotificationService? ticketEmailNotification = null)
+        ITicketEmailNotificationService? ticketEmailNotification = null,
+        ITicketExecutiveSummaryService? executiveSummary = null)
     {
         _repo = repo;
         _activityLog = activityLog;
@@ -80,6 +82,7 @@ public sealed class TicketCommandService : ITicketCommandService
         _approvalRepository = approvalRepository;
         _logger = logger;
         _ticketEmailNotification = ticketEmailNotification;
+        _executiveSummary = executiveSummary;
     }
 
     public Task<Ticket> CreateTicketAsync(
@@ -512,6 +515,15 @@ public sealed class TicketCommandService : ITicketCommandService
             catch { /* realtime best-effort */ }
         }
 
+        if (_executiveSummary is not null)
+        {
+            try
+            {
+                await _executiveSummary.ScheduleOnActivityAsync(ticketId, isClosingEvent: false, ct);
+            }
+            catch { /* best-effort */ }
+        }
+
         return ticket;
     }
 
@@ -781,6 +793,15 @@ public sealed class TicketCommandService : ITicketCommandService
                 actorUserId: userId,
                 actorClientUserId: authorClientUserId,
                 ct: ct);
+        }
+
+        if (_executiveSummary is not null)
+        {
+            try
+            {
+                await _executiveSummary.ScheduleOnActivityAsync(ticketId, isClosingEvent: false, ct);
+            }
+            catch { /* best-effort */ }
         }
 
         return comment;

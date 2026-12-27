@@ -321,6 +321,11 @@ builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketEmailInboundProcesso
 builder.Services.AddHostedService<Discovery.Infrastructure.Services.Tickets.TicketEmailDigestBackgroundService>();
 builder.Services.AddHostedService<Discovery.Infrastructure.Services.Email.ImapTicketIngestionWorker>();
 
+// Resumo executivo automático de chamados (context builder + serviço + worker)
+builder.Services.AddScoped<Discovery.Infrastructure.Services.Ai.TicketAiContextBuilder>();
+builder.Services.AddScoped<Discovery.Core.Interfaces.ITicketExecutiveSummaryService, Discovery.Infrastructure.Services.Tickets.TicketExecutiveSummaryService>();
+builder.Services.AddHostedService<Discovery.Infrastructure.Services.Tickets.TicketExecutiveSummaryBackgroundService>();
+
 // Opções de processo do subsistema de e-mail. O ContentRoot precisa vir do host:
 // sem ele o diretório da caixa de saída (caminho relativo no appsettings) cairia
 // no diretório ATUAL do processo — funciona por acaso no host ASP.NET Core e
@@ -350,6 +355,7 @@ builder.Services.AddScoped<IMcpToolAuditService, McpToolAuditService>();
 builder.Services.AddScoped<IMcpToolExecutor, McpToolExecutor>();
 builder.Services.AddScoped<IMcpToolGovernance, McpToolGovernance>();
 builder.Services.AddSingleton<AiCostControlLocalState>();
+builder.Services.AddScoped<IAiMonthlyCostReader, Discovery.Infrastructure.Services.AiCostCockpitQueryHandler>();
 builder.Services.AddScoped<IAiCostControlService, AiCostControlService>();
 // Sub-services internos do chat IA
 builder.Services.AddScoped<AiChatSettingsResolver>();

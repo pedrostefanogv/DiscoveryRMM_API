@@ -56,4 +56,43 @@ public class AIIntegrationSettingsOverride
 
     /// <summary>Score mínimo de similaridade para incluir chunk 0.0–1.0 (null = herda)</summary>
     public double? MinSimilarityScore { get; set; }
+
+    /// <summary>Habilita geração automática de resumo executivo neste escopo (null = herda)</summary>
+    public bool? ExecutiveSummaryAutoEnabled { get; set; }
+
+    /// <summary>Janela de silêncio em minutos antes de gerar resumo automático (null = herda)</summary>
+    public int? ExecutiveSummaryQuietWindowMinutes { get; set; }
+
+    /// <summary>Atraso máximo em minutos para geração do resumo (null = herda)</summary>
+    public int? ExecutiveSummaryMaxDelayMinutes { get; set; }
+
+    /// <summary>Cooldown em minutos entre resumos automáticos (null = herda)</summary>
+    public int? ExecutiveSummaryCooldownMinutes { get; set; }
+
+    /// <summary>Mínimo de comentários para disparo automático (null = herda)</summary>
+    public int? ExecutiveSummaryMinComments { get; set; }
+
+    /// <summary>Mínimo de caracteres para disparo automático (null = herda)</summary>
+    public int? ExecutiveSummaryMinChars { get; set; }
+
+    /// <summary>Inclui notas internas no resumo executivo (null = herda)</summary>
+    public bool? ExecutiveSummaryIncludeInternalNotes { get; set; }
+
+    /// <summary>Gera resumo final de fechamento RAG-ready (null = herda)</summary>
+    public bool? ExecutiveSummaryGenerateOnClose { get; set; }
+
+    /// <summary>Desativa reasoning nos resumos executivos (null = herda)</summary>
+    public bool? ExecutiveSummaryDisableReasoning { get; set; }
+
+    /// <summary>Modelo econômico dedicado para resumo executivo neste escopo (null = herda; vazio/espaços = limpar override)</summary>
+    public string? ExecutiveSummaryModelOverride { get; set; }
+
+    /// <summary>Percentual máximo do orçamento diário de tokens reservado ao resumo automático em background (null = herda)</summary>
+    public int? ExecutiveSummaryDailyBudgetPercent { get; set; }
+
+    /// <summary>Overrides parciais de prompts por procedimento interno neste escopo (mesclados por chave sobre o nível superior).</summary>
+    public Dictionary<string, string>? ProcedurePrompts { get; set; }
+
+    /// <summary>Overrides parciais de instruções por tool MCP neste escopo (mesclados por chave sobre o nível superior).</summary>
+    public Dictionary<string, string>? ToolPromptOverrides { get; set; }
 }

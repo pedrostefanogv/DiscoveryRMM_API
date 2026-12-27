@@ -26,6 +26,7 @@ public class TicketWorkflowService : ITicketWorkflowService
     private readonly ITicketRelationRepository? _relationRepository;
     private readonly ITicketApprovalRepository? _approvalRepository;
     private readonly ITicketEmailNotificationService? _ticketEmailNotification;
+    private readonly ITicketExecutiveSummaryService? _executiveSummary;
 
     public TicketWorkflowService(
         ITicketRepository ticketRepo,
@@ -40,7 +41,8 @@ public class TicketWorkflowService : ITicketWorkflowService
         IAgentMessaging? agentMessaging = null,
         ITicketRelationRepository? relationRepository = null,
         ITicketApprovalRepository? approvalRepository = null,
-        ITicketEmailNotificationService? ticketEmailNotification = null)
+        ITicketEmailNotificationService? ticketEmailNotification = null,
+        ITicketExecutiveSummaryService? executiveSummary = null)
     {
         _ticketRepo = ticketRepo;
         _workflowRepo = workflowRepo;
@@ -55,6 +57,7 @@ public class TicketWorkflowService : ITicketWorkflowService
         _relationRepository = relationRepository;
         _approvalRepository = approvalRepository;
         _ticketEmailNotification = ticketEmailNotification;
+        _executiveSummary = executiveSummary;
     }
 
     public async Task<Ticket> TransitionAsync(
@@ -306,6 +309,18 @@ public class TicketWorkflowService : ITicketWorkflowService
                 actorUserId: changedByUserId,
                 actorClientUserId: null,
                 ct: ct);
+        }
+
+        if (updatedTicket is not null && _executiveSummary is not null)
+        {
+            try
+            {
+                await _executiveSummary.ScheduleOnActivityAsync(
+                    updatedTicket.Id,
+                    isClosingEvent: newState?.IsFinal == true,
+                    ct);
+            }
+            catch { /* best-effort */ }
         }
 
         return updatedTicket!;

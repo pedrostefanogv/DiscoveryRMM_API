@@ -39,6 +39,25 @@ public interface IAiCostControlService
         Guid siteId,
         AIIntegrationSettings settings,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Verifica a sub-cota diária reservada a execuções automáticas em segundo plano
+    /// (<c>ExecutiveSummaryDailyBudgetPercent</c>% de <c>TokenBudgetDaily</c>).
+    /// </summary>
+    Task<bool> TryCheckBackgroundQuotaAsync(
+        Guid clientId,
+        Guid siteId,
+        AIIntegrationSettings settings,
+        CancellationToken ct = default) => Task.FromResult(true);
+
+    /// <summary>
+    /// Registra tokens consumidos por execução automática em segundo plano na sub-cota diária.
+    /// </summary>
+    Task RecordBackgroundUsageAsync(
+        Guid clientId,
+        Guid siteId,
+        int tokensUsed,
+        CancellationToken ct = default) => Task.CompletedTask;
 }
 
 public sealed class AiCostControlLocalState
@@ -217,6 +236,68 @@ public class AiCostControlService : IAiCostControlService
         // Fallback local: decrementa o sliding window se possível.
         var window = _localRateLimits.GetOrAdd(rateKey, _ => new SlidingWindow());
         window.Decrement();
+    }
+
+    public async Task<bool> TryCheckBackgroundQuotaAsync(
+        Guid clientId,
+        Guid siteId,
+        AIIntegrationSettings settings,
+        CancellationToken ct = default)
+    {
+        if (settings.TokenBudgetDaily <= 0)
+            return true;
+
+        var pct = Math.Clamp(settings.ExecutiveSummaryDailyBudgetPercent, 5, 100);
+        var bgLimit = Math.Max(1L, (long)Math.Floor(settings.TokenBudgetDaily * (pct / 100.0)));
+        var bgKey = $"ai:bg-budget:{clientId}:{siteId}";
+
+        if (_redis?.IsConnected == true)
+        {
+            var used = await _redis.GetAsync(bgKey);
+            var currentUsed = long.TryParse(used, out var parsedUsed) ? parsedUsed : 0;
+            if (currentUsed >= bgLimit)
+            {
+                _logger.LogWarning(
+                    "AI background daily sub-quota exceeded for scope {ClientId}:{SiteId}: {Used}/{Limit}",
+                    clientId, siteId, currentUsed, bgLimit);
+                return false;
+            }
+            return true;
+        }
+
+        var budget = _localBudgets.GetOrAdd(bgKey, _ => new DailyBudget());
+        var usedToday = budget.GetUsedToday();
+        if (usedToday >= bgLimit)
+        {
+            _logger.LogWarning(
+                "AI background daily sub-quota exceeded (local) for scope {ClientId}:{SiteId}: {Used}/{Limit}",
+                clientId, siteId, usedToday, bgLimit);
+            return false;
+        }
+
+        return true;
+    }
+
+    public async Task RecordBackgroundUsageAsync(
+        Guid clientId,
+        Guid siteId,
+        int tokensUsed,
+        CancellationToken ct = default)
+    {
+        if (tokensUsed <= 0) return;
+
+        var bgKey = $"ai:bg-budget:{clientId}:{siteId}";
+        if (_redis?.IsConnected == true)
+        {
+            await _redis.IncrementByAsync(bgKey, tokensUsed);
+            var ttl = await _redis.GetTtlSecondsAsync(bgKey);
+            if (ttl <= 0)
+                await _redis.SetExpiryAsync(bgKey, 86400);
+            return;
+        }
+
+        var budget = _localBudgets.GetOrAdd(bgKey, _ => new DailyBudget());
+        budget.AddUsage(tokensUsed);
     }
 
     public class SlidingWindow
