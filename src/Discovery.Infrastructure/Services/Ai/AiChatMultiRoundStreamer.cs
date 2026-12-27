@@ -379,7 +379,7 @@ public class AiChatMultiRoundStreamer
         // O seed do prompt (RAG/embedding) nunca pode ser um tool result com
         // base64 de imagem: Shorten limita o custo e evita embutir MBs.
         var promptSeed = message ?? lastUserMessage ?? AiChatCapabilityResolver.Shorten(toolResults?.FirstOrDefault()?.Result, 2000) ?? "";
-        var (systemPrompt, _) = await _promptBuilder.BuildAsync(agent, session,
+        var (systemPrompt, injectedArticleIds) = await _promptBuilder.BuildAsync(agent, session,
             promptSeed, aiSettings, departmentId, ct,
             await _capabilities.IsA2uiEnabledAsync(session.ClientId, session.SiteId, agentId, ct));
 
@@ -645,7 +645,7 @@ public class AiChatMultiRoundStreamer
                                     }
                                 }
                                 var toolResult = await _mcpToolExecutor.ExecuteAsync(tc.Name, tc.ArgumentsJson,
-                                    session.ClientId, session.SiteId, agentId, aiSettings, null, departmentId, session.Id, ct);
+                                    session.ClientId, session.SiteId, agentId, aiSettings, injectedArticleIds, departmentId, session.Id, ct);
                                 if (AiChatToolOrchestrator.IsNonRetryableLocalAgentWrite(toolResult))
                                 {
                                     localWriteStop = true;
@@ -653,7 +653,8 @@ public class AiChatMultiRoundStreamer
                                         "[{TraceId}] Tool {ToolName} falhou por indisponibilidade LOCAL do canal de gravação (retryable=false) — encerrando o loop de ferramentas do turno",
                                         traceId, tc.Name);
                                 }
-                                yield return new AiChatStreamChunk(Type: "tool_result", ToolCallId: tc.Id, ToolName: tc.Name, ToolResult: toolResult);
+                                var clientToolResult = AiChatHelpers.RedactAiOnlyToolResult(tc.Name, toolResult);
+                                yield return new AiChatStreamChunk(Type: "tool_result", ToolCallId: tc.Id, ToolName: tc.Name, ToolResult: clientToolResult);
                                 llmMessages.Add(new LlmMessage("tool", toolResult, tc.Id, tc.Name));
                                 // B14: sucesso reseta o contador de erros da tool.
                                 consecutiveToolErrors.Remove(tc.Name);

@@ -119,6 +119,7 @@ public class KnowledgeMcpTool(
         {
             const double rrfK = 60.0;
             var scores = new Dictionary<Guid, double>();
+            var semanticRankAdded = new HashSet<Guid>();
             var bestChunkByArticle = new Dictionary<Guid, List<KnowledgeChunkSearchResult>>();
             var kwByArticle = new Dictionary<Guid, Discovery.Core.Entities.KnowledgeArticle>();
 
@@ -127,7 +128,10 @@ public class KnowledgeMcpTool(
                 for (var i = 0; i < semanticResults.Count; i++)
                 {
                     var r = semanticResults[i];
-                    scores[r.ArticleId] = scores.GetValueOrDefault(r.ArticleId) + (1.0 / (rrfK + i + 1));
+                    // Pontua cada artigo apenas pelo SEU MELHOR rank semântico (evita viés para artigos longos).
+                    if (semanticRankAdded.Add(r.ArticleId))
+                        scores[r.ArticleId] = scores.GetValueOrDefault(r.ArticleId) + (1.0 / (rrfK + i + 1));
+
                     if (!bestChunkByArticle.TryGetValue(r.ArticleId, out var list))
                     {
                         list = [];
@@ -158,7 +162,7 @@ public class KnowledgeMcpTool(
                 }
                 else if (kwByArticle.TryGetValue(articleId, out var art))
                 {
-                    fusedItems.Add(BuildKeywordCitation(art, settings));
+                    fusedItems.Add(BuildKeywordCitation(art, query, settings));
                 }
             }
 
@@ -241,14 +245,14 @@ public class KnowledgeMcpTool(
         };
     }
 
-    private static object BuildKeywordCitation(Discovery.Core.Entities.KnowledgeArticle a, AIIntegrationSettings settings)
+    private static object BuildKeywordCitation(Discovery.Core.Entities.KnowledgeArticle a, string query, AIIntegrationSettings settings)
     {
         if (string.Equals(a.Status, Discovery.Core.Enums.ArticleStatus.AiOnly.ToString(), StringComparison.OrdinalIgnoreCase))
         {
             return new
             {
                 ai_only = true,
-                content = TruncateContent(a.Content),
+                content = ExtractSnippet(a.Content, query),
                 score = (string?)null,
                 scope = GetScope(a.ClientId, a.SiteId),
                 source_line = "keyword",
@@ -263,7 +267,7 @@ public class KnowledgeMcpTool(
                 article_id = a.Id,
                 title = a.Title,
                 section = (string?)null,
-                content = TruncateContent(a.Content),
+                content = ExtractSnippet(a.Content, query),
                 score = (string?)null,
                 scope = GetScope(a.ClientId, a.SiteId),
                 source_line = "keyword",
@@ -276,7 +280,7 @@ public class KnowledgeMcpTool(
             article_id = a.Id,
             title = a.Title,
             section = (string?)null,
-            content = TruncateContent(a.Content),
+            content = ExtractSnippet(a.Content, query),
             score = (string?)null,
             scope = GetScope(a.ClientId, a.SiteId),
             source_line = "keyword",
@@ -295,6 +299,35 @@ public class KnowledgeMcpTool(
     {
         var plain = KnowledgeImageMarkdown.StripTokens(content);
         return plain.Length > 1600 ? plain[..1600] + "..." : plain;
+    }
+
+    /// <summary>
+    /// Extrai uma janela de até 1600 chars centrada no primeiro termo da query
+    /// encontrado no artigo (melhor recall em matches keyword de artigos longos).
+    /// </summary>
+    private static string ExtractSnippet(string? content, string query)
+    {
+        var plain = KnowledgeImageMarkdown.StripTokens(content);
+        if (plain.Length <= 1600)
+            return plain;
+
+        var terms = KnowledgeKeywordQuery.BuildTerms(query);
+        var matchIdx = -1;
+        foreach (var term in terms)
+        {
+            var idx = plain.IndexOf(term, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0 && (matchIdx < 0 || idx < matchIdx))
+                matchIdx = idx;
+        }
+
+        if (matchIdx <= 400)
+            return plain[..1600] + "...";
+
+        var start = Math.Max(0, matchIdx - 400);
+        var length = Math.Min(1600, plain.Length - start);
+        var prefix = start > 0 ? "..." : string.Empty;
+        var suffix = start + length < plain.Length ? "..." : string.Empty;
+        return prefix + plain.Substring(start, length) + suffix;
     }
 
     /// <summary>Deep link interno que abre o artigo direto no app (card do chat).</summary>

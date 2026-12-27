@@ -16,7 +16,8 @@ public class TicketKnowledgeLinkRepository : ITicketKnowledgeLinkRepository
     {
         return await _db.TicketKnowledgeLinks
             .AsNoTracking()
-            .Where(l => l.TicketId == ticketId)
+            .Include(l => l.Article)
+            .Where(l => l.TicketId == ticketId && (l.Article == null || l.Article.DeletedAt == null))
             .OrderByDescending(l => l.LinkedAt)
             .ToListAsync(ct);
     }
@@ -30,6 +31,11 @@ public class TicketKnowledgeLinkRepository : ITicketKnowledgeLinkRepository
 
     public async Task<TicketKnowledgeLink> CreateAsync(TicketKnowledgeLink link, CancellationToken ct = default)
     {
+        var existing = await _db.TicketKnowledgeLinks
+            .FirstOrDefaultAsync(l => l.TicketId == link.TicketId && l.ArticleId == link.ArticleId, ct);
+        if (existing is not null)
+            return existing;
+
         link.Id = IdGenerator.NewId();
         link.LinkedAt = DateTime.UtcNow;
         _db.TicketKnowledgeLinks.Add(link);

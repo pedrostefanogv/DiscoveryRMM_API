@@ -113,6 +113,49 @@ internal static class AiChatHelpers
             ? settings.MaxToolCallIterations
             : AiChatConstants.DefaultMaxToolCallIterations;
 
+    /// <summary>
+    /// Remove o conteúdo de itens marcados como <c>ai_only: true</c> no resultado
+    /// de <c>knowledge_search</c> antes de emitir no SSE (<c>tool_result</c>) ou
+    /// persistir em <c>ai_chat_messages</c>, impedindo vazamento de artigos Somente IA.
+    /// O payload completo continua sendo enviado apenas em <c>llmMessages</c> no servidor.
+    /// </summary>
+    public static string RedactAiOnlyToolResult(string toolName, string toolResult)
+    {
+        if (!string.Equals(toolName, "knowledge_search", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(toolResult)
+            || !toolResult.Contains("\"ai_only\":true", StringComparison.OrdinalIgnoreCase))
+        {
+            return toolResult;
+        }
+
+        try
+        {
+            var node = JsonNode.Parse(toolResult) as JsonObject;
+            if (node?["results"] is not JsonArray results)
+                return toolResult;
+
+            var changed = false;
+            foreach (var item in results)
+            {
+                if (item is JsonObject obj
+                    && obj["ai_only"] is JsonValue flag
+                    && flag.TryGetValue<bool>(out var isAiOnly)
+                    && isAiOnly)
+                {
+                    obj["content"] = "[Conteúdo interno usado apenas pela IA]";
+                    obj.Remove("guidance");
+                    changed = true;
+                }
+            }
+
+            return changed ? node.ToJsonString() : toolResult;
+        }
+        catch
+        {
+            return toolResult;
+        }
+    }
+
     // ── Notas de sistema do agent loop ─────────────────────────────────────
 
     /// <summary>Injetada quando o orçamento de iterações esgota e o LLM ainda queria tools.</summary>

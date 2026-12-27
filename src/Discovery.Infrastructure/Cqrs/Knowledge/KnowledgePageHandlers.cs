@@ -101,7 +101,8 @@ public sealed class GetArticlePageQueryHandler(IKnowledgeArticlePageRepository r
 
 public sealed class CreateArticlePageCommandHandler(
     IKnowledgeArticlePageRepository repo,
-    IKnowledgeArticleRepository articleRepo)
+    IKnowledgeArticleRepository articleRepo,
+    IKnowledgeEmbeddingQueueRepository? queueRepo = null)
     : IRequestHandler<CreateArticlePageCommand, Result<ArticlePageResponse>>
 {
     public async ValueTask<Result<ArticlePageResponse>> Handle(CreateArticlePageCommand cmd, CancellationToken ct)
@@ -137,9 +138,8 @@ public sealed class CreateArticlePageCommandHandler(
 
         var created = await repo.CreateAsync(page, ct);
 
-        // Nova sub-página entra no chunking: invalida o cache de chunks do artigo
-        // (o KnowledgeEmbeddingJob re-chunka no próximo ciclo, incluindo a página).
-        await KnowledgePageChunkInvalidation.InvalidateAsync(articleRepo, cmd.ArticleId, ct);
+        // Nova sub-página entra no chunking: invalida e enfileira imediatamente.
+        await KnowledgePageChunkInvalidation.InvalidateAsync(articleRepo, queueRepo, cmd.ArticleId, "page_created", ct);
 
         return Result<ArticlePageResponse>.Success(MapToResponse(created));
     }
@@ -159,7 +159,8 @@ public sealed class CreateArticlePageCommandHandler(
 
 public sealed class UpdateArticlePageCommandHandler(
     IKnowledgeArticlePageRepository repo,
-    IKnowledgeArticleRepository articleRepo)
+    IKnowledgeArticleRepository articleRepo,
+    IKnowledgeEmbeddingQueueRepository? queueRepo = null)
     : IRequestHandler<UpdateArticlePageCommand, Result<ArticlePageResponse>>
 {
     public async ValueTask<Result<ArticlePageResponse>> Handle(UpdateArticlePageCommand cmd, CancellationToken ct)
@@ -200,8 +201,8 @@ public sealed class UpdateArticlePageCommandHandler(
 
         var updated = await repo.UpdateAsync(page, ct);
 
-        // Conteúdo da sub-página mudou: re-chunk do artigo no próximo ciclo.
-        await KnowledgePageChunkInvalidation.InvalidateAsync(articleRepo, cmd.ArticleId, ct);
+        // Conteúdo da sub-página mudou: re-chunk e enfileira imediatamente.
+        await KnowledgePageChunkInvalidation.InvalidateAsync(articleRepo, queueRepo, cmd.ArticleId, "page_updated", ct);
 
         return Result<ArticlePageResponse>.Success(MapToResponse(updated));
     }
@@ -221,7 +222,8 @@ public sealed class UpdateArticlePageCommandHandler(
 
 public sealed class DeleteArticlePageCommandHandler(
     IKnowledgeArticlePageRepository repo,
-    IKnowledgeArticleRepository articleRepo)
+    IKnowledgeArticleRepository articleRepo,
+    IKnowledgeEmbeddingQueueRepository? queueRepo = null)
     : IRequestHandler<DeleteArticlePageCommand, Result<VoidResult>>
 {
     public async ValueTask<Result<VoidResult>> Handle(DeleteArticlePageCommand cmd, CancellationToken ct)
@@ -231,8 +233,8 @@ public sealed class DeleteArticlePageCommandHandler(
 
         await repo.DeleteAsync(cmd.ArticleId, cmd.PageId, ct);
 
-        // Sub-página removida: re-chunk do artigo para não indexar conteúdo excluído.
-        await KnowledgePageChunkInvalidation.InvalidateAsync(articleRepo, cmd.ArticleId, ct);
+        // Sub-página removida: re-chunk do artigo e enfileira imediatamente.
+        await KnowledgePageChunkInvalidation.InvalidateAsync(articleRepo, queueRepo, cmd.ArticleId, "page_deleted", ct);
 
         return Result<VoidResult>.Success(VoidResult.Value);
     }
@@ -240,17 +242,27 @@ public sealed class DeleteArticlePageCommandHandler(
 
 /// <summary>
 /// Invalida os chunks de um artigo quando suas sub-páginas mudam. Marca
-/// LastChunkedAt = null para o KnowledgeEmbeddingJob re-chunkar (incluindo o
-/// conteúdo atualizado das páginas) no próximo ciclo.
+/// LastChunkedAt = null e enfileira na fila prioritária de embeddings.
 /// </summary>
 internal static class KnowledgePageChunkInvalidation
 {
     internal static async Task InvalidateAsync(
-        IKnowledgeArticleRepository articleRepo, Guid articleId, CancellationToken ct)
+        IKnowledgeArticleRepository articleRepo,
+        IKnowledgeEmbeddingQueueRepository? queueRepo,
+        Guid articleId,
+        string reason,
+        CancellationToken ct)
     {
-        var article = await articleRepo.GetByIdAsync(articleId, ct);
+        var article = await articleRepo.GetWithoutChunksAsync(articleId, ct);
         if (article is null) return;
         article.LastChunkedAt = null;
         await articleRepo.UpdateAsync(article, ct);
+
+        if (queueRepo is not null
+            && article.AiIndexingEnabled
+            && article.Status != Discovery.Core.Enums.ArticleStatus.Draft.ToString())
+        {
+            await queueRepo.EnqueueAsync(article.Id, reason, ct);
+        }
     }
 }

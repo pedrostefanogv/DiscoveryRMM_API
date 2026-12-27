@@ -242,7 +242,7 @@ public partial class ReportDatasetQueryService
         var category = GetString(filters, "category");
         var descending = GetSortDescending(filters, defaultValue: true);
 
-        var query = _db.KnowledgeArticles.AsNoTracking().AsQueryable();
+        var query = _db.KnowledgeArticles.AsNoTracking().Where(x => x.DeletedAt == null).AsQueryable();
         if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
         if (!string.IsNullOrWhiteSpace(status))
         {

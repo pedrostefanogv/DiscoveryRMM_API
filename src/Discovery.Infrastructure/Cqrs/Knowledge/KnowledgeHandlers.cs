@@ -329,19 +329,24 @@ public sealed class UpdateKnowledgeArticleCommandHandler(
             if (cmd.SiteId.HasValue && !cmd.ClientId.HasValue)
                 return Result<ArticleResponse>.Failure(Error.Validation("SiteId", "ClientId é obrigatório quando SiteId é informado."));
 
+            if (article.Status == ArticleStatus.Internal.ToString() && !cmd.DepartmentId.HasValue)
+                return Result<ArticleResponse>.Failure(Error.Validation("DepartmentId", "Artigos Internos exigem um departamento vinculado."));
+
             article.ClientId = cmd.ClientId;
             article.SiteId = cmd.SiteId;
             article.DepartmentId = cmd.DepartmentId;
         }
 
+        var newTagsJson = cmd.Tags is { Count: > 0 } ? JsonSerializer.Serialize(cmd.Tags) : null;
         var contentChanged = !string.Equals(article.Title, cmd.Title, StringComparison.Ordinal)
             || !string.Equals(article.Content, cmd.Content, StringComparison.Ordinal)
-            || !string.Equals(article.Category, cmd.Category, StringComparison.Ordinal);
+            || !string.Equals(article.Category, cmd.Category, StringComparison.Ordinal)
+            || !string.Equals(article.TagsJson, newTagsJson, StringComparison.Ordinal);
 
         article.Title = cmd.Title;
         article.Content = cmd.Content;
         article.Category = cmd.Category;
-        article.TagsJson = cmd.Tags is { Count: > 0 } ? JsonSerializer.Serialize(cmd.Tags) : null;
+        article.TagsJson = newTagsJson;
         article.LastEditedBy = cmd.LastEditedBy;
         article.LastEditedAt = DateTime.UtcNow;
 
@@ -353,6 +358,9 @@ public sealed class UpdateKnowledgeArticleCommandHandler(
             article.AiIndexingEnabled = true;
 
         var isPublishedLike = article.Status != ArticleStatus.Draft.ToString();
+        if (isPublishedLike && (contentChanged || cmd.UpdateScope))
+            article.CurrentVersionNumber++;
+
         if (!article.AiIndexingEnabled)
         {
             await chunkRepo.ReplaceAllForArticleAsync(article.Id, [], ct);
@@ -365,6 +373,22 @@ public sealed class UpdateKnowledgeArticleCommandHandler(
         }
 
         var updated = await repo.UpdateAsync(article, ct);
+
+        if (isPublishedLike && (contentChanged || cmd.UpdateScope))
+        {
+            await repo.CreateVersionAsync(new KnowledgeArticleVersion
+            {
+                ArticleId = updated.Id,
+                VersionNumber = updated.CurrentVersionNumber,
+                Title = updated.Title,
+                Content = updated.Content,
+                Category = updated.Category,
+                TagsJson = updated.TagsJson,
+                Status = updated.Status,
+                EditedBy = cmd.LastEditedBy,
+                ChangeSummary = "Atualização direta do artigo"
+            }, ct);
+        }
 
         if (isPublishedLike && updated.AiIndexingEnabled && (contentChanged || cmd.UpdateScope || !prevAiEnabled))
             await queueRepo.EnqueueAsync(updated.Id, "article_updated", ct);

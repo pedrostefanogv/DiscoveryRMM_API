@@ -13,7 +13,8 @@ public class CreateArticleRequestValidator : AbstractValidator<CreateArticleRequ
             .MaximumLength(500).WithMessage("Título deve ter no máximo 500 caracteres.");
 
         RuleFor(x => x.Content)
-            .NotEmpty().WithMessage("Conteúdo é obrigatório.");
+            .NotEmpty().WithMessage("Conteúdo é obrigatório.")
+            .MaximumLength(200_000).WithMessage("Conteúdo deve ter no máximo 200.000 caracteres.");
 
         RuleFor(x => x.Category)
             .MaximumLength(200).WithMessage("Categoria deve ter no máximo 200 caracteres.");
@@ -45,7 +46,8 @@ public class UpdateArticleRequestValidator : AbstractValidator<UpdateArticleRequ
             .MaximumLength(500).WithMessage("Título deve ter no máximo 500 caracteres.");
 
         RuleFor(x => x.Content)
-            .NotEmpty().WithMessage("Conteúdo é obrigatório.");
+            .NotEmpty().WithMessage("Conteúdo é obrigatório.")
+            .MaximumLength(200_000).WithMessage("Conteúdo deve ter no máximo 200.000 caracteres.");
 
         RuleFor(x => x.Category)
             .MaximumLength(200).WithMessage("Categoria deve ter no máximo 200 caracteres.");

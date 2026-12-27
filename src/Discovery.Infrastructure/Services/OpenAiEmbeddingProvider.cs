@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Discovery.Core.Interfaces;
@@ -15,6 +18,21 @@ public class OpenAiEmbeddingProvider : IEmbeddingProvider
 {
     private const int MaxInputChars = 16000; // ~6000-7000 tokens de segurança (PT-BR/código/logs)
     private const string DefaultEmbeddingModel = "text-embedding-3-small";
+    private const int MaxQueryCacheEntries = 500;
+    private static readonly TimeSpan QueryCacheTtl = TimeSpan.FromHours(24);
+
+    private static readonly Meter EmbeddingMeter = new("Discovery.Embeddings", "1.0");
+    private static readonly Counter<long> TokensCounter = EmbeddingMeter.CreateCounter<long>(
+        "ai_embedding_tokens_total", unit: "tokens",
+        description: "Total de tokens consumidos em chamadas de embeddings");
+    private static readonly Counter<long> RequestsCounter = EmbeddingMeter.CreateCounter<long>(
+        "ai_embedding_requests_total", unit: "requests",
+        description: "Total de chamadas HTTP à API de embeddings");
+    private static readonly Counter<long> CacheHitsCounter = EmbeddingMeter.CreateCounter<long>(
+        "ai_embedding_cache_hits_total", unit: "hits",
+        description: "Total de hits no cache de embeddings de consulta");
+
+    private static readonly ConcurrentDictionary<string, (float[] Vector, DateTime ExpiresAtUtc)> QueryCache = new();
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<OpenAiEmbeddingProvider> _logger;
@@ -95,8 +113,52 @@ public class OpenAiEmbeddingProvider : IEmbeddingProvider
     public Task<float[]> GenerateEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default)
         => GenerateEmbeddingInternalAsync(text, "document", modelOverride, apiKeyOverride, baseUrlOverride, ct);
 
-    public Task<float[]> GenerateQueryEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default)
-        => GenerateEmbeddingInternalAsync(text, "query", modelOverride, apiKeyOverride, baseUrlOverride, ct);
+    public async Task<float[]> GenerateQueryEmbeddingAsync(string text, string? modelOverride = null, string? apiKeyOverride = null, string? baseUrlOverride = null, CancellationToken ct = default)
+    {
+        var embeddingModel = string.IsNullOrWhiteSpace(modelOverride) ? DefaultEmbeddingModel : modelOverride;
+        var resolvedBaseUrl = ResolveEmbeddingBaseUrl(baseUrlOverride, apiKeyOverride);
+        var cacheKey = BuildQueryCacheKey(embeddingModel, resolvedBaseUrl, text);
+
+        if (QueryCache.TryGetValue(cacheKey, out var cached))
+        {
+            if (cached.ExpiresAtUtc > DateTime.UtcNow)
+            {
+                CacheHitsCounter.Add(1);
+                return cached.Vector;
+            }
+            QueryCache.TryRemove(cacheKey, out _);
+        }
+
+        var vector = await GenerateEmbeddingInternalAsync(text, "query", modelOverride, apiKeyOverride, baseUrlOverride, ct);
+
+        if (QueryCache.Count >= MaxQueryCacheEntries)
+        {
+            var expired = QueryCache.Where(kv => kv.Value.ExpiresAtUtc <= DateTime.UtcNow).Select(kv => kv.Key).Take(100).ToList();
+            foreach (var key in expired) QueryCache.TryRemove(key, out _);
+            if (QueryCache.Count >= MaxQueryCacheEntries)
+                QueryCache.Clear();
+        }
+        QueryCache[cacheKey] = (vector, DateTime.UtcNow.Add(QueryCacheTtl));
+        return vector;
+    }
+
+    private static string BuildQueryCacheKey(string model, string baseUrl, string query)
+    {
+        var normalized = (query ?? string.Empty).Trim().ToLowerInvariant();
+        var raw = $"{model}|{baseUrl.TrimEnd('/')}|{normalized}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+    }
+
+    private static int ExtractUsageTokens(JsonDocument doc)
+    {
+        if (!doc.RootElement.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            return 0;
+        if (usage.TryGetProperty("total_tokens", out var total) && total.ValueKind == JsonValueKind.Number)
+            return total.GetInt32();
+        if (usage.TryGetProperty("prompt_tokens", out var prompt) && prompt.ValueKind == JsonValueKind.Number)
+            return prompt.GetInt32();
+        return 0;
+    }
 
     private async Task<float[]> GenerateEmbeddingInternalAsync(string text, string inputType, string? modelOverride, string? apiKeyOverride, string? baseUrlOverride, CancellationToken ct)
     {
@@ -143,8 +205,13 @@ public class OpenAiEmbeddingProvider : IEmbeddingProvider
             .Select(v => v.GetSingle())
             .ToArray();
 
-        _logger.LogDebug("Embedding gerado: {Dims} dimensões para texto de {Chars} chars",
-            embeddingArray.Length, input.Length);
+        RequestsCounter.Add(1, new KeyValuePair<string, object?>("model", embeddingModel));
+        var tokensUsed = ExtractUsageTokens(doc);
+        if (tokensUsed > 0)
+            TokensCounter.Add(tokensUsed, new KeyValuePair<string, object?>("model", embeddingModel));
+
+        _logger.LogDebug("Embedding gerado: {Dims} dimensões, {Tokens} tokens para texto de {Chars} chars",
+            embeddingArray.Length, tokensUsed, input.Length);
 
         return embeddingArray;
     }
@@ -226,8 +293,13 @@ public class OpenAiEmbeddingProvider : IEmbeddingProvider
         indexed.Sort((a, b) => a.Index.CompareTo(b.Index));
         var results = indexed.Select(x => x.Emb).ToList();
 
-        _logger.LogDebug("Embeddings batch: {Count} vetores de {Dims} dimensões para {InputCount} inputs",
-            results.Count, results.Count > 0 ? results[0].Length : 0, truncated.Count);
+        RequestsCounter.Add(1, new KeyValuePair<string, object?>("model", embeddingModel));
+        var batchTokensUsed = ExtractUsageTokens(doc);
+        if (batchTokensUsed > 0)
+            TokensCounter.Add(batchTokensUsed, new KeyValuePair<string, object?>("model", embeddingModel));
+
+        _logger.LogDebug("Embeddings batch: {Count} vetores de {Dims} dimensões, {Tokens} tokens para {InputCount} inputs",
+            results.Count, results.Count > 0 ? results[0].Length : 0, batchTokensUsed, truncated.Count);
 
         return results;
     }

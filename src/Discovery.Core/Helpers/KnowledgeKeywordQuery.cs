@@ -58,4 +58,46 @@ public static class KnowledgeKeywordQuery
 
         return terms;
     }
+
+    private static readonly Regex AccentTokenRegex = new(@"[\p{L}0-9]+", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Retorna os termos normalizados + formas originais com acento (quando distintas),
+    /// permitindo que PostgreSQL ILIKE encontre palavras acentuadas em PT-BR
+    /// ("configuração" e "configuracao") mesmo sem extensão unaccent.
+    /// </summary>
+    public static IReadOnlyList<string> BuildSearchPatterns(string? query)
+    {
+        var baseTerms = BuildTerms(query);
+        if (baseTerms.Count == 0 || string.IsNullOrWhiteSpace(query)) return baseTerms;
+
+        var seen = new HashSet<string>(baseTerms, StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(baseTerms);
+
+        foreach (Match match in AccentTokenRegex.Matches(query.Trim().ToLowerInvariant()))
+        {
+            var raw = match.Value;
+            if (raw.Length < MinTermLength) continue;
+            var stripped = RemoveDiacritics(raw);
+            if (Stopwords.Contains(stripped)) continue;
+            if (!string.Equals(raw, stripped, StringComparison.Ordinal) && seen.Add(raw))
+                result.Add(raw);
+            if (result.Count >= MaxTerms * 2) break;
+        }
+
+        return result;
+    }
+
+    public static string RemoveDiacritics(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        var decomposed = text.Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(decomposed.Length);
+        foreach (var c in decomposed)
+        {
+            if (char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark)
+                sb.Append(c);
+        }
+        return sb.ToString().Normalize(NormalizationForm.FormC);
+    }
 }

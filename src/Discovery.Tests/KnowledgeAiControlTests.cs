@@ -8,6 +8,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Cqrs.AgentAuth.Handlers;
 using Discovery.Infrastructure.Cqrs.Knowledge;
@@ -255,10 +256,14 @@ public class KnowledgeAiControlTests
     [Test]
     public async Task KnowledgeController_uses_authenticated_username_when_CreatedBy_or_LastEditedBy_is_null()
     {
+        var articleId = Guid.NewGuid();
         var mediator = new CapturingMediator();
+        var articleRepo = new StubArticleRepository([
+            new KnowledgeArticle { Id = articleId, Title = "Artigo", Content = "Conteúdo", Status = ArticleStatus.Published.ToString() }
+        ]);
         var controller = new KnowledgeController(
             mediator,
-            null!, null!, null!, null!)
+            null!, null!, articleRepo, null!, new GlobalStubScopeContext())
         {
             ControllerContext = new ControllerContext
             {
@@ -274,7 +279,7 @@ public class KnowledgeAiControlTests
         Assert.That(createCmd.CreatedBy, Is.EqualTo("pedro.admin"));
 
         await controller.Update(
-            Guid.NewGuid(),
+            articleId,
             new UpdateArticleRequest("Artigo", "Conteúdo atualizado", null, null, LastEditedBy: null),
             CancellationToken.None);
         var updateCmd = mediator.Sent.OfType<UpdateKnowledgeArticleCommand>().Single();
@@ -370,6 +375,17 @@ public class KnowledgeAiControlTests
             => Task.FromResult<string?>(null);
         public Task<string?> ResolveChatApiKeyAsync(Guid? clientId, Guid? siteId, CancellationToken ct = default)
             => Task.FromResult<string?>(null);
+    }
+
+    private sealed class GlobalStubScopeContext : IScopeContext
+    {
+        public Guid? ResolvedClientId { get; set; }
+        public Guid? ResolvedSiteId { get; set; }
+        public Task<UserScopeAccess> GetAccessAsync(Discovery.Core.Enums.Identity.ResourceType resource, Discovery.Core.Enums.Identity.ActionType action)
+            => Task.FromResult(new UserScopeAccess { HasGlobalAccess = true });
+        public Task<bool> HasGlobalAccessAsync(Discovery.Core.Enums.Identity.ResourceType resource, Discovery.Core.Enums.Identity.ActionType action)
+            => Task.FromResult(true);
+        public void SetUserId(Guid userId) { }
     }
 
     private sealed class StubChunkRepository(List<KnowledgeChunkSearchResult> results) : IKnowledgeChunkRepository

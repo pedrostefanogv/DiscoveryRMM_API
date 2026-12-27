@@ -41,7 +41,7 @@ public class KnowledgeChunkingService : IKnowledgeChunkingService
         var maxChunk = chunkSizeTokens > 0 ? chunkSizeTokens : DefaultChunkSizeTokens;
         var overlap = Math.Clamp(overlapTokens, 0, maxChunk / 2);
 
-        // Fonte = artigo + sub-páginas (título da página vira header → SectionTitle).
+        // Fonte = metadados (título/categoria/tags) + conteúdo do artigo + sub-páginas.
         var source = ComposeSourceMarkdown(article, pages);
 
         var fullText = StripMarkdown(source);
@@ -73,8 +73,29 @@ public class KnowledgeChunkingService : IKnowledgeChunkingService
         IReadOnlyList<KnowledgeArticlePage>? pages)
     {
         var content = article.Content ?? string.Empty;
+        var sb = new System.Text.StringBuilder();
+
+        // Metadados no topo garantem que Título, Categoria e Tags sejam indexados
+        // nos embeddings mesmo em artigos curtos (<= 500 tokens).
+        if (!string.IsNullOrWhiteSpace(article.Title))
+            sb.Append("# ").Append(article.Title.Trim()).Append("\n\n");
+        if (!string.IsNullOrWhiteSpace(article.Category))
+            sb.Append("Categoria: ").Append(article.Category.Trim()).Append('\n');
+        if (!string.IsNullOrWhiteSpace(article.TagsJson))
+        {
+            try
+            {
+                var tags = System.Text.Json.JsonSerializer.Deserialize<List<string>>(article.TagsJson);
+                if (tags is { Count: > 0 })
+                    sb.Append("Tags: ").Append(string.Join(", ", tags)).Append('\n');
+            }
+            catch { }
+        }
+        if (sb.Length > 0) sb.Append('\n');
+        sb.Append(content);
+
         if (pages is not { Count: > 0 })
-            return content;
+            return sb.ToString();
 
         var byParent = pages
             .GroupBy(p => p.ParentPageId ?? Guid.Empty)
@@ -83,8 +104,6 @@ public class KnowledgeChunkingService : IKnowledgeChunkingService
                 g => g.OrderBy(p => p.SortOrder)
                       .ThenBy(p => p.Title, StringComparer.OrdinalIgnoreCase)
                       .ToList());
-
-        var sb = new System.Text.StringBuilder(content);
 
         void Append(Guid parentId, int depth)
         {

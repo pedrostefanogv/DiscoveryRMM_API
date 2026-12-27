@@ -1,9 +1,12 @@
+using System.Text.Json;
 using Discovery.Core.Cqrs.AgentAuth.Knowledge;
 using Discovery.Core.Cqrs.AgentAuth.Misc;
+using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Data;
 using Mediator;
 using Microsoft.AspNetCore.Mvc;
 
@@ -15,6 +18,7 @@ public class AgentAuthKnowledgeAndStoreController : AgentAuthControllerBase
     private readonly IAttachmentService _attachmentService;
     private readonly IAttachmentRepository _attachmentRepository;
     private readonly IKnowledgeArticleRepository _knowledgeArticleRepository;
+    private readonly DiscoveryDbContext? _db;
 
     public AgentAuthKnowledgeAndStoreController(
         IMediator mediator,
@@ -22,13 +26,15 @@ public class AgentAuthKnowledgeAndStoreController : AgentAuthControllerBase
         ISiteRepository siteRepo,
         IAttachmentService attachmentService,
         IAttachmentRepository attachmentRepository,
-        IKnowledgeArticleRepository knowledgeArticleRepository)
+        IKnowledgeArticleRepository knowledgeArticleRepository,
+        DiscoveryDbContext? db = null)
         : base(mediator, agentRepo)
     {
         _siteRepo = siteRepo;
         _attachmentService = attachmentService;
         _attachmentRepository = attachmentRepository;
         _knowledgeArticleRepository = knowledgeArticleRepository;
+        _db = db;
     }
 
     // ── Knowledge ─────────────────────────────────────────────────────────
@@ -41,6 +47,71 @@ public class AgentAuthKnowledgeAndStoreController : AgentAuthControllerBase
         if (blocked is not null) return blocked;
         // Paginação keyset: cursor opaco da página anterior (hasMore/nextCursor no envelope).
         return MapResult(await _mediator.Send(new GetKnowledgeArticlesQuery(id, category, cursor, limit), ct), Ok);
+    }
+
+    /// <summary>Busca server-side de artigos Published no escopo do agente (evita trafegar 200 corpos).</summary>
+    [HttpGet("knowledge/search")]
+    public async Task<IActionResult> SearchKnowledgeArticles([FromQuery] string q, [FromQuery] int maxResults = 10, CancellationToken ct = default)
+    {
+        if (!TryGetAgentId(out var id)) return Unauthorized();
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
+        if (blocked is not null) return blocked;
+        if (agent is null) return NotFound();
+        if (string.IsNullOrWhiteSpace(q)) return Ok(Array.Empty<object>());
+
+        var site = await _siteRepo.GetByIdAsync(agent.SiteId);
+        var limit = Math.Clamp(maxResults, 1, 30);
+        var articles = await _knowledgeArticleRepository.SearchKeywordAsync(
+            q, site?.ClientId, agent.SiteId, departmentId: null, publishedOnly: true, ct: ct, forAi: false);
+
+        return Ok(articles.Take(limit).Select(a => new
+        {
+            id = a.Id,
+            title = a.Title,
+            category = a.Category,
+            updatedAt = a.UpdatedAt,
+            excerpt = KnowledgeImageMarkdown.StripTokens(a.Content) is { Length: > 240 } s ? s[..240] + "..." : KnowledgeImageMarkdown.StripTokens(a.Content)
+        }));
+    }
+
+    /// <summary>Registra feedback/deflexão de um artigo lido pelo usuário no agente desktop.</summary>
+    [HttpPost("knowledge/{articleId:guid}/feedback")]
+    public async Task<IActionResult> SubmitKnowledgeFeedback(Guid articleId, [FromBody] AgentKnowledgeFeedbackRequest body, CancellationToken ct = default)
+    {
+        if (!TryGetAgentId(out var id)) return Unauthorized();
+        var (agent, blocked) = await GetAgentOrBlockAsync(id, false);
+        if (blocked is not null) return blocked;
+        if (agent is null) return NotFound();
+
+        var article = await _knowledgeArticleRepository.GetWithoutChunksAsync(articleId, ct);
+        var site = await _siteRepo.GetByIdAsync(agent.SiteId);
+        if (!KnowledgeArticleScope.IsVisibleToAgent(article, site?.ClientId, agent.SiteId))
+            return NotFound();
+
+        if (_db is not null && _db.Model.FindEntityType(typeof(LogEntry)) is not null)
+        {
+            _db.Logs.Add(new LogEntry
+            {
+                Id = Guid.NewGuid(),
+                ClientId = site?.ClientId,
+                SiteId = agent.SiteId,
+                AgentId = agent.Id,
+                Type = LogType.AiChat,
+                Level = Discovery.Core.Enums.LogLevel.Info,
+                Source = LogSource.Api,
+                Message = "kb_agent_feedback",
+                DataJson = JsonSerializer.Serialize(new
+                {
+                    articleId,
+                    agentId = agent.Id,
+                    useful = body.Useful
+                }),
+                CreatedAt = DateTime.UtcNow
+            });
+            await _db.SaveChangesAsync(ct);
+        }
+
+        return Ok(new { recorded = true, articleId, useful = body.Useful });
     }
 
     [HttpGet("knowledge/{articleId:guid}")]
@@ -236,3 +307,5 @@ public class AgentAuthKnowledgeAndStoreController : AgentAuthControllerBase
         return string.IsNullOrWhiteSpace(keyExtension) ? baseName : baseName + keyExtension;
     }
 }
+
+public sealed record AgentKnowledgeFeedbackRequest(bool Useful);

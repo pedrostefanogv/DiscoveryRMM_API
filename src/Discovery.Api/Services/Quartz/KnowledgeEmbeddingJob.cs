@@ -1,6 +1,8 @@
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
+using Discovery.Infrastructure.Data;
 using Discovery.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -98,6 +100,44 @@ public sealed class KnowledgeEmbeddingJob : IJob
         var queueRepository = scope.ServiceProvider.GetRequiredService<IKnowledgeEmbeddingQueueRepository>();
         var resetService = scope.ServiceProvider.GetRequiredService<IKnowledgeEmbeddingResetService>();
         var serverRepo = scope.ServiceProvider.GetRequiredService<IServerConfigurationRepository>();
+        var dbContext = scope.ServiceProvider.GetService<DiscoveryDbContext>();
+
+        // Trava distribuída PostgreSQL para proteger ambientes multi-réplica.
+        // IMPORTANTE: pg_try_advisory_lock é session-level; manter a mesma conexão
+        // física aberta durante o ciclo garante que pg_advisory_unlock rode na mesma sessão.
+        const long kbAdvisoryLockKey = 88421019L;
+        var acquiredDistributedLock = false;
+        var openedConnectionForLock = false;
+        if (dbContext is not null && dbContext.Database.IsRelational())
+        {
+            try
+            {
+                await dbContext.Database.OpenConnectionAsync();
+                openedConnectionForLock = true;
+                var locked = await dbContext.Database
+                    .SqlQueryRaw<bool>($"SELECT pg_try_advisory_lock({kbAdvisoryLockKey}) AS \"Value\"")
+                    .FirstOrDefaultAsync();
+                if (!locked)
+                {
+                    logger.LogInformation("Outra réplica já detém o advisory lock do KnowledgeEmbeddingJob — pulando ciclo.");
+                    await dbContext.Database.CloseConnectionAsync();
+                    return;
+                }
+                acquiredDistributedLock = true;
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "Advisory lock indisponível neste provedor de banco; seguindo com lock local.");
+                if (openedConnectionForLock)
+                {
+                    try { await dbContext.Database.CloseConnectionAsync(); } catch { }
+                    openedConnectionForLock = false;
+                }
+            }
+        }
+
+        try
+        {
 
         var aiSettings = await resolver.GetAISettingsAsync();
 
@@ -151,6 +191,22 @@ public sealed class KnowledgeEmbeddingJob : IJob
             logger.LogInformation(
                 "Ciclo KB concluído: queue={QueueProcessed}, chunked={ArticlesChunked}, embedded={ChunksEmbedded}",
                 queueProcessed, articlesChunked, chunksEmbedded);
+        }
+        }
+        finally
+        {
+            if (acquiredDistributedLock && dbContext is not null)
+            {
+                try
+                {
+                    await dbContext.Database.ExecuteSqlRawAsync($"SELECT pg_advisory_unlock({kbAdvisoryLockKey})");
+                }
+                catch { }
+            }
+            if (openedConnectionForLock && dbContext is not null)
+            {
+                try { await dbContext.Database.CloseConnectionAsync(); } catch { }
+            }
         }
     }
 
@@ -320,17 +376,28 @@ public sealed class KnowledgeEmbeddingJob : IJob
 
         try
         {
-            // Agrupa chunks por escopo (ClientId, SiteId) para isolar credenciais e faturamento entre tenants
-            var articleIds = chunks.Select(c => c.ArticleId).Distinct().ToList();
-            var articleScopes = new Dictionary<Guid, (Guid? ClientId, Guid? SiteId)>();
-            foreach (var artId in articleIds)
+            // Agrupa chunks por escopo (ClientId, SiteId) usando c.Article já carregado (sem N+1 em produção);
+            // fallback para GetWithoutChunksAsync/GetByIdAsync apenas quando a navegação não está populada (ex.: testes unitários).
+            var scopeByChunk = new Dictionary<Guid, (Guid? ClientId, Guid? SiteId)>();
+            var articleScopeCache = new Dictionary<Guid, (Guid? ClientId, Guid? SiteId)>();
+            foreach (var c in chunks)
             {
-                var art = await articleRepository.GetByIdAsync(artId);
-                articleScopes[artId] = (art?.ClientId, art?.SiteId);
+                if (c.Article is not null)
+                {
+                    scopeByChunk[c.Id] = (c.Article.ClientId, c.Article.SiteId);
+                    continue;
+                }
+                if (!articleScopeCache.TryGetValue(c.ArticleId, out var resolvedScope))
+                {
+                    var art = await articleRepository.GetByIdAsync(c.ArticleId);
+                    resolvedScope = (art?.ClientId, art?.SiteId);
+                    articleScopeCache[c.ArticleId] = resolvedScope;
+                }
+                scopeByChunk[c.Id] = resolvedScope;
             }
 
             var totalProcessed = 0;
-            foreach (var scopeGroup in chunks.GroupBy(c => articleScopes.GetValueOrDefault(c.ArticleId)))
+            foreach (var scopeGroup in chunks.GroupBy(c => scopeByChunk[c.Id]))
             {
                 var groupChunks = scopeGroup.ToList();
                 var inputs = groupChunks.Select(c =>
@@ -374,17 +441,19 @@ public sealed class KnowledgeEmbeddingJob : IJob
             }
 
             logger.LogInformation("Embeddings batch concluído: {Count} chunks processados.", totalProcessed);
+            return totalProcessed;
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Erro no batch de embeddings. Tentando fallback individual...");
             ErrorsCounter.Add(1);
+            var fallbackProcessed = 0;
 
             foreach (var chunk in chunks)
             {
                 try
                 {
-                    var artFallback = await articleRepository.GetByIdAsync(chunk.ArticleId);
+                    var artFallback = chunk.Article ?? await articleRepository.GetWithoutChunksAsync(chunk.ArticleId);
                     var (embBaseUrlFallback, embApiKeyFallback, _) = await ResolveEmbeddingCredentialsAsync(
                         scope, artFallback?.ClientId, artFallback?.SiteId, aiSettings);
 
@@ -406,6 +475,7 @@ public sealed class KnowledgeEmbeddingJob : IJob
 
                     await chunkRepository.UpdateEmbeddingAsync(chunk.Id, new Vector(floats));
                     ChunksProcessedCounter.Add(1);
+                    fallbackProcessed++;
                 }
                 catch (Exception inner)
                 {
@@ -413,9 +483,9 @@ public sealed class KnowledgeEmbeddingJob : IJob
                     ErrorsCounter.Add(1);
                 }
             }
-        }
 
-        return chunks.Count;
+            return fallbackProcessed;
+        }
     }
 
     private static async Task<(string? baseUrl, string? apiKey, bool isScopedCredential)> ResolveEmbeddingCredentialsAsync(

@@ -92,9 +92,10 @@ public sealed class ObjectStorageSanitizationService(
         var needsFullInventory = wanted is null || wanted.Contains(ObjectStorageSanitizationChecks.BucketInventory);
         var needsOrphanSweep = wanted is null || wanted.Contains(ObjectStorageSanitizationChecks.OrphanCustomAssets);
         var needsFileHubSweep = wanted is null || wanted.Contains(ObjectStorageSanitizationChecks.OrphanFileHubAssets);
+        var needsKbImagesSweep = wanted is not null && wanted.Contains(ObjectStorageSanitizationChecks.OrphanKnowledgeImages);
 
         var storage = await storageFactory.CreateObjectStorageServiceAsync(cancellationToken);
-        var listing = needsFullInventory || (needsOrphanSweep && needsFileHubSweep)
+        var listing = needsFullInventory || needsKbImagesSweep || (needsOrphanSweep && needsFileHubSweep)
             ? await storage.ListObjectsAsync(null, MaxScanObjects, cancellationToken)
             : needsOrphanSweep
                 ? await storage.ListObjectsAsync(CustomAssetsPrefix, MaxScanObjects, cancellationToken)
@@ -120,6 +121,12 @@ public sealed class ObjectStorageSanitizationService(
                 storage, listing.Items, needsFullInventory || needsOrphanSweep, minAge, dryRun, cancellationToken));
         }
 
+        if (needsKbImagesSweep)
+        {
+            results.Add(await SweepOrphanKnowledgeImagesAsync(
+                storage, listing.Items, minAge, dryRun, cancellationToken));
+        }
+
         if (wanted is null || wanted.Contains(ObjectStorageSanitizationChecks.IncompleteMultipartUploads))
         {
             results.Add(await SweepIncompleteMultipartUploadsAsync(storage, minAge, dryRun, cancellationToken));
@@ -140,6 +147,72 @@ public sealed class ObjectStorageSanitizationService(
             TotalFoundBytes: results.Sum(r => r.FoundBytes),
             TotalFixedBytes: results.Sum(r => r.FixedBytes),
             Checks: results);
+    }
+
+    private async Task<ObjectStorageSanitizationCheckResult> SweepOrphanKnowledgeImagesAsync(
+        IObjectStorageService storage,
+        IReadOnlyList<StorageObjectInfo> allItems,
+        int minAgeHours,
+        bool dryRun,
+        CancellationToken cancellationToken)
+    {
+        const string title = "Imagens órfãs da Base de Conhecimento";
+        if (db is null)
+        {
+            return new ObjectStorageSanitizationCheckResult(
+                ObjectStorageSanitizationChecks.OrphanKnowledgeImages, title,
+                0, 0, 0, 0, false, "DbContext indisponível para validar attachments.", 0, 0, []);
+        }
+
+        var kbItems = allItems
+            .Where(item =>
+                item.ObjectKey.StartsWith("global/knowledgeimage/", StringComparison.OrdinalIgnoreCase) ||
+                (item.ObjectKey.StartsWith("clients/", StringComparison.OrdinalIgnoreCase) &&
+                 item.ObjectKey.Contains("/knowledgeimage/", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        var knownKeys = (await db.Attachments.AsNoTracking()
+            .Where(a => a.EntityType == KnowledgeImageRules.EntityType && !a.IsDeleted)
+            .Select(a => a.StorageObjectKey)
+            .ToListAsync(cancellationToken))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var cutoff = DateTimeOffset.UtcNow.AddHours(-minAgeHours);
+        int found = 0, fixedCount = 0, skipped = 0;
+        long foundBytes = 0, fixedBytes = 0;
+        var samples = new List<string>(SampleLimit);
+
+        foreach (var item in kbItems)
+        {
+            if (knownKeys.Contains(item.ObjectKey)) continue;
+            if (item.LastModifiedUtc.HasValue && item.LastModifiedUtc.Value > cutoff)
+            {
+                skipped++;
+                continue;
+            }
+
+            found++;
+            foundBytes += item.SizeBytes;
+            if (samples.Count < SampleLimit) samples.Add(item.ObjectKey);
+
+            if (!dryRun)
+            {
+                try
+                {
+                    await storage.DeleteAsync(item.ObjectKey, cancellationToken);
+                    fixedCount++;
+                    fixedBytes += item.SizeBytes;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "[Sanitization] Falha ao remover imagem órfã de KB: {Key}", item.ObjectKey);
+                }
+            }
+        }
+
+        return new ObjectStorageSanitizationCheckResult(
+            ObjectStorageSanitizationChecks.OrphanKnowledgeImages, title,
+            kbItems.Count, found, fixedCount, skipped, false, null, foundBytes, fixedBytes, samples);
     }
 
     /// <summary>Inventário do bucket agrupado pelo prefixo raiz (app-store/, clients/…).</summary>

@@ -21,12 +21,17 @@ public static class ObjectStorageSanitizationChecks
     /// <summary>Arquivos da Central de Arquivos / File Drop sem vínculo ativo no banco.</summary>
     public const string OrphanFileHubAssets = "object-storage-orphan-filehub-assets";
 
+    /// <summary>Imagens da Base de Conhecimento (<c>clients/*/knowledgeimage/*</c> e <c>global/knowledgeimage/*</c>) sem linha em attachments.</summary>
+    public const string OrphanKnowledgeImages = "object-storage-orphan-knowledge-images";
+
     public static readonly IReadOnlyList<ObjectStorageSanitizationCheckDescriptor> All =
     [
         new(OrphanCustomAssets, "Assets da loja sem vínculo",
             "Instaladores/ícones em app-store/custom/ que nenhum pacote referencia (troca de arquivo antes de salvar, aba fechada, upload abandonado). Objetos mais novos que a idade mínima são preservados: podem estar a caminho do vínculo."),
         new(OrphanFileHubAssets, "Arquivos do File Hub sem vínculo",
             "Objetos em file-hub/ e client-uploads/ sem registro ativo na tabela managed_files (ex.: upload abandonado ou excluído). Objetos mais novos que a idade mínima são preservados."),
+        new(OrphanKnowledgeImages, "Imagens órfãs da Base de Conhecimento",
+            "Objetos em clients/*/knowledgeimage/ e global/knowledgeimage/ sem registro ativo na tabela attachments (ex.: upload pré-assinado abandonado). Objetos mais novos que a idade mínima são preservados."),
         new(BucketInventory, "Inventário do bucket",
             "Somente relatório: total de objetos e bytes no bucket, agrupados pelo prefixo raiz. Anexos de chamados, relatórios e imagens de KB vivem em clients/ e NÃO são removidos por esta limpeza.", ReportOnly: true),
         new(IncompleteMultipartUploads, "Uploads multipart incompletos",

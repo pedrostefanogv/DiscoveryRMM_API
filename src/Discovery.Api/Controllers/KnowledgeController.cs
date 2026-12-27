@@ -1,15 +1,20 @@
+using System.Collections.Concurrent;
 using Discovery.Api.Filters;
 using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Knowledge.Commands;
 using Discovery.Core.Cqrs.Knowledge.Queries;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
+using Discovery.Core.Enums;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Core.Interfaces.Auth;
 using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Data;
 using Mediator;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 using Discovery.Api;
 
@@ -22,9 +27,35 @@ public class KnowledgeController(
     IAttachmentService attachmentService,
     IAttachmentRepository attachmentRepository,
     IKnowledgeArticleRepository articleRepository,
-    IKnowledgeArticlePageRepository pageRepository) : ControllerBase
+    IKnowledgeArticlePageRepository pageRepository,
+    IScopeContext scopeContext,
+    DiscoveryDbContext? db = null) : ControllerBase
 {
+    private static readonly ConcurrentDictionary<Guid, DateTime> ReindexCooldowns = new();
+    private static readonly TimeSpan ReindexCooldownWindow = TimeSpan.FromSeconds(60);
+
     private string Username => HttpContext.Items["Username"] as string ?? "api";
+
+    /// <summary>
+    /// Guard anti-IDOR: valida se o usuário autenticado possui permissão no escopo
+    /// (Global / Client / Site) do artigo alvo antes de ler/editar/excluir.
+    /// </summary>
+    private async Task<bool> CanAccessScopeAsync(Guid? clientId, Guid? siteId, ActionType action)
+    {
+        var scope = await scopeContext.GetAccessAsync(ResourceType.KnowledgeBase, action);
+        if (scope.HasGlobalAccess) return true;
+        if (clientId is null && siteId is null) return action == ActionType.View;
+        return (siteId.HasValue && scope.AllowedSiteIds.Contains(siteId.Value))
+            || (clientId.HasValue && scope.AllowedClientIds.Contains(clientId.Value));
+    }
+
+    private async Task<(bool Found, bool Allowed)> CheckArticleAccessAsync(Guid articleId, ActionType action, CancellationToken ct)
+    {
+        var article = await articleRepository.GetWithoutChunksAsync(articleId, ct);
+        if (article is null) return (false, false);
+        var allowed = await CanAccessScopeAsync(article.ClientId, article.SiteId, action);
+        return (true, allowed);
+    }
 
     private string ResolveActor(string? requestedActor)
     {
@@ -35,7 +66,7 @@ public class KnowledgeController(
     }
 
     [HttpGet]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetAll(
         [FromQuery] Guid? clientId = null,
         [FromQuery] Guid? siteId = null,
@@ -58,7 +89,7 @@ public class KnowledgeController(
     }
 
     [HttpGet("search")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> Search([FromQuery] string q, [FromQuery] Guid? clientId = null, [FromQuery] Guid? siteId = null, [FromQuery] int maxResults = 10, [FromQuery] Guid? departmentId = null, [FromQuery] string mode = "hybrid")
     {
         // mode: semantic | keyword | hybrid (híbrido = semântico com fallback keyword).
@@ -82,17 +113,22 @@ public class KnowledgeController(
     }
 
     [HttpGet("{id:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
-    public async Task<IActionResult> GetById(Guid id)
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
     {
-        var result = await mediator.Send(new GetKnowledgeArticleByIdQuery(id));
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.View, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
+        var result = await mediator.Send(new GetKnowledgeArticleByIdQuery(id), ct);
         return result.Match<IActionResult>(success: Ok, failure: errors => errors[0].Code == "NotFound" ? NotFound(new { errors = errors.Select(e => new { e.Code, e.Message }) }) : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     [HttpPost]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Create, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Create, ScopeSource.AccessList)]
     public async Task<IActionResult> Create([FromBody] CreateArticleRequest request, CancellationToken ct)
     {
+        if (!await CanAccessScopeAsync(request.ClientId, request.SiteId, ActionType.Create))
+            return Forbid();
         var result = await mediator.Send(new CreateKnowledgeArticleCommand(
             request.Title, request.Content, request.Category, request.Tags,
             ResolveActor(request.CreatedBy), request.ClientId, request.SiteId, request.DepartmentId, request.AiIndexingEnabled), ct);
@@ -102,9 +138,14 @@ public class KnowledgeController(
     }
 
     [HttpPut("{id:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateArticleRequest request, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
+        if (request.UpdateScope && !await CanAccessScopeAsync(request.ClientId, request.SiteId, ActionType.Edit))
+            return Forbid();
         var result = await mediator.Send(new UpdateKnowledgeArticleCommand(
             id, request.Title, request.Content, request.Category, request.Tags, ResolveActor(request.LastEditedBy),
             request.ClientId, request.SiteId, request.DepartmentId, request.AiIndexingEnabled, request.UpdateScope), ct);
@@ -112,17 +153,169 @@ public class KnowledgeController(
     }
 
     [HttpGet("categories")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetCategories(CancellationToken ct)
     {
         var result = await mediator.Send(new GetKnowledgeCategoriesQuery(), ct);
         return result.ToActionResult();
     }
 
+    [HttpGet("analytics")]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetAnalytics(CancellationToken ct)
+    {
+        if (db is null) return Ok(new { totalArticles = 0 });
+
+        var scope = await scopeContext.GetAccessAsync(ResourceType.KnowledgeBase, ActionType.View);
+        var articlesQuery = db.KnowledgeArticles.AsNoTracking().Where(a => a.DeletedAt == null);
+        if (!scope.HasGlobalAccess)
+        {
+            var clientList = scope.AllowedClientIds.ToList();
+            var siteList = scope.AllowedSiteIds.ToList();
+            articlesQuery = articlesQuery.Where(a =>
+                (a.ClientId == null && a.SiteId == null) ||
+                (a.ClientId != null && clientList.Contains(a.ClientId.Value)) ||
+                (a.SiteId != null && siteList.Contains(a.SiteId.Value)));
+        }
+
+        var staleCutoff = DateTime.UtcNow.AddDays(-180);
+        var visibleArticleIds = await articlesQuery.Select(a => a.Id).ToListAsync(ct);
+
+        var totalArticles = visibleArticleIds.Count;
+        var publishedCount = await articlesQuery.CountAsync(a => a.Status == ArticleStatus.Published.ToString(), ct);
+        var draftCount = await articlesQuery.CountAsync(a => a.Status == ArticleStatus.Draft.ToString(), ct);
+        var internalCount = await articlesQuery.CountAsync(a => a.Status == ArticleStatus.Internal.ToString(), ct);
+        var aiOnlyCount = await articlesQuery.CountAsync(a => a.Status == ArticleStatus.AiOnly.ToString(), ct);
+        var staleCount = await articlesQuery.CountAsync(a => a.Status != ArticleStatus.Draft.ToString() && a.UpdatedAt < staleCutoff, ct);
+        var aiDisabledCount = await articlesQuery.CountAsync(a => !a.AiIndexingEnabled, ct);
+
+        var linksQuery = db.TicketKnowledgeLinks.AsNoTracking().Where(l => visibleArticleIds.Contains(l.ArticleId));
+        var totalTicketLinks = await linksQuery.CountAsync(ct);
+        var usefulFeedbackCount = await linksQuery.CountAsync(l => l.FeedbackUseful == true, ct);
+        var notUsefulFeedbackCount = await linksQuery.CountAsync(l => l.FeedbackUseful == false, ct);
+        var totalRated = usefulFeedbackCount + notUsefulFeedbackCount;
+        var usefulnessRate = totalRated > 0 ? Math.Round((double)usefulFeedbackCount / totalRated * 100.0, 1) : (double?)null;
+
+        var topArticles = await linksQuery
+            .GroupBy(l => l.ArticleId)
+            .Select(g => new
+            {
+                ArticleId = g.Key,
+                LinkCount = g.Count(),
+                UsefulCount = g.Count(x => x.FeedbackUseful == true),
+                NotUsefulCount = g.Count(x => x.FeedbackUseful == false)
+            })
+            .OrderByDescending(x => x.LinkCount)
+            .Take(5)
+            .ToListAsync(ct);
+
+        var topIds = topArticles.Select(x => x.ArticleId).ToList();
+        var topTitles = await db.KnowledgeArticles.AsNoTracking()
+            .Where(a => topIds.Contains(a.Id))
+            .ToDictionaryAsync(a => a.Id, a => a.Title, ct);
+
+        var ninetyDaysAgo = DateTime.UtcNow.AddDays(-90);
+        var kbFeedbackLogs = await db.Logs.AsNoTracking()
+            .Where(l => (l.Message == "kb_portal_deflection" || l.Message == "kb_agent_feedback")
+                && l.CreatedAt >= ninetyDaysAgo
+                && l.DataJson != null)
+            .Select(l => new { l.Message, l.DataJson })
+            .Take(5000)
+            .ToListAsync(ct);
+
+        var portalDeflectionsCount = 0;
+        var agentUsefulFeedbackCount = 0;
+        foreach (var entry in kbFeedbackLogs)
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(entry.DataJson!);
+                if (entry.Message == "kb_portal_deflection"
+                    && doc.RootElement.TryGetProperty("resolved", out var r) && r.ValueKind == System.Text.Json.JsonValueKind.True)
+                    portalDeflectionsCount++;
+                else if (entry.Message == "kb_agent_feedback"
+                    && doc.RootElement.TryGetProperty("useful", out var u) && u.ValueKind == System.Text.Json.JsonValueKind.True)
+                    agentUsefulFeedbackCount++;
+            }
+            catch { }
+        }
+
+        // Comparativo de MTTR (últimos 90 dias): chamados fechados com KB vinculada vs sem KB
+        var closedTickets = await db.Tickets.AsNoTracking()
+            .Where(t => t.ClosedAt != null && t.ClosedAt >= ninetyDaysAgo)
+            .Select(t => new { t.Id, t.CreatedAt, ClosedAt = t.ClosedAt!.Value })
+            .Take(2000)
+            .ToListAsync(ct);
+
+        double? avgMttrWithKbMinutes = null;
+        double? avgMttrWithoutKbMinutes = null;
+        if (closedTickets.Count > 0)
+        {
+            var closedIds = closedTickets.Select(t => t.Id).ToList();
+            var ticketIdsWithKb = (await db.TicketKnowledgeLinks.AsNoTracking()
+                .Where(l => closedIds.Contains(l.TicketId))
+                .Select(l => l.TicketId)
+                .Distinct()
+                .ToListAsync(ct)).ToHashSet();
+
+            var withKbDurations = closedTickets
+                .Where(t => ticketIdsWithKb.Contains(t.Id))
+                .Select(t => Math.Max(0, (t.ClosedAt - t.CreatedAt).TotalMinutes))
+                .ToList();
+            var withoutKbDurations = closedTickets
+                .Where(t => !ticketIdsWithKb.Contains(t.Id))
+                .Select(t => Math.Max(0, (t.ClosedAt - t.CreatedAt).TotalMinutes))
+                .ToList();
+
+            if (withKbDurations.Count > 0)
+                avgMttrWithKbMinutes = Math.Round(withKbDurations.Average(), 1);
+            if (withoutKbDurations.Count > 0)
+                avgMttrWithoutKbMinutes = Math.Round(withoutKbDurations.Average(), 1);
+        }
+
+        return Ok(new
+        {
+            totalArticles,
+            publishedCount,
+            draftCount,
+            internalCount,
+            aiOnlyCount,
+            staleCount,
+            aiDisabledCount,
+            totalTicketLinks,
+            usefulFeedbackCount,
+            notUsefulFeedbackCount,
+            usefulnessRate,
+            portalDeflectionsCount,
+            agentUsefulFeedbackCount,
+            avgMttrWithKbMinutes,
+            avgMttrWithoutKbMinutes,
+            topArticles = topArticles.Select(t => new
+            {
+                articleId = t.ArticleId,
+                title = topTitles.GetValueOrDefault(t.ArticleId, "Artigo"),
+                linkCount = t.LinkCount,
+                usefulCount = t.UsefulCount,
+                notUsefulCount = t.NotUsefulCount
+            })
+        });
+    }
+
     [HttpPost("{id:guid}/reindex")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Reindex(Guid id, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
+
+        var now = DateTime.UtcNow;
+        if (ReindexCooldowns.TryGetValue(id, out var lastRun) && now - lastRun < ReindexCooldownWindow)
+            return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "Aguarde 60 segundos antes de reindexar este artigo novamente." });
+        if (ReindexCooldowns.Count > 1000)
+            ReindexCooldowns.Clear();
+        ReindexCooldowns[id] = now;
+
         var result = await mediator.Send(new ReindexKnowledgeArticleCommand(id), ct);
         return result.Match<IActionResult>(
             success: Ok,
@@ -130,59 +323,136 @@ public class KnowledgeController(
     }
 
     [HttpDelete("{id:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Delete, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Delete, ScopeSource.AccessList)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Delete, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new DeleteKnowledgeArticleCommand(id), ct);
         return result.Match<IActionResult>(success: _ => NoContent(), failure: errors => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     [HttpPost("{id:guid}/publish")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Publish(Guid id, [FromBody] PublishArticleRequest request, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new PublishKnowledgeArticleCommand(id, request.Status, ResolveActor(request.LastEditedBy), request.ChangeSummary), ct);
         return result.Match<IActionResult>(success: Ok, failure: errors => errors[0].Code == "NotFound" ? NotFound() : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     [HttpPost("{id:guid}/unpublish")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> Unpublish(Guid id, [FromQuery] string? lastEditedBy = null, CancellationToken ct = default)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new UnpublishKnowledgeArticleCommand(id, ResolveActor(lastEditedBy)), ct);
         return result.Match<IActionResult>(success: Ok, failure: errors => errors[0].Code == "NotFound" ? NotFound() : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     [HttpGet("{id:guid}/versions")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetVersions(Guid id, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.View, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new GetKnowledgeArticleVersionsQuery(id), ct);
         return result.Match<IActionResult>(success: Ok, failure: errors => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
+    }
+
+    [HttpGet("{id:guid}/versions/{versionNumber:int}")]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetVersion(Guid id, int versionNumber, CancellationToken ct)
+    {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.View, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
+        var version = await articleRepository.GetVersionAsync(id, versionNumber, ct);
+        if (version is null) return NotFound();
+
+        List<string> tags = [];
+        if (!string.IsNullOrWhiteSpace(version.TagsJson))
+        {
+            try { tags = System.Text.Json.JsonSerializer.Deserialize<List<string>>(version.TagsJson) ?? []; }
+            catch { }
+        }
+
+        return Ok(new ArticleVersionResponse(
+            Id: version.Id,
+            ArticleId: version.ArticleId,
+            VersionNumber: version.VersionNumber,
+            Title: version.Title,
+            Content: version.Content,
+            Category: version.Category,
+            Tags: tags,
+            Status: version.Status,
+            EditedBy: version.EditedBy,
+            ChangeSummary: version.ChangeSummary,
+            CreatedAt: version.CreatedAt));
+    }
+
+    [HttpPost("{id:guid}/versions/{versionNumber:int}/restore")]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> RestoreVersion(Guid id, int versionNumber, CancellationToken ct)
+    {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
+        var version = await articleRepository.GetVersionAsync(id, versionNumber, ct);
+        if (version is null) return NotFound();
+
+        List<string>? tags = null;
+        if (!string.IsNullOrWhiteSpace(version.TagsJson))
+        {
+            try { tags = System.Text.Json.JsonSerializer.Deserialize<List<string>>(version.TagsJson); }
+            catch { }
+        }
+
+        var result = await mediator.Send(new UpdateKnowledgeArticleCommand(
+            id, version.Title, version.Content, version.Category, tags, Username,
+            null, null, null, null, UpdateScope: false), ct);
+        return result.Match<IActionResult>(
+            success: Ok,
+            failure: errors => errors[0].Code == "NotFound" ? NotFound() : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     // ── Sub-páginas internas do artigo (estilo Notion) ──────────────
 
     [HttpGet("{id:guid}/pages")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetPages(Guid id, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.View, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new GetArticlePagesQuery(id), ct);
         return result.Match<IActionResult>(success: Ok, failure: errors => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     [HttpGet("{id:guid}/pages/{pageId:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetPage(Guid id, Guid pageId, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.View, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new GetArticlePageQuery(id, pageId), ct);
         return result.Match<IActionResult>(success: Ok, failure: errors => errors[0].Code == "NotFound" ? NotFound() : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     [HttpPost("{id:guid}/pages")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> CreatePage(Guid id, [FromBody] CreateArticlePageRequest request, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new CreateArticlePageCommand(
             id, request.Title, request.Content, request.ParentPageId, request.SortOrder), ct);
         return result.Match<IActionResult>(
@@ -191,18 +461,24 @@ public class KnowledgeController(
     }
 
     [HttpPut("{id:guid}/pages/{pageId:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> UpdatePage(Guid id, Guid pageId, [FromBody] UpdateArticlePageRequest request, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new UpdateArticlePageCommand(
             id, pageId, request.Title, request.Content, request.ParentPageId, request.SortOrder), ct);
         return result.Match<IActionResult>(success: Ok, failure: errors => errors[0].Code == "NotFound" ? NotFound() : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
 
     [HttpDelete("{id:guid}/pages/{pageId:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> DeletePage(Guid id, Guid pageId, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new DeleteArticlePageCommand(id, pageId), ct);
         return result.Match<IActionResult>(success: _ => NoContent(), failure: errors => errors[0].Code == "NotFound" ? NotFound() : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) }));
     }
@@ -218,13 +494,15 @@ public class KnowledgeController(
 
     /// <summary>Prepara o PUT direto no storage para uma imagem do artigo.</summary>
     [HttpPost("{id:guid}/images/presigned-upload")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> PrepareImageUpload(Guid id, [FromBody] PresignedUploadRequestDto req, CancellationToken ct)
     {
         // Leitura leve: os endpoints de imagem só usam ClientId/Content/Id, nunca
         // os chunks/embeddings do artigo.
         var article = await articleRepository.GetWithoutChunksAsync(id, ct);
         if (article is null) return NotFound(new { error = "Artigo não encontrado." });
+        if (!await CanAccessScopeAsync(article.ClientId, article.SiteId, ActionType.Edit))
+            return Forbid();
 
         if (req is null || string.IsNullOrWhiteSpace(req.FileName) || string.IsNullOrWhiteSpace(req.ContentType))
             return BadRequest(new { error = "Nome e tipo da imagem são obrigatórios." });
@@ -263,13 +541,15 @@ public class KnowledgeController(
 
     /// <summary>Finaliza o upload e persiste a imagem do artigo.</summary>
     [HttpPost("{id:guid}/images/complete-upload")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> CompleteImageUpload(Guid id, [FromBody] KnowledgeCompleteUploadRequestDto req, CancellationToken ct)
     {
         // Leitura leve: os endpoints de imagem só usam ClientId/Content/Id, nunca
         // os chunks/embeddings do artigo.
         var article = await articleRepository.GetWithoutChunksAsync(id, ct);
         if (article is null) return NotFound(new { error = "Artigo não encontrado." });
+        if (!await CanAccessScopeAsync(article.ClientId, article.SiteId, ActionType.Edit))
+            return Forbid();
 
         if (req is null || req.AttachmentId == Guid.Empty || string.IsNullOrWhiteSpace(req.ObjectKey))
             return BadRequest(new { error = "Dados do upload incompletos." });
@@ -328,13 +608,15 @@ public class KnowledgeController(
     /// uso no conteúdo — é o que a galeria do editor e o viewer consomem.
     /// </summary>
     [HttpGet("{id:guid}/images")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetImages(Guid id, CancellationToken ct)
     {
         // Leitura leve: os endpoints de imagem só usam ClientId/Content/Id, nunca
         // os chunks/embeddings do artigo.
         var article = await articleRepository.GetWithoutChunksAsync(id, ct);
         if (article is null) return NotFound(new { error = "Artigo não encontrado." });
+        if (!await CanAccessScopeAsync(article.ClientId, article.SiteId, ActionType.View))
+            return Forbid();
 
         var attachments = await attachmentService.GetAttachmentsForEntityAsync(KnowledgeImageRules.EntityType, id, ct);
         // inUse precisa olhar o artigo E as sub-páginas: a imagem pode ser usada
@@ -365,9 +647,12 @@ public class KnowledgeController(
 
     /// <summary>Renova a URL pré-assinada de uma imagem (expirou na tela).</summary>
     [HttpGet("{id:guid}/images/{attachmentId:guid}/url")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> GetImageUrl(Guid id, Guid attachmentId, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.View, ct);
+        if (!found) return NotFound(new { error = "Artigo não encontrado." });
+        if (!allowed) return Forbid();
         var attachment = await FindImageAsync(id, attachmentId, ct);
         if (attachment is null) return NotFound(new { error = "Imagem não encontrada neste artigo." });
 
@@ -394,9 +679,12 @@ public class KnowledgeController(
     /// Sem Authorization não há imagem: é isto que substitui a URL pública.
     /// </summary>
     [HttpGet("{id:guid}/images/{attachmentId:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.View, ScopeSource.AccessList)]
     public async Task<IActionResult> DownloadImage(Guid id, Guid attachmentId, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.View, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var attachment = await FindImageAsync(id, attachmentId, ct);
         if (attachment is null) return NotFound();
 
@@ -430,9 +718,12 @@ public class KnowledgeController(
 
     /// <summary>Exclui a imagem e, por padrão, a referência no conteúdo.</summary>
     [HttpDelete("{id:guid}/images/{attachmentId:guid}")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Edit, ScopeSource.AccessList)]
     public async Task<IActionResult> DeleteImage(Guid id, Guid attachmentId, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Edit, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         var result = await mediator.Send(new DeleteKnowledgeImageCommand(id, attachmentId), ct);
         return result.Match<IActionResult>(
             success: _ => NoContent(),
@@ -463,9 +754,12 @@ public class KnowledgeController(
     /// por isso exige permissão de exclusão (não a de edição).
     /// </summary>
     [HttpDelete("{id:guid}/images/{attachmentId:guid}/permanent")]
-    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Delete, ScopeSource.Global)]
+    [RequirePermission(ResourceType.KnowledgeBase, ActionType.Delete, ScopeSource.AccessList)]
     public async Task<IActionResult> PermanentlyDeleteImage(Guid id, Guid attachmentId, CancellationToken ct)
     {
+        var (found, allowed) = await CheckArticleAccessAsync(id, ActionType.Delete, ct);
+        if (!found) return NotFound();
+        if (!allowed) return Forbid();
         Result<VoidResult> result;
         try
         {

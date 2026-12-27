@@ -54,8 +54,6 @@ public class KnowledgeListMcpTool(
                 sortDirection: "desc",
                 ct: ct);
 
-            var rawTotal = await articleRepository.CountPublishedAsync(clientId, siteId, ct, forAi: true);
-
             // Artigos com AiIndexingEnabled == false não são expostos à IA no catálogo.
             var articles = data.Items
                 .Where(a => a.AiIndexingEnabled)
@@ -71,8 +69,9 @@ public class KnowledgeListMcpTool(
                 internal_url = $"discovery://knowledge/article/{a.Id}"
             }).ToList();
 
-            var excludedOnPage = data.Items.Count - articles.Count;
-            var total = Math.Max(articles.Count, rawTotal - excludedOnPage);
+            var total = normalizedCategory is null
+                ? Math.Max(articles.Count, await articleRepository.CountPublishedAsync(clientId, siteId, ct, forAi: false) - (data.Items.Count - articles.Count))
+                : (data.HasMore ? articles.Count + 1 : articles.Count);
 
             var message = total == 0
                 ? "A base de conhecimento ainda não tem artigos publicados para este escopo."

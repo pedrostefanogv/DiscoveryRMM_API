@@ -75,6 +75,7 @@ public class AiChatSingleRoundStreamer
 
         AiChatSession? session = null;
         string? systemPrompt = null;
+        List<Guid> injectedArticleIds = [];
         List<LlmMessage>? llmMessages = null;
         List<AiChatMessage>? history = null; // B15: visivel fora do try (quick-reply)
         int nextSeq = 1;
@@ -136,7 +137,7 @@ public class AiChatSingleRoundStreamer
             history = await _messageRepository.GetRecentBySessionAsync(session.Id, historyLimit + 12, ct);
             nextSeq = history.Any() ? history.Max(m => m.SequenceNumber) + 1 : 1;
 
-            (systemPrompt, _) = await _promptBuilder.BuildAsync(agent, session, message, aiSettings, departmentId, ct,
+            (systemPrompt, injectedArticleIds) = await _promptBuilder.BuildAsync(agent, session, message, aiSettings, departmentId, ct,
                 await _capabilities.IsA2uiEnabledAsync(session.ClientId, session.SiteId, agentId, ct));
 
             llmMessages = AiChatHelpers.BuildCompactedLlmMessages(history, historyLimit);
@@ -419,10 +420,11 @@ public class AiChatSingleRoundStreamer
                             }
 
                             var toolResult = await _mcpToolExecutor.ExecuteAsync(toolCall.Name, toolCall.ArgumentsJson,
-                                scopeClientId, scopeSiteId, agentId, aiSettings, null, departmentId, session.Id, ct);
+                                scopeClientId, scopeSiteId, agentId, aiSettings, injectedArticleIds, departmentId, session.Id, ct);
 
+                            var clientToolResult = AiChatHelpers.RedactAiOnlyToolResult(toolCall.Name, toolResult);
                             yield return new AiChatStreamChunk(Type: "tool_result",
-                                ToolCallId: toolCall.Id, ToolName: toolCall.Name, ToolResult: toolResult);
+                                ToolCallId: toolCall.Id, ToolName: toolCall.Name, ToolResult: clientToolResult);
 
                             if (toolCall.Name == "knowledge_search" && toolResult.Contains("\"found\":false"))
                                 consecutiveEmptyKbSearches++;
@@ -442,7 +444,7 @@ public class AiChatSingleRoundStreamer
                                 SessionId = session.Id,
                                 SequenceNumber = nextSeq++,
                                 Role = "tool",
-                                Content = toolResult,
+                                Content = clientToolResult,
                                 ToolCallId = toolCall.Id,
                                 ToolName = toolCall.Name,
                                 CreatedAt = DateTime.UtcNow,

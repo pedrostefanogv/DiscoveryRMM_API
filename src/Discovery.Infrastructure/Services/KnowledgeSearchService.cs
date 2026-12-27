@@ -32,38 +32,74 @@ public class KnowledgeSearchService(
         var max = Math.Clamp(request.MaxResults <= 0 ? 10 : request.MaxResults, 1, 50);
         var mode = string.IsNullOrWhiteSpace(request.Mode) ? "hybrid" : request.Mode.Trim().ToLowerInvariant();
 
-        // Resolva o escopo: ACL do usuário (multi-escopo) ou legado clientId/siteId.
-        bool hasGlobal = false;
-        var allowedClients = new HashSet<Guid>();
-        var allowedSites = new HashSet<Guid>();
-        if (request.UseUserScope)
+        // Resolva o escopo: sempre valida ACL do usuário para impedir bypass de tenant
+        // quando clientId/siteId são passados explicitamente na query.
+        var scope = await scopeContext.GetAccessAsync(ResourceType.KnowledgeBase, ActionType.View);
+        var hasGlobal = scope.HasGlobalAccess;
+        var allowedClients = scope.AllowedClientIds.ToHashSet();
+        var allowedSites = scope.AllowedSiteIds.ToHashSet();
+
+        if (!request.UseUserScope && !hasGlobal)
         {
-            var scope = await scopeContext.GetAccessAsync(ResourceType.KnowledgeBase, ActionType.View);
-            hasGlobal = scope.HasGlobalAccess;
-            allowedClients = scope.AllowedClientIds.ToHashSet();
-            allowedSites = scope.AllowedSiteIds.ToHashSet();
+            var clientAllowed = !request.ClientId.HasValue || allowedClients.Contains(request.ClientId.Value);
+            var siteAllowed = !request.SiteId.HasValue
+                || allowedSites.Contains(request.SiteId.Value)
+                || (request.ClientId.HasValue && allowedClients.Contains(request.ClientId.Value));
+            if (!clientAllowed || !siteAllowed)
+                return [];
         }
 
         // ── Semântico (semantic e hybrid) ──
+        List<KnowledgeSearchHit> semanticHits = [];
         if (mode is "semantic" or "hybrid")
         {
-            var semanticHits = await TrySemanticAsync(query, request, max, hasGlobal, allowedClients, allowedSites, ct);
-            if (semanticHits.Count > 0) return semanticHits;
-
-            if (mode == "semantic") return []; // semântico puro: sem fallback
-            logger.LogInformation(
-                "[KnowledgeSearch] Semântico sem resultados/indisponível — fallback para keyword. Query={Query}",
-                LogSanitizer.Sanitize(query));
+            semanticHits = await TrySemanticAsync(query, request, max, hasGlobal, allowedClients, allowedSites, ct);
+            if (mode == "semantic") return semanticHits;
         }
 
-        // ── Keyword (ou fallback do hybrid) ──
+        // ── Keyword (ou braço keyword do hybrid com fusão RRF) ──
         var articles = request.UseUserScope
             ? await articleRepository.SearchKeywordByUserScopeAsync(
                 query, hasGlobal, allowedClients, allowedSites, request.DepartmentId, publishedOnly: false, ct)
             : await articleRepository.SearchKeywordAsync(query, request.ClientId, request.SiteId, request.DepartmentId, publishedOnly: false, ct);
 
-        return articles.Take(max)
-            .Select(a => new KnowledgeSearchHit(a, null, null, "keyword"))
+        if (semanticHits.Count == 0)
+        {
+            if (mode == "hybrid")
+            {
+                logger.LogInformation(
+                    "[KnowledgeSearch] Semântico sem resultados/indisponível — fallback para keyword. Query={Query}",
+                    LogSanitizer.Sanitize(query));
+            }
+
+            return articles.Take(max)
+                .Select(a => new KnowledgeSearchHit(a, null, null, "keyword"))
+                .ToList();
+        }
+
+        // Fusão RRF real (Reciprocal Rank Fusion) entre semântico e keyword
+        const double rrfK = 60.0;
+        var scores = new Dictionary<Guid, double>();
+        var hitByArticle = new Dictionary<Guid, KnowledgeSearchHit>();
+
+        for (var i = 0; i < semanticHits.Count; i++)
+        {
+            var hit = semanticHits[i];
+            scores[hit.Article.Id] = scores.GetValueOrDefault(hit.Article.Id) + (1.0 / (rrfK + i + 1));
+            hitByArticle.TryAdd(hit.Article.Id, hit);
+        }
+
+        for (var i = 0; i < articles.Count; i++)
+        {
+            var art = articles[i];
+            scores[art.Id] = scores.GetValueOrDefault(art.Id) + (0.8 / (rrfK + i + 1));
+            hitByArticle.TryAdd(art.Id, new KnowledgeSearchHit(art, null, null, "keyword"));
+        }
+
+        return scores
+            .OrderByDescending(kv => kv.Value)
+            .Take(max)
+            .Select(kv => hitByArticle[kv.Key])
             .ToList();
     }
 
@@ -119,7 +155,7 @@ public class KnowledgeSearchService(
             var hits = new List<KnowledgeSearchHit>(bestByArticle.Count);
             foreach (var chunk in bestByArticle.Values)
             {
-                var article = await articleRepository.GetByIdAsync(chunk.ArticleId, ct);
+                var article = await articleRepository.GetWithoutChunksAsync(chunk.ArticleId, ct);
                 if (article is null || article.DeletedAt != null) continue;
                 hits.Add(new KnowledgeSearchHit(article, chunk, 1.0 - chunk.Distance, "semantic"));
             }

@@ -71,7 +71,7 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
         bool forAi,
         IReadOnlyCollection<Guid>? excludeArticleIds)
     {
-        var terms = KnowledgeKeywordQuery.BuildTerms(queryText);
+        var terms = KnowledgeKeywordQuery.BuildSearchPatterns(queryText);
         if (terms.Count == 0)
             return [];
 
@@ -126,15 +126,21 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
     internal static int ScoreKeywordMatch(KnowledgeArticle article, IReadOnlyList<string> terms)
     {
         var score = 0;
+        var normTitle = KnowledgeKeywordQuery.RemoveDiacritics(article.Title);
+        var normCategory = KnowledgeKeywordQuery.RemoveDiacritics(article.Category);
+        var normTags = KnowledgeKeywordQuery.RemoveDiacritics(article.TagsJson);
+        var normContent = KnowledgeKeywordQuery.RemoveDiacritics(article.Content);
+
         foreach (var term in terms)
         {
-            if (article.Title.Contains(term, StringComparison.OrdinalIgnoreCase))
+            var normTerm = KnowledgeKeywordQuery.RemoveDiacritics(term);
+            if (normTitle.Contains(normTerm, StringComparison.OrdinalIgnoreCase))
                 score += 3;
-            if (!string.IsNullOrEmpty(article.Category) && article.Category.Contains(term, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(normCategory) && normCategory.Contains(normTerm, StringComparison.OrdinalIgnoreCase))
                 score += 2;
-            if (!string.IsNullOrEmpty(article.TagsJson) && article.TagsJson.Contains(term, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(normTags) && normTags.Contains(normTerm, StringComparison.OrdinalIgnoreCase))
                 score += 2;
-            if (article.Content.Contains(term, StringComparison.OrdinalIgnoreCase))
+            if (normContent.Contains(normTerm, StringComparison.OrdinalIgnoreCase))
                 score += 1;
         }
         return score;
@@ -349,8 +355,9 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
             }
         }
 
-        // Filtro de escopo: se o usuário selecionou um cliente/site, refina;
-        // caso contrário, aplica ACL multi-escopo (vê tudo que pode acessar).
+        // Filtro de escopo: aplica SEMPRE o ACL multi-escopo quando !hasGlobalAccess,
+        // e refina com filterClientId/filterSiteId quando informados (evita bypass de tenant).
+        query = ApplyMultiScopeFilter(query, hasGlobalAccess, allowedClientIds, allowedSiteIds);
         if (filterClientId.HasValue && filterSiteId.HasValue)
         {
             query = query.Where(a =>
@@ -364,9 +371,11 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
                 (a.ClientId == null && a.SiteId == null) ||
                 (a.ClientId == filterClientId.Value && a.SiteId == null));
         }
-        else
+        else if (filterSiteId.HasValue)
         {
-            query = ApplyMultiScopeFilter(query, hasGlobalAccess, allowedClientIds, allowedSiteIds);
+            query = query.Where(a =>
+                (a.ClientId == null && a.SiteId == null) ||
+                (a.SiteId == filterSiteId.Value));
         }
 
         // Filtro de departamento: quando selecionado, filtra pelos artigos do departamento;
@@ -552,7 +561,7 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
         CancellationToken ct = default,
         bool forAi = false)
     {
-        var terms = KnowledgeKeywordQuery.BuildTerms(queryText);
+        var terms = KnowledgeKeywordQuery.BuildSearchPatterns(queryText);
         if (terms.Count == 0)
             return [];
 
@@ -565,7 +574,7 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
         if (forAi)
             query = query.Where(a => a.AiIndexingEnabled);
 
-        query = ApplyKeywordTerms(query, terms);
+        query = ApplyKeywordTermsWithPages(query, terms);
         query = ApplyMultiScopeFilter(query, hasGlobalAccess, allowedClientIds, allowedSiteIds);
 
         if (publishedOnly)
@@ -585,7 +594,44 @@ public class KnowledgeArticleRepository(DiscoveryDbContext db) : IKnowledgeArtic
             query = query.Where(a => a.Status != ArticleStatus.Internal.ToString());
         }
 
-        return await query.OrderBy(a => a.Title).Take(20).ToListAsync(ct);
+        var candidates = await query
+            .OrderByDescending(a => a.UpdatedAt)
+            .ThenBy(a => a.Id)
+            .Take(40)
+            .ToListAsync(ct);
+
+        return candidates
+            .OrderByDescending(a => ScoreKeywordMatch(a, terms))
+            .ThenBy(a => a.Title)
+            .Take(20)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Versão estendida que também pesquisa em sub-páginas (knowledge_article_pages).
+    /// </summary>
+    private IQueryable<KnowledgeArticle> ApplyKeywordTermsWithPages(
+        IQueryable<KnowledgeArticle> query,
+        IReadOnlyList<string> terms)
+    {
+        Expression<Func<KnowledgeArticle, bool>>? predicate = null;
+
+        foreach (var term in terms)
+        {
+            var pattern = $"%{term}%";
+            Expression<Func<KnowledgeArticle, bool>> termPredicate = a =>
+                EF.Functions.ILike(a.Title, pattern) ||
+                EF.Functions.ILike(a.Content, pattern) ||
+                (a.Category != null && EF.Functions.ILike(a.Category, pattern)) ||
+                (a.TagsJson != null && EF.Functions.ILike(DiscoveryDbContext.JsonbAsText(a.TagsJson)!, pattern)) ||
+                db.KnowledgeArticlePages.Any(p =>
+                    p.ArticleId == a.Id &&
+                    (EF.Functions.ILike(p.Title, pattern) || EF.Functions.ILike(p.Content, pattern)));
+
+            predicate = predicate is null ? termPredicate : OrElse(predicate, termPredicate);
+        }
+
+        return query.Where(predicate!);
     }
 
     /// <summary>

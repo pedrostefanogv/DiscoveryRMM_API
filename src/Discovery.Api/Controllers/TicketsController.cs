@@ -457,7 +457,21 @@ public class TicketsController(
         if (!await CanAccessTicketAsync(id, HttpContext.RequestAborted))
             return NotFound();
         var result = await mediator.Send(new GetTicketKnowledgeLinksQuery(id));
-        return result.ToActionResult();
+        return result.Match<IActionResult>(
+            success: links => Ok(links.Select(l => new
+            {
+                linkId = l.Id,
+                ticketId = l.TicketId,
+                articleId = l.ArticleId,
+                articleTitle = l.Article?.Title ?? "Artigo indisponível",
+                category = l.Article?.Category,
+                status = l.Article?.Status,
+                linkedBy = l.LinkedBy,
+                note = l.Note,
+                linkedAt = l.LinkedAt,
+                feedbackUseful = l.FeedbackUseful
+            }).ToList()),
+            failure: errors => BadRequest(errors));
     }
 
     [HttpPost("{id:guid}/knowledge-links")]
@@ -466,7 +480,7 @@ public class TicketsController(
     {
         if (!await CanAccessTicketAsync(id, ActionType.Edit, HttpContext.RequestAborted))
             return NotFound();
-        var result = await mediator.Send(new CreateTicketKnowledgeLinkCommand(id, body.ArticleId, null, body.Note));
+        var result = await mediator.Send(new CreateTicketKnowledgeLinkCommand(id, body.ArticleId, CurrentUserId, body.Note));
         return result.Match<IActionResult>(success: l => CreatedAtAction(nameof(GetKnowledgeLinks), new { id }, l), failure: BadRequest);
     }
 
