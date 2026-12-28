@@ -40,7 +40,7 @@ public sealed class WingetManifestsSyncOptions
 
     // Default dentro do HOME do usuário de serviço (/var/lib/discovery-api),
     // que é o diretório garantido como gravável pelo instalador
-    // (ensure_service_user_home em scripts/linux/lib/install.sh).
+    // (ensure_service_user_home em DiscoveryRMM_Installer/linux/lib/install.sh).
     // /var/lib/discovery não é criável pelo usuário discovery-api (root dono de /var/lib).
     public string ClonePath { get; set; } = "/var/lib/discovery-api/winget-pkgs";
     public string RepoUrl { get; set; } = "https://github.com/microsoft/winget-pkgs.git";

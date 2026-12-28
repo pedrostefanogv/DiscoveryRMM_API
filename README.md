@@ -239,10 +239,10 @@ dotnet run --project src/Discovery.Api -- --recover-admin-help
 ### Instalação Linux (Produção)
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)"
 ```
 
-O bootstrap clona o repositório localmente e executa todo o processo de instalação.
+O bootstrap clona o repositório de instalação localmente e executa todo o processo de instalação.
 
 Suporte de arquitetura do servidor (fase atual):
 - Linux x64 e Linux arm64 para API/portal.
@@ -252,16 +252,16 @@ Exemplos de canal/branch:
 
 ```bash
 # Interativo: pergunta lts/release/beta/dev
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)"
 
 # Direto em um canal
-DISCOVERY_RELEASE_CHANNEL=dev bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)"
+DISCOVERY_RELEASE_CHANNEL=dev bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)"
 
 # Com argumento explicito de branch
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)" -- --branch beta
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)" -- --branch beta
 ```
 
-> Consulte [scripts/linux/](scripts/linux/) para scripts de instalação.
+> Consulte [DiscoveryRMM_Installer](https://github.com/pedrostefanogv/DiscoveryRMM_Installer) para scripts de instalação.
 
 ---
 
@@ -337,7 +337,7 @@ Distribuído sob a licença MIT. Veja [LICENSE](LICENSE) para mais informações
 - 📖 [Documentação Completa](docs/)
 - 🔄 [Changelog](CHANGELOG.md)
 - 🔒 [Security Advisories](https://github.com/pedrostefanogv/DiscoveryRMM_API/security/advisories)
-- 📋 [Scripts de Instalação](scripts/linux/)
+- 📋 [Scripts de Instalação](https://github.com/pedrostefanogv/DiscoveryRMM_Installer)
 
 ---
 
@@ -458,22 +458,22 @@ dotnet run --project src/Discovery.Api -- --recover-admin-help
 ### Linux Install (Production)
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)"
 ```
 
-The bootstrap clones the repository locally and executes the full install process.
+The bootstrap clones the installer repository locally and executes the full install process.
 
 Branch/channel examples:
 
 ```bash
 # Interactive: asks for lts/release/beta/dev
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)"
 
 # Direct channel selection
-DISCOVERY_RELEASE_CHANNEL=dev bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)"
+DISCOVERY_RELEASE_CHANNEL=dev bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)"
 
 # Explicit branch argument
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_API/release/scripts/linux/bootstrap_install_discovery.sh)" -- --branch beta
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/pedrostefanogv/DiscoveryRMM_Installer/main/install.sh)" -- --branch beta
 ```
 
 ## 🤝 Contributing
@@ -503,4 +503,4 @@ Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
 - 📖 [Full Documentation](docs/)
 - 🔄 [Changelog](CHANGELOG.md)
 - 🔒 [Security Advisories](https://github.com/pedrostefanogv/DiscoveryRMM_API/security/advisories)
-- 📋 [Installation Scripts](scripts/linux/)
+- 📋 [Installation Scripts](https://github.com/pedrostefanogv/DiscoveryRMM_Installer)
