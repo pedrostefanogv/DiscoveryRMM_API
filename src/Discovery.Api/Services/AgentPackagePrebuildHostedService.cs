@@ -108,6 +108,16 @@ public sealed class AgentPackagePrebuildHostedService : BackgroundService
                     currentBuild.Version,
                     currentBuild.CommitHash);
 
+                if (packageService.IsLinuxBuildEnabled())
+                {
+                    await PublishLinuxBuildsIfNeededAsync(
+                        packageService,
+                        agentUpdateService,
+                        version,
+                        commitHash,
+                        stoppingToken);
+                }
+
                 try
                 {
                     _logger.LogInformation("Agent prebuild: warming generic zero-touch installer cache...");
@@ -168,6 +178,85 @@ public sealed class AgentPackagePrebuildHostedService : BackgroundService
         {
             // Do not fail API startup because of prebuild; installer endpoint can still retry later.
             _logger.LogWarning(ex, "Agent prebuild on startup failed.");
+        }
+    }
+
+    private async Task PublishLinuxBuildsIfNeededAsync(
+        IAgentPackageService packageService,
+        IAgentUpdateService agentUpdateService,
+        string fallbackVersion,
+        string fallbackCommitHash,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var linuxArtifacts = await packageService.BuildLinuxBinariesAsync(
+                projectPath: null,
+                forceRebuild: false,
+                cancellationToken: cancellationToken);
+
+            foreach (var artifact in linuxArtifacts)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!File.Exists(artifact.OutputPath))
+                    continue;
+
+                var resolvedVersion = (!string.IsNullOrWhiteSpace(artifact.Version)
+                    && !string.Equals(artifact.Version, "unknown", StringComparison.OrdinalIgnoreCase))
+                    ? artifact.Version
+                    : fallbackVersion;
+                var resolvedCommit = (!string.IsNullOrWhiteSpace(artifact.CommitHash)
+                    && !string.Equals(artifact.CommitHash, "unknown", StringComparison.OrdinalIgnoreCase))
+                    ? artifact.CommitHash
+                    : fallbackCommitHash;
+
+                var existingBuild = await agentUpdateService.GetCurrentBuildAsync(
+                    platform: "linux",
+                    architecture: artifact.Architecture,
+                    artifactType: AgentReleaseArtifactType.Portable,
+                    cancellationToken: cancellationToken);
+                var existingPath = await agentUpdateService.GetCurrentBuildLocalPathAsync(
+                    platform: "linux",
+                    architecture: artifact.Architecture,
+                    artifactType: AgentReleaseArtifactType.Portable,
+                    cancellationToken: cancellationToken);
+
+                var alreadyPublished = existingBuild is not null
+                    && string.Equals(existingBuild.Version, resolvedVersion, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(existingBuild.Sha256, artifact.Sha256, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(existingPath)
+                    && File.Exists(existingPath);
+
+                if (alreadyPublished)
+                    continue;
+
+                await using var stream = File.OpenRead(artifact.OutputPath);
+                var published = await agentUpdateService.RefreshCurrentBuildAsync(
+                    version: resolvedVersion,
+                    platform: "linux",
+                    architecture: artifact.Architecture,
+                    artifactType: AgentReleaseArtifactType.Portable,
+                    fileName: artifact.FileName,
+                    contentType: "application/octet-stream",
+                    content: stream,
+                    signatureThumbprint: null,
+                    commitHash: resolvedCommit,
+                    actor: StartupBuildActor,
+                    cancellationToken: cancellationToken);
+
+                _logger.LogInformation(
+                    "Agent prebuild startup published Linux build. BuildId={BuildId}, arch={Arch}, version={Version}, commitHash={CommitHash}, file={FileName}",
+                    published.Id,
+                    artifact.Architecture,
+                    published.Version,
+                    published.CommitHash,
+                    published.FileName);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Agent prebuild startup failed to publish Linux builds (Windows stage2 unaffected).");
         }
     }
 

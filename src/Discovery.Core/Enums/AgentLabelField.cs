@@ -31,6 +31,9 @@ public enum AgentLabelField
     // Machine score (hardware capability rating, 0+ with 100 baseline for 16c/32t+64GB, no ceiling)
     MachineScore = 23,
 
+    // Canonical platform ("linux" | "windows") derived from OperatingSystem
+    Platform = 24,
+
     // Custom field references — DefinitionId must be set on the expression node
     AgentCustomField = 100,
     ClientCustomField = 101,

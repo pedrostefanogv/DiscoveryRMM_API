@@ -80,6 +80,21 @@ public interface IAgentPackageService
     /// Returns sync result with before/after commit hashes.
     /// </summary>
     Task<AgentRepositorySyncResult> SyncRepositoryAsync(string branch, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns true when <c>AgentPackage:BuildLinux</c> (or active profile override) is enabled.
+    /// </summary>
+    bool IsLinuxBuildEnabled() => false;
+
+    /// <summary>
+    /// Cross-compiles the headless Linux agent binaries (<c>cmd/discovery-service</c>)
+    /// for all configured Linux architectures (default: amd64, arm64).
+    /// </summary>
+    Task<IReadOnlyList<LinuxBinaryArtifact>> BuildLinuxBinariesAsync(
+        string? projectPath = null,
+        bool forceRebuild = false,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<LinuxBinaryArtifact>>(Array.Empty<LinuxBinaryArtifact>());
 }
 
 public sealed record GenericInstallerArtifact(
@@ -101,3 +116,11 @@ public sealed record GenericInstallerMetadata(
     string CacheKey,
     string? S3ObjectKey,
     DateTime CreatedAtUtc);
+
+public sealed record LinuxBinaryArtifact(
+    string Architecture,
+    string OutputPath,
+    string FileName,
+    string Version,
+    string CommitHash,
+    string Sha256);

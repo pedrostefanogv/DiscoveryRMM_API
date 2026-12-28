@@ -39,10 +39,21 @@ public class AgentPackagePrebuildHostedServiceTests
         public void Complete(AgentBuildDto build) => _tcs.TrySetResult(build);
     }
 
-    private sealed class StubAgentPackageService(string version, string commitHash) : IAgentPackageService
+    private sealed class StubAgentPackageService(
+        string version,
+        string commitHash,
+        IReadOnlyList<LinuxBinaryArtifact>? linuxArtifacts = null) : IAgentPackageService
     {
         public int PrebuildCalls;
         public int GenericWarmupCalls;
+
+        public bool IsLinuxBuildEnabled() => linuxArtifacts is { Count: > 0 };
+
+        public Task<IReadOnlyList<LinuxBinaryArtifact>> BuildLinuxBinariesAsync(
+            string? projectPath = null,
+            bool forceRebuild = false,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(linuxArtifacts ?? Array.Empty<LinuxBinaryArtifact>());
 
         public Task PrebuildBaseBinaryAsync(bool forceRebuild = false, CancellationToken cancellationToken = default)
         {
@@ -80,13 +91,30 @@ public class AgentPackagePrebuildHostedServiceTests
 
     private sealed class StubAgentUpdateService(AgentUpdateBuild? currentBuild, string? localPath) : IAgentUpdateService
     {
+        public List<(string Platform, string Architecture, AgentReleaseArtifactType ArtifactType, string Version, string FileName)> Refreshed { get; } = [];
+
         public Task<AgentUpdateBuild?> GetCurrentBuildAsync(string? platform = null, string? architecture = null, AgentReleaseArtifactType? artifactType = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(currentBuild);
+            => Task.FromResult(string.Equals(platform, "linux", StringComparison.OrdinalIgnoreCase) ? null : currentBuild);
 
         public Task<string?> GetCurrentBuildLocalPathAsync(string? platform = null, string? architecture = null, AgentReleaseArtifactType? artifactType = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(localPath);
+            => Task.FromResult(string.Equals(platform, "linux", StringComparison.OrdinalIgnoreCase) ? null : localPath);
 
-        public Task<AgentUpdateBuild> RefreshCurrentBuildAsync(string version, string platform, string architecture, AgentReleaseArtifactType artifactType, string fileName, string contentType, Stream content, string? signatureThumbprint = null, string? commitHash = null, string? actor = null, bool cleanupOldBuilds = true, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<AgentUpdateBuild> RefreshCurrentBuildAsync(string version, string platform, string architecture, AgentReleaseArtifactType artifactType, string fileName, string contentType, Stream content, string? signatureThumbprint = null, string? commitHash = null, string? actor = null, bool cleanupOldBuilds = true, CancellationToken cancellationToken = default)
+        {
+            Refreshed.Add((platform, architecture, artifactType, version, fileName));
+            return Task.FromResult(new AgentUpdateBuild
+            {
+                Id = Guid.NewGuid(),
+                Version = version,
+                Platform = platform,
+                Architecture = architecture,
+                ArtifactType = artifactType,
+                FileName = fileName,
+                CommitHash = commitHash ?? "unknown",
+                Sha256 = "sha",
+                IsActive = true
+            });
+        }
         public Task<IReadOnlyList<AgentRelease>> ListReleasesAsync(bool includeInactive = false, string? channel = null, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<AgentRelease?> GetReleaseAsync(Guid releaseId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<AgentRelease> CreateReleaseAsync(AgentReleaseWriteRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotImplementedException();
@@ -225,6 +253,67 @@ public class AgentPackagePrebuildHostedServiceTests
         {
             if (File.Exists(tempFile))
                 File.Delete(tempFile);
+        }
+    }
+
+    [Test]
+    public async Task StartupPrebuild_WhenWindowsUpToDateAndLinuxEnabled_PublishesLinuxPortableBuilds()
+    {
+        var tempWinFile = Path.Combine(Path.GetTempPath(), $"stage2-win-{Guid.NewGuid():N}.exe");
+        var tempLinuxFile = Path.Combine(Path.GetTempPath(), $"stage2-lnx-{Guid.NewGuid():N}");
+        await File.WriteAllBytesAsync(tempWinFile, [1, 2, 3]);
+        await File.WriteAllBytesAsync(tempLinuxFile, [0x7f, (byte)'E', (byte)'L', (byte)'F']);
+        try
+        {
+            var packageService = new StubAgentPackageService(
+                "1.4.0",
+                "abcd1234",
+                [new LinuxBinaryArtifact("amd64", tempLinuxFile, "discovery-agent-linux-amd64", "1.4.0", "abcd1234", "linuxsha")]);
+            var currentBuild = new AgentUpdateBuild
+            {
+                Id = Guid.NewGuid(),
+                Version = "1.4.0",
+                CommitHash = "abcd1234",
+                Platform = "windows",
+                Architecture = "amd64",
+                FileName = "discovery-agent-install.exe",
+                IsActive = true
+            };
+            var updateService = new StubAgentUpdateService(currentBuild, tempWinFile);
+
+            var services = new ServiceCollection();
+            services.AddSingleton<IAgentPackageService>(packageService);
+            services.AddSingleton<IAgentUpdateService>(updateService);
+            await using var provider = services.BuildServiceProvider();
+
+            var executor = new FakeRebuildExecutor();
+            var coordinator = new AgentRebuildCoordinator(executor, new FakeApplicationLifetime(), NullLogger<AgentRebuildCoordinator>.Instance);
+            var config = new ConfigurationBuilder().Build();
+
+            var hosted = new AgentPackagePrebuildHostedService(
+                provider,
+                config,
+                new FakeApplicationLifetime(),
+                coordinator,
+                NullLogger<AgentPackagePrebuildHostedService>.Instance);
+
+            await hosted.StartAsync(CancellationToken.None);
+            await WaitUntilAsync(() => packageService.GenericWarmupCalls == 1);
+            await hosted.StopAsync(CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(executor.Calls, Is.EqualTo(0));
+                Assert.That(updateService.Refreshed, Has.Count.EqualTo(1));
+                Assert.That(updateService.Refreshed[0], Is.EqualTo(("linux", "amd64", AgentReleaseArtifactType.Portable, "1.4.0", "discovery-agent-linux-amd64")));
+            });
+        }
+        finally
+        {
+            if (File.Exists(tempWinFile))
+                File.Delete(tempWinFile);
+            if (File.Exists(tempLinuxFile))
+                File.Delete(tempLinuxFile);
         }
     }
 }

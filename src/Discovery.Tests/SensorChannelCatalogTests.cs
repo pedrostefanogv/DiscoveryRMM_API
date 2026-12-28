@@ -153,6 +153,7 @@ public class SensorChannelCatalogTests
     {
         var m = new AgentSensorMeasureDto();
         m.FreePercent = 50; m.UsedPercent = 50; m.TotalBytes = 1; m.FreeBytes = 1;
+        m.Load1m = 1.25; m.SwapUsedPercent = 12.5;
         m.ServiceState = "Running"; m.ProcessState = "Running"; m.Running = true;
         m.ProcessCount = 1; m.WorkingSetBytes = 1;
         m.Replies = 1; m.Sent = 1; m.AvgRttMs = 1; m.LatencyMinMs = 1; m.LatencyMaxMs = 1;

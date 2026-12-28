@@ -693,7 +693,12 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         heartbeat.HasBattery,
         heartbeat.BatteryPercent,
         heartbeat.BatteryOnAc,
-        heartbeat.BatteryCharging
+        heartbeat.BatteryCharging,
+        // Linux / POSIX load average & swap
+        heartbeat.Load1m,
+        heartbeat.Load5m,
+        heartbeat.Load15m,
+        heartbeat.SwapUsedPercent
     };
 
     internal async Task HandleHeartbeatMessageAsync(string subject, string? data, CancellationToken cancellationToken)

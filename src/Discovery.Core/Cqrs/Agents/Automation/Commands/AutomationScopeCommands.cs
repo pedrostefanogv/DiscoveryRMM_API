@@ -48,6 +48,7 @@ public static class AutomationScopeDispatchStatus
     public const string Failed = "failed";
     public const string SkippedOffline = "skipped-offline";
     public const string SkippedMaintenance = "skipped-maintenance";
+    public const string SkippedIncompatibleOs = "skipped-incompatible-os";
 }
 
 public sealed record AutomationScopeDispatchItemDto(
@@ -72,4 +73,5 @@ public sealed record AutomationScopeDispatchResultDto(
     int Failed,
     int SkippedOffline,
     int SkippedMaintenance,
-    IReadOnlyList<AutomationScopeDispatchItemDto> Items);
+    IReadOnlyList<AutomationScopeDispatchItemDto> Items,
+    int SkippedIncompatibleOs = 0);

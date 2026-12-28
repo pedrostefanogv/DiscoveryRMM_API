@@ -44,7 +44,7 @@ public class DiskInfoValidator : AbstractValidator<DiskInfo>
 {
     public DiskInfoValidator()
     {
-        RuleFor(x => x.DriveLetter).NotEmpty().MaximumLength(10);
+        RuleFor(x => x.DriveLetter).NotEmpty().MaximumLength(255);
         RuleFor(x => x.Label).MaximumLength(200);
         RuleFor(x => x.FileSystem).MaximumLength(50);
         RuleFor(x => x.MediaType).MaximumLength(50);

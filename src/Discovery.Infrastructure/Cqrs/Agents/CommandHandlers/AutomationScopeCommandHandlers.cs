@@ -112,7 +112,10 @@ internal static class AutomationScopeDispatcher
         bool queueOfflineAgents,
         IAgentCommandDispatcher dispatcher,
         IAutomationExecutionReportRepository reportRepo,
-        CancellationToken ct)
+        CancellationToken ct,
+        AutomationScriptType? scriptType = null,
+        AutomationTaskActionType? taskActionType = null,
+        AppInstallationType? installationType = null)
     {
         var agents = candidates
             .Where(agent => agent.DeletedAt is null)
@@ -125,6 +128,7 @@ internal static class AutomationScopeDispatcher
         var failed = 0;
         var skippedOffline = 0;
         var skippedMaintenance = 0;
+        var skippedIncompatibleOs = 0;
 
         foreach (var agent in agents)
         {
@@ -136,6 +140,22 @@ internal static class AutomationScopeDispatcher
                 skippedMaintenance++;
                 items.Add(new AutomationScopeDispatchItemDto(
                     agent.Id, agent.Hostname, AutomationScopeDispatchStatus.SkippedMaintenance, null));
+                continue;
+            }
+
+            var (compatible, osReason) = taskActionType.HasValue
+                ? AutomationOsGuard.EvaluateTask(taskActionType.Value, scriptType, installationType, agent.OperatingSystem)
+                : scriptType.HasValue
+                    ? AutomationOsGuard.Evaluate(scriptType.Value, agent.OperatingSystem)
+                    : commandType == CommandType.PowerShell && AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem)
+                        ? (false, $"Comando PowerShell não é compatível com agentes Linux ({agent.OperatingSystem}).")
+                        : (true, null);
+
+            if (!compatible)
+            {
+                skippedIncompatibleOs++;
+                items.Add(new AutomationScopeDispatchItemDto(
+                    agent.Id, agent.Hostname, AutomationScopeDispatchStatus.SkippedIncompatibleOs, osReason));
                 continue;
             }
 
@@ -198,7 +218,8 @@ internal static class AutomationScopeDispatcher
             failed,
             skippedOffline,
             skippedMaintenance,
-            items);
+            items,
+            skippedIncompatibleOs);
     }
 }
 
@@ -274,6 +295,13 @@ public sealed class RunAutomationTaskForScopeCommandHandler(
             return Result<AutomationScopeDispatchResultDto>.Failure(Error.Validation("task", ex.Message));
         }
 
+        AutomationScriptType? targetScriptType = null;
+        if (task.ActionType == AutomationTaskActionType.RunScript && task.ScriptId.HasValue)
+        {
+            var script = await scriptService.GetByIdAsync(task.ScriptId.Value, includeInactive: false, ct);
+            targetScriptType = script?.ScriptType;
+        }
+
         var result = await AutomationScopeDispatcher.DispatchAsync(
             scope!.Agents,
             scope.Name,
@@ -288,7 +316,10 @@ public sealed class RunAutomationTaskForScopeCommandHandler(
             redeliveryOptions.CurrentValue.Enabled,
             dispatcher,
             reportRepo,
-            ct);
+            ct,
+            targetScriptType,
+            task.ActionType,
+            task.InstallationType);
 
         return Result<AutomationScopeDispatchResultDto>.Success(result);
     }
@@ -370,7 +401,8 @@ public sealed class RunAutomationScriptForScopeCommandHandler(
             redeliveryOptions.CurrentValue.Enabled,
             dispatcher,
             reportRepo,
-            ct);
+            ct,
+            script.ScriptType);
 
         return Result<AutomationScopeDispatchResultDto>.Success(result);
     }

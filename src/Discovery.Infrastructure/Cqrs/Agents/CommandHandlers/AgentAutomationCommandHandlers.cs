@@ -42,7 +42,14 @@ public sealed class RunAutomationTaskCommandHandler(
         AgentCommand command;
         try
         {
-            command = await BuildAgentCommandFromTaskAsync(cmd.AgentId, task, scriptService, appPackageRepo, ct, site?.ClientId ?? Guid.Empty);
+            command = await BuildAgentCommandFromTaskAsync(
+                cmd.AgentId,
+                task,
+                scriptService,
+                appPackageRepo,
+                ct,
+                site?.ClientId ?? Guid.Empty,
+                agent.OperatingSystem);
         }
         catch (InvalidOperationException ex)
         {
@@ -56,11 +63,29 @@ public sealed class RunAutomationTaskCommandHandler(
         return Result<AutomationExecutionDto>.Success(new AutomationExecutionDto(created.Id, created.Status.ToString(), created.CreatedAt));
     }
 
-    internal static async Task<AgentCommand> BuildAgentCommandFromTaskAsync(Guid agentId, AutomationTaskDetailDto task, IAutomationScriptService scriptService, IAppPackageRepository appPackageRepo, CancellationToken ct, Guid? targetClientId = null)
+    internal static async Task<AgentCommand> BuildAgentCommandFromTaskAsync(
+        Guid agentId,
+        AutomationTaskDetailDto task,
+        IAutomationScriptService scriptService,
+        IAppPackageRepository appPackageRepo,
+        CancellationToken ct,
+        Guid? targetClientId = null,
+        string? targetOperatingSystem = null)
     {
+        if (task.ActionType != AutomationTaskActionType.RunScript && !string.IsNullOrWhiteSpace(targetOperatingSystem))
+        {
+            var (osCompatible, osReason) = AutomationOsGuard.EvaluateTask(
+                task.ActionType,
+                scriptType: null,
+                task.InstallationType,
+                targetOperatingSystem);
+            if (!osCompatible)
+                throw new InvalidOperationException(osReason ?? "Tarefa incompatível com o SO do agente.");
+        }
+
         return task.ActionType switch
         {
-            AutomationTaskActionType.RunScript => await BuildRunScriptCommandAsync(agentId, task, scriptService, targetClientId),
+            AutomationTaskActionType.RunScript => await BuildRunScriptCommandAsync(agentId, task, scriptService, targetClientId, targetOperatingSystem),
             AutomationTaskActionType.InstallPackage => await BuildPackageCommandAsync(agentId, task, appPackageRepo, "install", ct),
             AutomationTaskActionType.UpdatePackage => await BuildPackageCommandAsync(agentId, task, appPackageRepo, "update", ct),
             AutomationTaskActionType.RemovePackage => await BuildPackageCommandAsync(agentId, task, appPackageRepo, "remove", ct),
@@ -70,7 +95,12 @@ public sealed class RunAutomationTaskCommandHandler(
         };
     }
 
-    private static async Task<AgentCommand> BuildRunScriptCommandAsync(Guid agentId, AutomationTaskDetailDto task, IAutomationScriptService scriptService, Guid? targetClientId)
+    private static async Task<AgentCommand> BuildRunScriptCommandAsync(
+        Guid agentId,
+        AutomationTaskDetailDto task,
+        IAutomationScriptService scriptService,
+        Guid? targetClientId,
+        string? targetOperatingSystem = null)
     {
         if (!task.ScriptId.HasValue) throw new InvalidOperationException("Automation task has no ScriptId.");
         var script = await scriptService.GetByIdAsync(task.ScriptId.Value, includeInactive: false);
@@ -80,6 +110,13 @@ public sealed class RunAutomationTaskCommandHandler(
         // também no run-now). Script global é compartilhado.
         if (targetClientId.HasValue && script.ClientId.HasValue && script.ClientId.Value != targetClientId.Value)
             throw new InvalidOperationException("O script selecionado pertence a outro cliente.");
+
+        if (!string.IsNullOrWhiteSpace(targetOperatingSystem))
+        {
+            var (osCompatible, osReason) = AutomationOsGuard.Evaluate(script.ScriptType, targetOperatingSystem);
+            if (!osCompatible)
+                throw new InvalidOperationException(osReason ?? "Script incompatível com o SO do agente.");
+        }
 
         var resolved = ScriptParameterValidator.ResolveExecutionParameters(
             script.Parameters.Where(p => !p.Required || !string.IsNullOrEmpty(p.DefaultValue)).ToList(),
@@ -268,6 +305,10 @@ public sealed class RunAutomationScriptCommandHandler(
         if (script is null) return Result<AutomationExecutionDto>.Failure(Error.NotFound("Automation script not found or inactive."));
         if (!AutomationExecutionScopeGuard.ScriptBelongsToClient(script, site?.ClientId ?? Guid.Empty))
             return Result<AutomationExecutionDto>.Failure(Error.Forbidden("O script não pertence ao cliente deste agente."));
+
+        var (osCompatible, osReason) = AutomationOsGuard.Evaluate(script.ScriptType, agent.OperatingSystem);
+        if (!osCompatible)
+            return Result<AutomationExecutionDto>.Failure(Error.Validation("scriptType", osReason ?? "Script incompatível com o SO do agente."));
 
         ResolvedScriptParameters resolved;
         try

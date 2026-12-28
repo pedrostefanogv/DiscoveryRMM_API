@@ -1,5 +1,6 @@
 using Discovery.Core.Cqrs.AgentInstall.Queries;
 using Discovery.Core.Interfaces;
+using Discovery.Infrastructure.Services;
 using Mediator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -10,7 +11,10 @@ namespace Discovery.Api.Controllers;
 
 [ApiController]
 [Route("api/v{version:apiVersion}/agent-install")]
-public class AgentInstallController(IMediator mediator, IDeployTokenDeliveryService deliveryService) : ControllerBase
+public class AgentInstallController(
+    IMediator mediator,
+    IDeployTokenDeliveryService deliveryService,
+    IConfiguration? configuration = null) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> GetInstallUrl([FromQuery] Guid clientId, [FromQuery] Guid siteId, [FromQuery] string? platform = null, [FromQuery] string? architecture = null)
@@ -35,6 +39,28 @@ public class AgentInstallController(IMediator mediator, IDeployTokenDeliveryServ
         catch (InvalidOperationException)
         {
             return StatusCode(503, new { message = "Script de instalação indisponível: URL pública do servidor não configurada." });
+        }
+    }
+
+    /// <summary>
+    /// Script shell público (install.sh) para instalação em hosts Linux com systemd.
+    /// Rota anônima por design: não embute segredos (token/convite vai por argumento)
+    /// e resolve a URL pública via DeployPublicUrl (nunca Request.Host/Scheme).
+    /// </summary>
+    [HttpGet("install.sh")]
+    [AllowAnonymous]
+    public IActionResult GetLinuxInstallScript()
+    {
+        if (configuration is null)
+            return StatusCode(503, new { message = "Script de instalação Linux indisponível: URL pública do servidor não configurada." });
+        try
+        {
+            var baseUrl = DeployPublicUrl.ResolveServerUrl(configuration);
+            return Content(Discovery.Core.Helpers.AgentInstallScriptLinux.Build(baseUrl), "text/x-shellscript; charset=utf-8");
+        }
+        catch (InvalidOperationException)
+        {
+            return StatusCode(503, new { message = "Script de instalação Linux indisponível: URL pública do servidor não configurada." });
         }
     }
 }

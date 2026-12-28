@@ -109,7 +109,7 @@ public class AgentUpdateServiceTests
         Assert.That(payload, Is.Not.Null);
         Assert.Multiple(() =>
         {
-            Assert.That(payload!.DownloadUrl, Is.EqualTo("https://api.example.com/api/v1/download/agent"));
+            Assert.That(payload!.DownloadUrl, Is.EqualTo("https://api.example.com/api/v1/download/agent?platform=windows&architecture=amd64&artifactType=portable"));
             Assert.That(payload.Sha256, Is.EqualTo("abc123"));
             Assert.That(payload.FileName, Is.EqualTo("discovery-installer.exe"));
         });
@@ -218,7 +218,7 @@ public class AgentUpdateServiceTests
         {
             Assert.That(root.GetProperty("action").GetString(), Is.EqualTo("install"));
             Assert.That(root.GetProperty("version").GetString(), Is.EqualTo("1.2.0"));
-            Assert.That(root.GetProperty("url").GetString(), Is.EqualTo("https://api.example.com/api/v1/download/agent"));
+            Assert.That(root.GetProperty("url").GetString(), Is.EqualTo("https://api.example.com/api/v1/download/agent?platform=windows&architecture=amd64&artifactType=portable"));
         });
     }
 
@@ -320,6 +320,154 @@ public class AgentUpdateServiceTests
             Assert.That(clientSummary.Summary.TotalAgents, Is.EqualTo(2));
             Assert.That(clientSummary.Summary.Succeeded, Is.EqualTo(1));
             Assert.That(clientSummary.Summary.Failed, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task GetCurrentBuildAsync_ShouldPreferPortableForLinuxAndDarwinAndInstallerForWindowsWithFallback()
+    {
+        var linuxPortable = new AgentUpdateBuild
+        {
+            Id = Guid.NewGuid(),
+            Version = "1.5.0",
+            Platform = "linux",
+            Architecture = "amd64",
+            ArtifactType = AgentReleaseArtifactType.Portable,
+            FileName = "discovery-agent-linux-amd64",
+            ContentType = "application/octet-stream",
+            StorageObjectKey = "linux/amd64/portable/discovery-agent-linux-amd64",
+            Sha256 = "aaaa",
+            IsActive = true
+        };
+        var darwinPortable = new AgentUpdateBuild
+        {
+            Id = Guid.NewGuid(),
+            Version = "1.5.0",
+            Platform = "darwin",
+            Architecture = "arm64",
+            ArtifactType = AgentReleaseArtifactType.Portable,
+            FileName = "discovery-agent-darwin-arm64",
+            ContentType = "application/octet-stream",
+            StorageObjectKey = "darwin/arm64/portable/discovery-agent-darwin-arm64",
+            Sha256 = "bbbb",
+            IsActive = true
+        };
+        var windowsPortableOnly = new AgentUpdateBuild
+        {
+            Id = Guid.NewGuid(),
+            Version = "1.5.0",
+            Platform = "windows",
+            Architecture = "amd64",
+            ArtifactType = AgentReleaseArtifactType.Portable,
+            FileName = "discovery-agent.exe",
+            ContentType = "application/x-msdownload",
+            StorageObjectKey = "windows/amd64/portable/discovery-agent.exe",
+            Sha256 = "cccc",
+            IsActive = true
+        };
+        var linuxInstallerOnly = new AgentUpdateBuild
+        {
+            Id = Guid.NewGuid(),
+            Version = "1.5.0",
+            Platform = "linux",
+            Architecture = "arm64",
+            ArtifactType = AgentReleaseArtifactType.Installer,
+            FileName = "discovery-agent-arm64.deb",
+            ContentType = "application/vnd.debian.binary-package",
+            StorageObjectKey = "linux/arm64/installer/discovery-agent-arm64.deb",
+            Sha256 = "dddd",
+            IsActive = true
+        };
+
+        var agent = CreateAgent(version: "1.0.0");
+        var policy = CreatePolicy(rolloutPercentage: 100);
+        var buildRepo = new FakeAgentUpdateBuildRepository([linuxPortable, darwinPortable, windowsPortableOnly, linuxInstallerOnly]);
+        var service = CreateService(agent, policy, [], buildRepository: buildRepo);
+
+        var resolvedLinuxAmd64 = await service.GetCurrentBuildAsync("linux", "amd64", artifactType: null);
+        var resolvedDarwinArm64 = await service.GetCurrentBuildAsync("darwin", "arm64", artifactType: null);
+        var resolvedWindowsFallback = await service.GetCurrentBuildAsync("windows", "amd64", artifactType: null);
+        var resolvedLinuxArm64Fallback = await service.GetCurrentBuildAsync("linux", "arm64", artifactType: null);
+        var explicitMissing = await service.GetCurrentBuildAsync("linux", "amd64", AgentReleaseArtifactType.Installer);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resolvedLinuxAmd64?.Id, Is.EqualTo(linuxPortable.Id));
+            Assert.That(resolvedDarwinArm64?.Id, Is.EqualTo(darwinPortable.Id));
+            Assert.That(resolvedWindowsFallback?.Id, Is.EqualTo(windowsPortableOnly.Id));
+            Assert.That(resolvedLinuxArm64Fallback?.Id, Is.EqualTo(linuxInstallerOnly.Id));
+            Assert.That(explicitMissing, Is.Null, "Explicit artifactType should not silently fall back.");
+        });
+    }
+
+    [Test]
+    public async Task GetManifestAndForceUpdate_ShouldFallbackArtifactTypeForMixedFleet()
+    {
+        var linuxAgent = new Agent
+        {
+            Id = Guid.NewGuid(),
+            SiteId = Guid.NewGuid(),
+            Hostname = "lnx-prod-01",
+            OperatingSystem = "Ubuntu 24.04 LTS",
+            AgentVersion = "1.0.0"
+        };
+        var policy = new AgentUpdatePolicy
+        {
+            Enabled = true,
+            Channel = "stable",
+            PreferredArtifactType = AgentReleaseArtifactType.Installer,
+            RolloutPercentage = 100
+        };
+        var linuxBuild = new AgentUpdateBuild
+        {
+            Id = Guid.NewGuid(),
+            Version = "1.6.0",
+            Platform = "linux",
+            Architecture = "amd64",
+            ArtifactType = AgentReleaseArtifactType.Portable,
+            FileName = "discovery-agent-linux-amd64",
+            ContentType = "application/octet-stream",
+            StorageObjectKey = "agent-updates/current/1.6.0/linux/amd64/portable/discovery-agent-linux-amd64",
+            Sha256 = "feedface",
+            SizeBytes = 8192,
+            IsActive = true,
+            UpdatedAt = DateTime.UtcNow
+        };
+        var commandDispatcher = new FakeAgentCommandDispatcher();
+        var service = CreateService(
+            linuxAgent,
+            policy,
+            [],
+            buildRepository: new FakeAgentUpdateBuildRepository([linuxBuild]),
+            commandDispatcher: commandDispatcher);
+
+        var manifest = await service.GetManifestAsync(
+            linuxAgent.Id,
+            new AgentUpdateManifestRequest("1.0.0", "linux", "amd64", null),
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(manifest.DirectUpdateSupported, Is.True);
+            Assert.That(manifest.LatestVersion, Is.EqualTo("1.6.0"));
+            Assert.That(manifest.ArtifactType, Is.EqualTo(AgentReleaseArtifactType.Portable));
+            Assert.That(manifest.Sha256, Is.EqualTo("feedface"));
+        });
+
+        await service.TriggerForceUpdateAsync(
+            linuxAgent.Id,
+            new ForceAgentUpdateRequest("linux-force-update"),
+            "tester",
+            CancellationToken.None);
+
+        Assert.That(commandDispatcher.Commands, Has.Count.EqualTo(1), "Linux force update should NOT dispatch PSADT alert.");
+        using var payload = JsonDocument.Parse(commandDispatcher.Commands[0].Payload);
+        Assert.Multiple(() =>
+        {
+            Assert.That(payload.RootElement.GetProperty("action").GetString(), Is.EqualTo("install"));
+            Assert.That(payload.RootElement.GetProperty("version").GetString(), Is.EqualTo("1.6.0"));
+            Assert.That(payload.RootElement.GetProperty("url").GetString(),
+                Is.EqualTo("https://api.example.com/api/v1/download/agent?platform=linux&architecture=amd64&artifactType=portable"));
         });
     }
 

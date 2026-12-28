@@ -43,13 +43,14 @@ public class DownloadController : ControllerBase
     public async Task<IActionResult> GetStage2(
         [FromQuery] string? platform = null,
         [FromQuery] string? architecture = null,
+        [FromQuery] AgentReleaseArtifactType? artifactType = null,
         CancellationToken ct = default)
     {
-        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, artifactType: null, ct);
+        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, artifactType, ct);
 
         if (localPath is null || !System.IO.File.Exists(localPath))
         {
-            _logger.LogWarning("Stage2 download requested but no current build found (platform={Platform}, arch={Architecture})", platform, architecture);
+            _logger.LogWarning("Stage2 download requested but no current build found (platform={Platform}, arch={Architecture}, artifactType={ArtifactType})", platform, architecture, artifactType);
             return NotFound(new { message = "No active agent build available." });
         }
 
@@ -63,7 +64,7 @@ public class DownloadController : ControllerBase
             LogType.Agent,
             LogSource.Api,
             "deploy.installer.stage2_download",
-            new { fileName, fileSize, platform, architecture },
+            new { fileName, fileSize, platform, architecture, artifactType },
             cancellationToken: ct);
 
         return PhysicalFile(localPath, contentType, fileName, enableRangeProcessing: true);
@@ -111,9 +112,10 @@ public class DownloadController : ControllerBase
     public async Task<IActionResult> GetVersion(
         [FromQuery] string? platform = null,
         [FromQuery] string? architecture = null,
+        [FromQuery] AgentReleaseArtifactType? artifactType = null,
         CancellationToken ct = default)
     {
-        var build = await _agentUpdateService.GetCurrentBuildAsync(platform, architecture, artifactType: null, ct);
+        var build = await _agentUpdateService.GetCurrentBuildAsync(platform, architecture, artifactType, ct);
         if (build is null)
             return NotFound(new { message = "No active agent build available." });
 
@@ -131,13 +133,20 @@ public class DownloadController : ControllerBase
     public async Task<IActionResult> GetSha256(
         [FromQuery] string? platform = null,
         [FromQuery] string? architecture = null,
+        [FromQuery] AgentReleaseArtifactType? artifactType = null,
         CancellationToken ct = default)
     {
-        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, artifactType: null, ct);
+        var build = await _agentUpdateService.GetCurrentBuildAsync(platform, architecture, artifactType, ct);
+        if (build is not null && !string.IsNullOrWhiteSpace(build.Sha256))
+        {
+            return Content(build.Sha256.Trim().ToLowerInvariant(), "text/plain");
+        }
+
+        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, artifactType, ct);
 
         if (localPath is null || !System.IO.File.Exists(localPath))
         {
-            _logger.LogWarning("SHA256 requested but no current build found (platform={Platform}, arch={Architecture})", platform, architecture);
+            _logger.LogWarning("SHA256 requested but no current build found");
             return NotFound(new { message = "No active agent build available." });
         }
 
@@ -157,12 +166,19 @@ public class DownloadController : ControllerBase
 
     private static string GetContentType(string fileName)
     {
-        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        var lower = fileName.ToLowerInvariant();
+        if (lower.EndsWith(".tar.gz", StringComparison.Ordinal) || lower.EndsWith(".tgz", StringComparison.Ordinal))
+            return "application/gzip";
+
+        var ext = Path.GetExtension(lower);
         return ext switch
         {
             ".exe" => "application/x-msdownload",
             ".msi" => "application/x-msi",
             ".zip" => "application/zip",
+            ".gz" => "application/gzip",
+            ".deb" => "application/vnd.debian.binary-package",
+            ".rpm" => "application/x-rpm",
             _ => "application/octet-stream"
         };
     }

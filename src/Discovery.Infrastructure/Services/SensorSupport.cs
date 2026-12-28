@@ -284,14 +284,16 @@ public static class SensorChannelCatalog
             ],
             [SensorType.Cpu] =
             [
-                Channel("used_percent", "Uso de CPU", SensorChannelUnit.Percent, primary: true, thresholdable: true)
+                Channel("used_percent", "Uso de CPU", SensorChannelUnit.Percent, primary: true, thresholdable: true),
+                Channel("load_1m", "Load average (1m)", SensorChannelUnit.Count, thresholdable: true)
             ],
             [SensorType.Memory] =
             [
                 Channel("used_percent", "Uso de memória", SensorChannelUnit.Percent, primary: true, thresholdable: true),
                 Channel("available_bytes", "Disponível", SensorChannelUnit.Bytes, thresholdable: true, comparison: SensorComparison.LowerIsWorse),
                 // Idem DiskSpace: emitido pelo extrator, faltava o rótulo.
-                Channel("total_bytes", "Total (bytes)", SensorChannelUnit.Bytes)
+                Channel("total_bytes", "Total (bytes)", SensorChannelUnit.Bytes),
+                Channel("swap_used_percent", "Uso de swap", SensorChannelUnit.Percent, thresholdable: true)
             ],
             [SensorType.Uptime] =
             [
@@ -1361,11 +1363,13 @@ public static class SensorEvaluator
                 break;
             case SensorType.Cpu:
                 Add(channels, "used_percent", measure.UsedPercent);
+                Add(channels, "load_1m", measure.Load1m);
                 break;
             case SensorType.Memory:
                 Add(channels, "used_percent", measure.UsedPercent);
                 Add(channels, "available_bytes", measure.FreeBytes);
                 Add(channels, "total_bytes", measure.TotalBytes);
+                Add(channels, "swap_used_percent", measure.SwapUsedPercent);
                 break;
             case SensorType.Uptime:
                 Add(channels, "uptime_seconds", measure.UptimeSeconds);

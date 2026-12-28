@@ -179,7 +179,12 @@ public class HeartbeatCacheService : IHeartbeatCacheService
                 HasBattery = heartbeat.HasBattery,
                 BatteryPercent = heartbeat.BatteryPercent,
                 BatteryOnAc = heartbeat.BatteryOnAc,
-                BatteryCharging = heartbeat.BatteryCharging
+                BatteryCharging = heartbeat.BatteryCharging,
+                // ── Linux / POSIX load average & swap ──
+                Load1m = heartbeat.Load1m,
+                Load5m = heartbeat.Load5m,
+                Load15m = heartbeat.Load15m,
+                SwapUsedPercent = heartbeat.SwapUsedPercent
             };
 
             var json = JsonSerializer.Serialize(entry, JsonOptions);

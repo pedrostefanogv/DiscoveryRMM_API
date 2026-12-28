@@ -107,6 +107,56 @@ public sealed class RebuildAgentCommandHandler(
             "Agent rebuild completed. BuildId={BuildId}, Version={Version}, CommitHash={CommitHash}, File={FileName}, Size={SizeBytes}",
             build.Id, build.Version, build.CommitHash, build.FileName, build.SizeBytes);
 
+        if (agentPackageService.IsLinuxBuildEnabled())
+        {
+            try
+            {
+                var linuxArtifacts = await agentPackageService.BuildLinuxBinariesAsync(
+                    projectPath: null,
+                    forceRebuild: false,
+                    cancellationToken: ct);
+
+                foreach (var artifact in linuxArtifacts)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    if (!File.Exists(artifact.OutputPath))
+                        continue;
+
+                    await using var linuxStream = File.OpenRead(artifact.OutputPath);
+                    var linuxVersion = (!string.IsNullOrWhiteSpace(artifact.Version)
+                        && !string.Equals(artifact.Version, "unknown", StringComparison.OrdinalIgnoreCase))
+                        ? artifact.Version
+                        : version;
+                    var linuxCommit = (!string.IsNullOrWhiteSpace(artifact.CommitHash)
+                        && !string.Equals(artifact.CommitHash, "unknown", StringComparison.OrdinalIgnoreCase))
+                        ? artifact.CommitHash
+                        : build.CommitHash;
+
+                    var linuxBuild = await agentUpdateService.RefreshCurrentBuildAsync(
+                        version: linuxVersion,
+                        platform: "linux",
+                        architecture: artifact.Architecture,
+                        artifactType: AgentReleaseArtifactType.Portable,
+                        fileName: artifact.FileName,
+                        contentType: "application/octet-stream",
+                        content: linuxStream,
+                        signatureThumbprint: null,
+                        commitHash: linuxCommit,
+                        actor: cmd.Actor ?? "api-rebuild",
+                        cancellationToken: ct);
+
+                    logger.LogInformation(
+                        "Agent rebuild published Linux build. BuildId={BuildId}, Arch={Arch}, Version={Version}, CommitHash={CommitHash}, File={FileName}, Size={SizeBytes}",
+                        linuxBuild.Id, artifact.Architecture, linuxBuild.Version, linuxBuild.CommitHash, linuxBuild.FileName, linuxBuild.SizeBytes);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Agent rebuild: falha ao publicar artefatos Linux (stage2 Windows já publicado).");
+            }
+        }
+
         await syncInvalidationPublisher.PublishGlobalAsync(
             SyncResourceType.AgentUpdate,
             "agent-build-rebuilt",

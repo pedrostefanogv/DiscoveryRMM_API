@@ -7,7 +7,7 @@ namespace Discovery.Infrastructure.Services;
 /// pelo convite (enrollmentCode) e pelo one-liner do install.ps1. A fonte é a
 /// mesma configuração AgentPackage usada pelo instalador (PublicApiScheme/PublicApiServer).
 /// </summary>
-internal static class DeployPublicUrl
+public static class DeployPublicUrl
 {
     public static string ResolveServerUrl(IConfiguration configuration)
     {

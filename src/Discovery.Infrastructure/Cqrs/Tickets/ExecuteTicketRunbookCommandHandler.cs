@@ -5,6 +5,7 @@ using Discovery.Core.Cqrs.Tickets.Commands;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -55,6 +56,10 @@ public sealed class ExecuteTicketRunbookCommandHandler(
                 CoreCqrs.Error.Validation("AgentId", "Chamado sem agent vinculado: o runbook precisa de uma máquina para executar."));
 
         var agentId = ticket.AgentId.Value;
+        var agentOs = await db.Agents.AsNoTracking()
+            .Where(a => a.Id == agentId)
+            .Select(a => a.OperatingSystem)
+            .FirstOrDefaultAsync(ct);
         var stepResults = new List<RunbookStepResult>();
 
         var abortRemaining = false;
@@ -70,7 +75,7 @@ public sealed class ExecuteTicketRunbookCommandHandler(
             }
 
             var stopwatch = Stopwatch.StartNew();
-            var (ok, exitCode, outputPreview) = await ExecuteStepAsync(step, agentId, cmd, ct);
+            var (ok, exitCode, outputPreview) = await ExecuteStepAsync(step, agentId, agentOs, cmd, ct);
             stopwatch.Stop();
             if (!ok && step.StopOnFailure)
                 abortRemaining = true;
@@ -89,11 +94,15 @@ public sealed class ExecuteTicketRunbookCommandHandler(
     }
 
     private async Task<(bool Ok, int? ExitCode, string? OutputPreview)> ExecuteStepAsync(
-        RunbookStep step, Guid agentId, ExecuteTicketRunbookCommand cmd, CancellationToken ct)
+        RunbookStep step, Guid agentId, string? agentOs, ExecuteTicketRunbookCommand cmd, CancellationToken ct)
     {
         var script = await scriptService.GetByIdAsync(step.AutomationScriptId, includeInactive: false, ct);
         if (script is null)
             return (false, null, "Script de automação não encontrado ou inativo.");
+
+        var (osCompatible, osReason) = AutomationOsGuard.Evaluate(script.ScriptType, agentOs);
+        if (!osCompatible)
+            return (false, null, osReason ?? $"Script {script.ScriptType} incompatível com o SO do agente.");
 
         // Timeout por passo: default 120s; step.TimeoutSeconds sobrescreve (10–900).
         var effectiveTimeout = step.TimeoutSeconds is { } s ? Math.Clamp(s, 10, 900) : 120;
@@ -103,8 +112,21 @@ public sealed class ExecuteTicketRunbookCommandHandler(
 
         try
         {
-            // Mesmo caminho do RunAutomationScriptCommandHandler (run now).
-            var command = new AgentCommand { AgentId = agentId, CommandType = CommandType.Script, Payload = script.Content };
+            var payload = ScriptCommandPayloadBuilder.Build(
+                script.Id,
+                script.Name,
+                script.ScriptType,
+                script.Content,
+                script.ContentHashSha256,
+                ParseStepArgs(step.ArgsJson),
+                secretParameterNames: [],
+                script.WriteOutputToNote,
+                script.LogOutputToAgent,
+                dryRun: false,
+                structuredResult: false,
+                timeoutSeconds: effectiveTimeout);
+
+            var command = new AgentCommand { AgentId = agentId, CommandType = CommandType.Script, Payload = payload };
             var created = await dispatcher.DispatchAsync(command, ct);
             await RunAutomationTaskCommandHandler.CreateReportAsync(
                 reportRepo, created, null, script.Id, AutomationExecutionSourceType.RunNow,
@@ -165,5 +187,20 @@ public sealed class ExecuteTicketRunbookCommandHandler(
             return null;
 
         return text.Length <= OutputPreviewLimit ? text : text[..OutputPreviewLimit] + "…";
+    }
+
+    private static Dictionary<string, object?>? ParseStepArgs(string? argsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argsJson))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, object?>>(argsJson);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 }

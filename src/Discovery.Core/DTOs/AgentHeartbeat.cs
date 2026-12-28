@@ -59,5 +59,11 @@ public record AgentHeartbeat(
     bool? HasBattery = null,
     int? BatteryPercent = null,
     bool? BatteryOnAc = null,
-    bool? BatteryCharging = null
+    bool? BatteryCharging = null,
+
+    // ── Linux / POSIX load average & swap (opcionais) ──
+    double? Load1m = null,
+    double? Load5m = null,
+    double? Load15m = null,
+    double? SwapUsedPercent = null
 );

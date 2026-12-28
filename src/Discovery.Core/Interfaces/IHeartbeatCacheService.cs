@@ -148,4 +148,10 @@ public class HeartbeatCacheEntry
 
     /// <summary>Carregando agora; null = não reportado.</summary>
     public bool? BatteryCharging { get; init; }
+
+    // ── Linux / POSIX load average & swap (opcionais) ──
+    public double? Load1m { get; init; }
+    public double? Load5m { get; init; }
+    public double? Load15m { get; init; }
+    public double? SwapUsedPercent { get; init; }
 }

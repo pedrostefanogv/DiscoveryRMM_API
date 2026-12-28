@@ -86,7 +86,10 @@ public class AgentPackageService : IAgentPackageService
         var binaryPath = GetBinaryPath();
         var serviceBinaryPath = GetServiceBinaryPath();
         var serviceSourceExists = Directory.Exists(Path.Combine(projectPath, "src", "cmd", "discovery-service"));
-        if (!forceRebuild && AreBaseBinariesUpToDate(projectPath, binaryPath, serviceBinaryPath, serviceSourceExists))
+        var linuxBuildEnabled = IsLinuxBuildEnabled() && serviceSourceExists;
+        if (!forceRebuild
+            && AreBaseBinariesUpToDate(projectPath, binaryPath, serviceBinaryPath, serviceSourceExists)
+            && (!linuxBuildEnabled || AreLinuxBinariesUpToDate(projectPath)))
             return;
 
         _logger.LogInformation(
@@ -100,59 +103,324 @@ public class AgentPackageService : IAgentPackageService
         {
             // Re-check after waiting for lock.
             var upToDate = AreBaseBinariesUpToDate(projectPath, binaryPath, serviceBinaryPath, serviceSourceExists);
-            if (!forceRebuild && upToDate)
+            var needBaseBuild = forceRebuild || !upToDate;
+            var needLinuxBuild = linuxBuildEnabled && (forceRebuild || !AreLinuxBinariesUpToDate(projectPath));
+            if (!needBaseBuild && !needLinuxBuild)
                 return;
 
-            // Clean previous binaries so stale artifacts don't survive a failed build or commit mismatch.
-            if (forceRebuild || !upToDate)
+            if (needBaseBuild)
             {
+                // Clean previous binaries so stale artifacts don't survive a failed build or commit mismatch.
                 if (File.Exists(binaryPath))
                     File.Delete(binaryPath);
                 if (serviceSourceExists && File.Exists(serviceBinaryPath))
                     File.Delete(serviceBinaryPath);
+
+                var agentBinaryMissing = !File.Exists(binaryPath);
+                var serviceBinaryMissing = serviceSourceExists && !File.Exists(serviceBinaryPath);
+
+                // Use the build script from the agent repository
+                if (OperatingSystem.IsWindows())
+                {
+                    // The PS build script builds BOTH the agent UI binary and the
+                    // discovery-service.exe Windows service binary.
+                    if (agentBinaryMissing || serviceBinaryMissing)
+                        await BuildOnWindowsAsync(projectPath, cancellationToken);
+                }
+                else
+                {
+                    if (agentBinaryMissing)
+                        await BuildOnLinuxAsync(projectPath, cancellationToken);
+                }
+
+                if (!File.Exists(binaryPath))
+                    throw new FileNotFoundException("Prebuild finished but binary was not found.", binaryPath);
+
+                // The agent repo may not carry the service source (older versions);
+                // in that case the NSIS installer falls back to standalone mode.
+                if (serviceSourceExists && !File.Exists(serviceBinaryPath))
+                    await BuildServiceBinaryAsync(projectPath, cancellationToken);
+
+                var builtCommit = ResolveAgentGitCommit(projectPath);
+                if (!string.IsNullOrWhiteSpace(builtCommit) && !string.Equals(builtCommit, "unknown", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        await File.WriteAllTextAsync(GetBinaryCommitSidecarPath(binaryPath), builtCommit, cancellationToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to write binary commit sidecar at {SidecarPath}.", GetBinaryCommitSidecarPath(binaryPath));
+                    }
+                }
             }
 
-            var agentBinaryMissing = !File.Exists(binaryPath);
-            var serviceBinaryMissing = serviceSourceExists && !File.Exists(serviceBinaryPath);
-
-            // Use the build script from the agent repository
-            if (OperatingSystem.IsWindows())
-            {
-                // The PS build script builds BOTH the agent UI binary and the
-                // discovery-service.exe Windows service binary.
-                if (agentBinaryMissing || serviceBinaryMissing)
-                    await BuildOnWindowsAsync(projectPath, cancellationToken);
-            }
-            else
-            {
-                if (agentBinaryMissing)
-                    await BuildOnLinuxAsync(projectPath, cancellationToken);
-            }
-
-            if (!File.Exists(binaryPath))
-                throw new FileNotFoundException("Prebuild finished but binary was not found.", binaryPath);
-
-            // The agent repo may not carry the service source (older versions);
-            // in that case the NSIS installer falls back to standalone mode.
-            if (serviceSourceExists && !File.Exists(serviceBinaryPath))
-                await BuildServiceBinaryAsync(projectPath, cancellationToken);
-
-            var builtCommit = ResolveAgentGitCommit(projectPath);
-            if (!string.IsNullOrWhiteSpace(builtCommit) && !string.Equals(builtCommit, "unknown", StringComparison.OrdinalIgnoreCase))
+            if (needLinuxBuild)
             {
                 try
                 {
-                    await File.WriteAllTextAsync(GetBinaryCommitSidecarPath(binaryPath), builtCommit, cancellationToken);
+                    await BuildLinuxBinariesAsync(projectPath, forceRebuild, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to write binary commit sidecar at {SidecarPath}.", GetBinaryCommitSidecarPath(binaryPath));
+                    _logger.LogWarning(
+                        ex,
+                        "Optional Linux headless binary build failed (AgentPackage:BuildLinux=true); continuing without regressing Windows build.");
                 }
             }
         }
         finally
         {
             BuildLock.Release();
+        }
+    }
+
+    public static readonly string[] DefaultLinuxArchitectures = ["amd64", "arm64"];
+
+    private static readonly HashSet<string> SupportedLinuxArchitectures = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "amd64", "arm64"
+    };
+
+    private bool AreLinuxBinariesUpToDate(string projectPath)
+    {
+        var gitCommit = ResolveAgentGitCommit(projectPath);
+        foreach (var arch in ResolveLinuxTargetArchitectures())
+        {
+            var outputPath = GetLinuxBinaryOutputPath(arch, projectPath);
+            if (!File.Exists(outputPath))
+                return false;
+
+            if (!IsCommitSidecarMatching(GetBinaryCommitSidecarPath(outputPath), gitCommit))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Returns true only when <c>AgentPackage:BuildLinux</c> (or profile override)
+    /// is explicitly set to true. Defaults to false so existing Windows-only
+    /// deployments never regress.
+    /// </summary>
+    public bool IsLinuxBuildEnabled()
+    {
+        var raw = GetAgentPackageSetting("BuildLinux");
+        return bool.TryParse(raw?.Trim(), out var enabled) && enabled;
+    }
+
+    /// <summary>
+    /// Resolves target Linux architectures from <c>AgentPackage:LinuxArchitectures</c>
+    /// (comma-separated). Defaults to <c>["amd64", "arm64"]</c>.
+    /// </summary>
+    public string[] ResolveLinuxTargetArchitectures()
+    {
+        var raw = GetAgentPackageSetting("LinuxArchitectures");
+        if (string.IsNullOrWhiteSpace(raw))
+            return [.. DefaultLinuxArchitectures];
+
+        var resolved = raw
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(a => a.ToLowerInvariant())
+            .Where(SupportedLinuxArchitectures.Contains)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return resolved.Length > 0 ? resolved : [.. DefaultLinuxArchitectures];
+    }
+
+    public string GetLinuxBinaryOutputPath(string architecture, string? projectPath = null)
+    {
+        var normalizedArch = architecture.Trim().ToLowerInvariant();
+        if (!SupportedLinuxArchitectures.Contains(normalizedArch))
+            throw new ArgumentException($"Unsupported Linux architecture: {architecture}", nameof(architecture));
+
+        var resolvedProjectPath = projectPath
+            ?? GetAgentPackageSetting("DiscoveryProjectPath")
+            ?? (OperatingSystem.IsWindows() ? @"C:\Projetos\Discovery" : "/opt/discovery-agent-src");
+        var outDir = GetAgentPackageSetting("OutputDirectory") ?? Path.Combine(resolvedProjectPath, "src", "build", "bin");
+        return Path.Combine(outDir, $"discovery-agent-linux-{normalizedArch}");
+    }
+
+    public static (string[] Arguments, Dictionary<string, string> Environment) BuildLinuxGoCommand(
+        string outputPath,
+        string architecture,
+        string version,
+        string? gitCommit)
+    {
+        var normalizedArch = architecture.Trim().ToLowerInvariant();
+        if (!SupportedLinuxArchitectures.Contains(normalizedArch))
+            throw new ArgumentException($"Unsupported Linux architecture: {architecture}", nameof(architecture));
+
+        var safeVersion = string.IsNullOrWhiteSpace(version) ? "1.0.0" : version.Trim();
+        var ldflags = $"-w -s -X discovery/app/core/buildinfo.Version={safeVersion}";
+        if (!string.IsNullOrWhiteSpace(gitCommit) && !string.Equals(gitCommit, "unknown", StringComparison.OrdinalIgnoreCase))
+            ldflags += $" -X discovery/app/core/buildinfo.Commit={gitCommit.Trim()}";
+
+        var arguments = new[]
+        {
+            "build",
+            "-trimpath",
+            "-buildvcs=false",
+            "-ldflags", ldflags,
+            "-o", outputPath,
+            "./cmd/discovery-service"
+        };
+
+        var environment = new Dictionary<string, string>
+        {
+            ["GOFLAGS"] = "-buildvcs=false",
+            ["CGO_ENABLED"] = "0",
+            ["GOOS"] = "linux",
+            ["GOARCH"] = normalizedArch
+        };
+
+        return (arguments, environment);
+    }
+
+    /// <summary>
+    /// Cross-compiles the headless Linux agent binaries (<c>cmd/discovery-service</c>)
+    /// with <c>CGO_ENABLED=0 GOOS=linux GOARCH=amd64|arm64</c>.
+    /// Pure-Go cross-compilation works on both Windows and Linux hosts.
+    /// Does not modify or depend on Windows UI/Wails/NSIS artifacts.
+    /// </summary>
+    public async Task<IReadOnlyList<LinuxBinaryArtifact>> BuildLinuxBinariesAsync(
+        string? projectPath = null,
+        bool forceRebuild = false,
+        CancellationToken cancellationToken = default)
+    {
+        var resolvedProjectPath = projectPath
+            ?? GetAgentPackageSetting("DiscoveryProjectPath")
+            ?? (OperatingSystem.IsWindows() ? @"C:\Projetos\Discovery" : "/opt/discovery-agent-src");
+
+        if (!Directory.Exists(resolvedProjectPath))
+            throw new InvalidOperationException($"Discovery project path does not exist: {resolvedProjectPath}");
+
+        var moduleRoot = Path.Combine(resolvedProjectPath, "src");
+        if (!File.Exists(Path.Combine(moduleRoot, "go.mod")))
+            moduleRoot = resolvedProjectPath;
+
+        var serviceCmdDir = Path.Combine(moduleRoot, "cmd", "discovery-service");
+        if (!Directory.Exists(serviceCmdDir))
+        {
+            _logger.LogWarning(
+                "Service source not found ({ServiceCmdDir}); skipping Linux headless binary build.",
+                serviceCmdDir);
+            return Array.Empty<LinuxBinaryArtifact>();
+        }
+
+        var agentVersion = DetectAgentVersion(resolvedProjectPath);
+        if (string.IsNullOrWhiteSpace(agentVersion))
+            agentVersion = "1.0.0";
+
+        var gitCommit = ResolveAgentGitCommit(resolvedProjectPath);
+        var cacheEnv = await TryBuildGoCacheEnvironmentAsync(resolvedProjectPath, cancellationToken);
+        var targetArchs = ResolveLinuxTargetArchitectures();
+        var artifacts = new List<LinuxBinaryArtifact>(targetArchs.Length);
+
+        foreach (var arch in targetArchs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var outputPath = GetLinuxBinaryOutputPath(arch, resolvedProjectPath);
+            var fileName = Path.GetFileName(outputPath);
+            var sidecarPath = GetBinaryCommitSidecarPath(outputPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+
+            var upToDate = !forceRebuild
+                && File.Exists(outputPath)
+                && IsCommitSidecarMatching(sidecarPath, gitCommit);
+
+            if (!upToDate)
+            {
+                if (File.Exists(outputPath))
+                    File.Delete(outputPath);
+
+                var (args, env) = BuildLinuxGoCommand(outputPath, arch, agentVersion, gitCommit);
+                if (cacheEnv is not null)
+                {
+                    foreach (var (key, value) in cacheEnv)
+                        env[key] = value;
+                }
+
+                _logger.LogInformation(
+                    "Building Linux headless agent binary: arch={Arch}, output={Output}, version={Version}, commit={Commit}",
+                    arch,
+                    outputPath,
+                    agentVersion,
+                    string.IsNullOrWhiteSpace(gitCommit) ? "unknown" : gitCommit);
+
+                await RunProcessAsync(
+                    fileName: "go",
+                    workingDirectory: moduleRoot,
+                    arguments: args,
+                    extraEnvironment: env,
+                    cancellationToken: cancellationToken);
+
+                if (!File.Exists(outputPath))
+                    throw new FileNotFoundException($"Linux build finished but binary was not found: {outputPath}", outputPath);
+
+                if (!string.IsNullOrWhiteSpace(gitCommit) && !string.Equals(gitCommit, "unknown", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        await File.WriteAllTextAsync(sidecarPath, gitCommit, cancellationToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to write Linux binary commit sidecar at {SidecarPath}.", sidecarPath);
+                    }
+                }
+            }
+
+            string sha256;
+            await using (var stream = File.OpenRead(outputPath))
+            {
+                sha256 = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken));
+            }
+
+            try
+            {
+                await File.WriteAllTextAsync(outputPath + ".sha256", $"{sha256}  {fileName}\n", cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to write SHA-256 sidecar for {OutputPath}.", outputPath);
+            }
+
+            artifacts.Add(new LinuxBinaryArtifact(
+                arch,
+                outputPath,
+                fileName,
+                agentVersion,
+                string.IsNullOrWhiteSpace(gitCommit) ? "unknown" : gitCommit,
+                sha256));
+        }
+
+        return artifacts;
+    }
+
+    private bool IsCommitSidecarMatching(string sidecarPath, string? currentCommit)
+    {
+        if (string.IsNullOrWhiteSpace(currentCommit) || string.Equals(currentCommit, "unknown", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!File.Exists(sidecarPath))
+            return false;
+
+        try
+        {
+            var sidecarCommit = File.ReadAllText(sidecarPath).Trim();
+            return string.Equals(sidecarCommit, currentCommit, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to read binary commit sidecar at {SidecarPath}.", sidecarPath);
+            return false;
         }
     }
 

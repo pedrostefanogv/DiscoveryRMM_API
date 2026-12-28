@@ -464,6 +464,10 @@ public class AgentSensorMeasureDto
     public double? TotalBytes { get; set; }
     public double? FreeBytes { get; set; }
 
+    // CPU / Memória estendidos (Linux)
+    public double? Load1m { get; set; }
+    public double? SwapUsedPercent { get; set; }
+
     // Serviço / processo
     public string? ServiceState { get; set; }
     public string? ProcessState { get; set; }

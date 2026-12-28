@@ -1510,6 +1510,7 @@ public class AgentAutoLabelingService : IAgentAutoLabelingService
             AgentLabelField.IpAddress => EvaluateText(agent.LastIpAddress, op, expected),
             AgentLabelField.OperatingSystem => EvaluateText(agent.OperatingSystem, op, expected),
             AgentLabelField.OsVersion => EvaluateText(agent.OsVersion, op, expected),
+            AgentLabelField.Platform => EvaluateText(ClassifyPlatform(agent.OperatingSystem), op, expected),
             AgentLabelField.Status => EvaluateText(agent.Status.ToString(), op, expected),
             AgentLabelField.SoftwareName => EvaluateSoftwareCollection(software, item => item.Name, op, expected),
             AgentLabelField.SoftwarePublisher => EvaluateSoftwareCollection(software, item => item.Publisher, op, expected),
@@ -1651,6 +1652,25 @@ public class AgentAutoLabelingService : IAgentAutoLabelingService
             return [];
 
         return manualLabels.Where(matcher.Matches).ToList();
+    }
+
+    internal static string ClassifyPlatform(string? operatingSystem)
+    {
+        if (string.IsNullOrWhiteSpace(operatingSystem))
+            return string.Empty;
+
+        var normalized = operatingSystem.Trim().ToLowerInvariant();
+        if (normalized.Contains("windows", StringComparison.Ordinal))
+            return "windows";
+
+        if (normalized.Contains("mac", StringComparison.Ordinal) ||
+            normalized.Contains("darwin", StringComparison.Ordinal))
+            return "darwin";
+
+        if (AutomationOsGuard.IsLinuxOperatingSystem(operatingSystem))
+            return "linux";
+
+        return string.Empty;
     }
 
     private static bool EvaluateText(string? current, AgentLabelComparisonOperator op, string expected)

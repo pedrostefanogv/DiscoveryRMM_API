@@ -590,7 +590,7 @@ public class AutomationTaskService : IAutomationTaskService
         // Tarefas RunScript sem script entregável (inativo/excluído) saem da policy,
         // e os scripts restantes são carregados uma única vez: entram no fingerprint
         // (versão + hash do conteúdo) e são reutilizados na montagem dos DTOs.
-        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId);
+        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId, agent.OperatingSystem);
         var policyKey = BuildPolicyKey(applicable, scriptsById);
         var fingerprint = ComputeHash(policyKey);
         var policyUpToDate = !string.IsNullOrWhiteSpace(request.KnownPolicyFingerprint)
@@ -694,32 +694,47 @@ public class AutomationTaskService : IAutomationTaskService
     /// só não é entregue enquanto o script não voltar a ficar ativo.
     /// </summary>
     private async Task<(List<AutomationTaskDefinition> Tasks, IReadOnlyDictionary<Guid, AutomationScriptDefinition> Scripts)>
-        LoadDeliverablePolicyInputsAsync(IReadOnlyList<AutomationTaskDefinition> applicable, Guid agentClientId)
+        LoadDeliverablePolicyInputsAsync(IReadOnlyList<AutomationTaskDefinition> applicable, Guid agentClientId, string? agentOperatingSystem = null)
     {
         var scriptsById = await LoadScriptsForTasksAsync(applicable);
-        return (FilterDeliverableTasks(applicable, scriptsById, agentClientId), scriptsById);
+        return (FilterDeliverableTasks(applicable, scriptsById, agentClientId, agentOperatingSystem), scriptsById);
     }
 
     /// <summary>
     /// Remove da policy as tarefas RunScript sem script disponível (id ausente ou
-    /// script inativo/excluído). Visível para teste.
+    /// script inativo/excluído) e tarefas incompatíveis com o SO do agente. Visível para teste.
     /// </summary>
     internal static List<AutomationTaskDefinition> FilterDeliverableTasks(
         IReadOnlyList<AutomationTaskDefinition> tasks,
         IReadOnlyDictionary<Guid, AutomationScriptDefinition> scriptsById,
-        Guid? agentClientId = null)
+        Guid? agentClientId = null,
+        string? agentOperatingSystem = null)
         => tasks
             .Where(task =>
             {
-                if (task.ActionType != AutomationTaskActionType.RunScript)
-                    return true;
-                if (!task.ScriptId.HasValue || !scriptsById.TryGetValue(task.ScriptId.Value, out var script))
-                    return false;
-                // Vínculo legado cross-tenant não pode ser entregue ao policy-sync.
-                // Script global continua compartilhado.
-                return !agentClientId.HasValue
-                    || !script.ClientId.HasValue
-                    || script.ClientId == agentClientId.Value;
+                if (task.ActionType == AutomationTaskActionType.RunScript)
+                {
+                    if (!task.ScriptId.HasValue || !scriptsById.TryGetValue(task.ScriptId.Value, out var script))
+                        return false;
+                    // Vínculo legado cross-tenant não pode ser entregue ao policy-sync.
+                    // Script global continua compartilhado.
+                    if (agentClientId.HasValue
+                        && script.ClientId.HasValue
+                        && script.ClientId != agentClientId.Value)
+                        return false;
+
+                    return AutomationOsGuard.EvaluateTask(
+                        task.ActionType,
+                        script.ScriptType,
+                        task.InstallationType,
+                        agentOperatingSystem).Compatible;
+                }
+
+                return AutomationOsGuard.EvaluateTask(
+                    task.ActionType,
+                    scriptType: null,
+                    task.InstallationType,
+                    agentOperatingSystem).Compatible;
             })
             .ToList();
 
@@ -828,7 +843,7 @@ public class AutomationTaskService : IAutomationTaskService
         // A prévia usa o MESMO fingerprint do sync (mesma lista de tarefas
         // entregáveis): para isso precisa dos scripts (versão + hash entram na
         // chave) — aqui sem trafegar conteúdo ao browser.
-        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId);
+        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId, agent.OperatingSystem);
         var taskDtos = await BuildTaskPolicyDtosAsync(applicable, includeScriptContent: false, scriptsById);
         var fingerprint = ComputeHash(BuildPolicyKey(applicable, scriptsById));
 
@@ -1160,8 +1175,8 @@ public class AutomationTaskService : IAutomationTaskService
     public async Task<string> GetPolicyFingerprintForAgentAsync(Guid agentId, CancellationToken cancellationToken = default)
     {
         _ = cancellationToken;
-        var (_, site, applicableTasks) = await ResolveApplicablePolicyTasksAsync(agentId);
-        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId);
+        var (agent, site, applicableTasks) = await ResolveApplicablePolicyTasksAsync(agentId);
+        var (applicable, scriptsById) = await LoadDeliverablePolicyInputsAsync(applicableTasks, site.ClientId, agent.OperatingSystem);
         var policyKey = BuildPolicyKey(applicable, scriptsById);
         return ComputeHash(policyKey);
     }

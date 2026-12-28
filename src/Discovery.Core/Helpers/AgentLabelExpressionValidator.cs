@@ -25,6 +25,7 @@ public static class AgentLabelExpressionValidator
         AgentLabelField.IpAddress,
         AgentLabelField.OperatingSystem,
         AgentLabelField.OsVersion,
+        AgentLabelField.Platform,
         AgentLabelField.SoftwareName,
         AgentLabelField.SoftwarePublisher,
         AgentLabelField.SoftwareVersion,

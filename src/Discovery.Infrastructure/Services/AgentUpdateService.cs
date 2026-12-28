@@ -33,12 +33,27 @@ public class AgentUpdateService(
     {
         var normalizedPlatform = NormalizePlatform(platform);
         var normalizedArchitecture = NormalizeArchitecture(architecture);
-        var normalizedArtifactType = artifactType ?? AgentReleaseArtifactType.Installer;
 
-        return await agentUpdateBuildRepository.GetCurrentAsync(
+        if (artifactType.HasValue)
+        {
+            return await agentUpdateBuildRepository.GetCurrentAsync(
+                normalizedPlatform,
+                normalizedArchitecture,
+                artifactType.Value,
+                cancellationToken);
+        }
+
+        var (primary, fallback) = ResolveDefaultArtifactTypeOrder(normalizedPlatform);
+        var build = await agentUpdateBuildRepository.GetCurrentAsync(
             normalizedPlatform,
             normalizedArchitecture,
-            normalizedArtifactType,
+            primary,
+            cancellationToken);
+
+        return build ?? await agentUpdateBuildRepository.GetCurrentAsync(
+            normalizedPlatform,
+            normalizedArchitecture,
+            fallback,
             cancellationToken);
     }
 
@@ -422,6 +437,16 @@ public class AgentUpdateService(
             artifactType,
             cancellationToken);
 
+        if (build is null && !request.ArtifactType.HasValue)
+        {
+            var alternateArtifactType = GetAlternateArtifactType(artifactType);
+            build = await agentUpdateBuildRepository.GetCurrentAsync(
+                normalizedPlatform,
+                normalizedArchitecture,
+                alternateArtifactType,
+                cancellationToken);
+        }
+
         var minimumRequiredVersion = NormalizeOptionalVersion(policy.MinimumRequiredVersion, nameof(policy.MinimumRequiredVersion));
         var mandatory = IsMandatory(currentVersionValid, currentVersion, minimumRequiredVersion, releaseMandatory: false);
         var rolloutEligible = !agent.MaintenanceEnabled && policy.Enabled && IsAgentEligibleForRollout(agent.Id, policy.RolloutPercentage);
@@ -517,19 +542,28 @@ public class AgentUpdateService(
         {
             try
             {
-                var platform = request.TargetPlatform ?? "windows";
-                var architecture = request.TargetArchitecture ?? "amd64";
-                var artifactType = manifest.ArtifactType ?? AgentReleaseArtifactType.Installer;
+                var platform = NormalizePlatform(request.TargetPlatform ?? InferPlatform(agent.OperatingSystem));
+                var architecture = NormalizeArchitecture(request.TargetArchitecture ?? manifest.Architecture ?? "amd64");
+                var artifactType = manifest.ArtifactType ?? ResolveDefaultArtifactTypeOrder(platform).Primary;
 
                 var build = await agentUpdateBuildRepository.GetCurrentAsync(
-                    NormalizePlatform(platform),
-                    NormalizeArchitecture(architecture),
+                    platform,
+                    architecture,
                     artifactType,
                     cancellationToken);
 
+                if (build is null)
+                {
+                    build = await agentUpdateBuildRepository.GetCurrentAsync(
+                        platform,
+                        architecture,
+                        GetAlternateArtifactType(artifactType),
+                        cancellationToken);
+                }
+
                 if (build is not null && !string.IsNullOrWhiteSpace(build.Version))
                 {
-                    var downloadUrl = BuildDirectStage2DownloadUrl();
+                    var downloadUrl = BuildDirectStage2DownloadUrl(build.Platform, build.Architecture, build.ArtifactType);
                     if (!string.IsNullOrWhiteSpace(downloadUrl))
                     {
                         action = "install";
@@ -580,8 +614,9 @@ public class AgentUpdateService(
             Payload = payload
         }, cancellationToken);
 
-        // Dispatch PSADT progress alert alongside the update command
-        if (request.ShowProgress && directInstallAttempted)
+        // Dispatch PSADT progress alert alongside the update command (Windows only)
+        var effectivePlatform = NormalizePlatform(request.TargetPlatform ?? manifest.Platform ?? InferPlatform(agent.OperatingSystem));
+        if (request.ShowProgress && directInstallAttempted && string.Equals(effectivePlatform, "windows", StringComparison.OrdinalIgnoreCase))
         {
             await DispatchUpdateProgressAlertAsync(agentId, version ?? "latest", updateCommand.Id, cancellationToken);
         }
@@ -669,16 +704,29 @@ public class AgentUpdateService(
         AgentUpdateManifestDto manifest,
         CancellationToken cancellationToken)
     {
-        var build = await agentUpdateBuildRepository.GetCurrentAsync(
-            NormalizePlatform(request.Platform ?? manifest.Platform),
-            NormalizeArchitecture(request.Architecture ?? manifest.Architecture),
-            request.ArtifactType ?? manifest.ArtifactType ?? AgentReleaseArtifactType.Installer,
+        var resolvedPlatform = NormalizePlatform(request.Platform ?? manifest.Platform);
+        var resolvedArchitecture = NormalizeArchitecture(request.Architecture ?? manifest.Architecture);
+        var preferredArtifactType = request.ArtifactType ?? manifest.ArtifactType;
+
+        var build = await GetCurrentBuildAsync(
+            resolvedPlatform,
+            resolvedArchitecture,
+            preferredArtifactType,
             cancellationToken);
+
+        if (build is null && !request.ArtifactType.HasValue && preferredArtifactType.HasValue)
+        {
+            build = await agentUpdateBuildRepository.GetCurrentAsync(
+                resolvedPlatform,
+                resolvedArchitecture,
+                GetAlternateArtifactType(preferredArtifactType.Value),
+                cancellationToken);
+        }
 
         if (build is null)
             return null;
 
-        var downloadUrl = BuildDirectStage2DownloadUrl();
+        var downloadUrl = BuildDirectStage2DownloadUrl(build.Platform, build.Architecture, build.ArtifactType);
 
         return new AgentUpdateRedirectPayload
         {
@@ -945,14 +993,35 @@ public class AgentUpdateService(
         return "A newer agent version is available for download.";
     }
 
-    private string BuildDirectStage2DownloadUrl()
+    private string BuildDirectStage2DownloadUrl(
+        string? platform = null,
+        string? architecture = null,
+        AgentReleaseArtifactType? artifactType = null)
     {
-        const string relativePath = "/api/v1/download/agent";
+        const string basePath = "/api/v1/download/agent";
+        var relativePath = basePath;
+        if (!string.IsNullOrWhiteSpace(platform) || !string.IsNullOrWhiteSpace(architecture) || artifactType.HasValue)
+        {
+            var queryParts = new List<string>(3);
+            if (!string.IsNullOrWhiteSpace(platform))
+                queryParts.Add($"platform={Uri.EscapeDataString(NormalizePlatform(platform))}");
+            if (!string.IsNullOrWhiteSpace(architecture))
+                queryParts.Add($"architecture={Uri.EscapeDataString(NormalizeArchitecture(architecture))}");
+            if (artifactType.HasValue)
+                queryParts.Add($"artifactType={Uri.EscapeDataString(artifactType.Value.ToString().ToLowerInvariant())}");
+            relativePath = $"{basePath}?{string.Join("&", queryParts)}";
+        }
 
         var publicApiScheme = configuration["AgentPackage:PublicApiScheme"]?.Trim();
         var publicApiServer = configuration["AgentPackage:PublicApiServer"]?.Trim().TrimEnd('/');
 
-        if (string.IsNullOrWhiteSpace(publicApiScheme) || string.IsNullOrWhiteSpace(publicApiServer))
+        if (string.IsNullOrWhiteSpace(publicApiServer))
+            return relativePath;
+
+        if (publicApiServer.Contains("://", StringComparison.Ordinal))
+            return $"{publicApiServer}{relativePath}";
+
+        if (string.IsNullOrWhiteSpace(publicApiScheme))
             return relativePath;
 
         return $"{publicApiScheme.ToLowerInvariant()}://{publicApiServer}{relativePath}";
@@ -1020,11 +1089,16 @@ public class AgentUpdateService(
     public async Task<int> CleanupInactiveBuildsAsync(int keepRecentCount = 3, CancellationToken cancellationToken = default)
     {
         var inactive = await agentUpdateBuildRepository.ListInactiveAsync(cancellationToken);
-        if (inactive.Count <= keepRecentCount)
+        // Mantém os keepRecentCount mais recentes por (Platform, Architecture, ArtifactType).
+        var toRemove = inactive
+            .GroupBy(b => (
+                Platform: NormalizePlatform(b.Platform),
+                Architecture: NormalizeArchitecture(b.Architecture),
+                b.ArtifactType))
+            .SelectMany(group => group.Skip(keepRecentCount))
+            .ToList();
+        if (toRemove.Count == 0)
             return 0;
-
-        // Mantém os keepRecentCount mais recentes; remove o resto.
-        var toRemove = inactive.Skip(keepRecentCount).ToList();
         var removed = 0;
 
         foreach (var build in toRemove)
@@ -1093,6 +1167,16 @@ public class AgentUpdateService(
         return $"agent-updates/{release.Channel}/{release.Version}/{platform}/{architecture}/{artifactType.ToString().ToLowerInvariant()}/{Guid.NewGuid():N}/{safeFileName}";
     }
 
+    private static (AgentReleaseArtifactType Primary, AgentReleaseArtifactType Fallback) ResolveDefaultArtifactTypeOrder(string normalizedPlatform)
+        => string.Equals(normalizedPlatform, "windows", StringComparison.OrdinalIgnoreCase)
+            ? (AgentReleaseArtifactType.Installer, AgentReleaseArtifactType.Portable)
+            : (AgentReleaseArtifactType.Portable, AgentReleaseArtifactType.Installer);
+
+    private static AgentReleaseArtifactType GetAlternateArtifactType(AgentReleaseArtifactType artifactType)
+        => artifactType == AgentReleaseArtifactType.Installer
+            ? AgentReleaseArtifactType.Portable
+            : AgentReleaseArtifactType.Installer;
+
     private static string NormalizeChannel(string? channel)
         => string.IsNullOrWhiteSpace(channel) ? "stable" : channel.Trim().ToLowerInvariant();
 
@@ -1108,7 +1192,21 @@ public class AgentUpdateService(
             return "windows";
 
         var normalized = operatingSystem.Trim().ToLowerInvariant();
-        if (normalized.Contains("linux", StringComparison.Ordinal))
+        if (normalized.Contains("windows", StringComparison.Ordinal))
+            return "windows";
+        if (normalized.Contains("linux", StringComparison.Ordinal) ||
+            normalized.Contains("ubuntu", StringComparison.Ordinal) ||
+            normalized.Contains("debian", StringComparison.Ordinal) ||
+            normalized.Contains("fedora", StringComparison.Ordinal) ||
+            normalized.Contains("centos", StringComparison.Ordinal) ||
+            normalized.Contains("rhel", StringComparison.Ordinal) ||
+            normalized.Contains("red hat", StringComparison.Ordinal) ||
+            normalized.Contains("rocky", StringComparison.Ordinal) ||
+            normalized.Contains("alma", StringComparison.Ordinal) ||
+            normalized.Contains("suse", StringComparison.Ordinal) ||
+            normalized.Contains("alpine", StringComparison.Ordinal) ||
+            normalized.Contains("arch", StringComparison.Ordinal) ||
+            normalized.Contains("oracle", StringComparison.Ordinal))
             return "linux";
         if (normalized.Contains("mac", StringComparison.Ordinal) || normalized.Contains("darwin", StringComparison.Ordinal))
             return "darwin";
