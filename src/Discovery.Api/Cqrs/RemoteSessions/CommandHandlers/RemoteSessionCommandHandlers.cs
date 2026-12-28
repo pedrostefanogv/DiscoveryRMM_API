@@ -338,7 +338,9 @@ public sealed class StartRemoteSessionCommandHandler(
                 initialGraceSeconds = livenessDto.InitialGraceSeconds
             },
             natsSubject,
-            shell = cmd.Shell ?? "powershell",
+            shell = !string.IsNullOrWhiteSpace(cmd.Shell)
+                ? (Discovery.Core.Helpers.AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem) && string.Equals(cmd.Shell, "powershell", StringComparison.OrdinalIgnoreCase) ? "bash" : cmd.Shell)
+                : (Discovery.Core.Helpers.AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem) ? "bash" : "powershell"),
             termCols = cmd.TermCols ?? 120,
             termRows = cmd.TermRows ?? 40,
             runAs = normalizedRunAs,
@@ -346,8 +348,8 @@ public sealed class StartRemoteSessionCommandHandler(
             runAsDomain = normalizedRunAs == "custom" && !string.IsNullOrWhiteSpace(cmd.RunAsDomain) ? cmd.RunAsDomain.Trim() : null,
             runAsPassword = normalizedRunAs == "custom" ? cmd.RunAsPassword : null,
             runAsElevate = normalizedRunAs == "custom" ? (cmd.RunAsElevate ?? true) : (bool?)null,
-            // Raiz do explorador de arquivos (opcional; agent usa C:\\ por padrão)
-            rootPath = cmd.RootPath ?? "C:\\",
+            // Raiz do explorador de arquivos (OS-aware: "/" para Linux, "C:\\" para Windows).
+            rootPath = ResolveDefaultRootPath(cmd.RootPath, agent.OperatingSystem),
             // Monitor para captura de tela (0 = primário). Opcional; agent usa 0 por padrão.
             monitorIndex = cmd.MonitorIndex ?? 0,
             // Propaga o modo pedido pelo cliente no start (default true quando omitido
@@ -787,6 +789,22 @@ public sealed class StartRemoteSessionCommandHandler(
         }
 
         return RemoteAccessWebRtcPolicy.Disabled();
+    }
+
+    internal static string ResolveDefaultRootPath(string? requestedRootPath, string? operatingSystem)
+    {
+        var isLinux = Discovery.Core.Helpers.AutomationOsGuard.IsLinuxOperatingSystem(operatingSystem);
+        var trimmed = requestedRootPath?.Trim();
+        if (isLinux)
+        {
+            if (string.IsNullOrWhiteSpace(trimmed) ||
+                (trimmed.Length >= 2 && trimmed[1] == ':' && char.IsAsciiLetter(trimmed[0])))
+            {
+                return "/";
+            }
+            return trimmed;
+        }
+        return string.IsNullOrWhiteSpace(trimmed) ? "C:\\" : trimmed;
     }
 
     internal static object? BuildBandwidthPayload(
