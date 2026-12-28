@@ -95,6 +95,23 @@ public interface IAgentPackageService
         bool forceRebuild = false,
         CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<LinuxBinaryArtifact>>(Array.Empty<LinuxBinaryArtifact>());
+
+    /// <summary>
+    /// Returns true when <c>AgentPackage:BuildLinuxDesktop</c> (or active profile override) is enabled.
+    /// Defaults to <c>true</c> on Linux hosts and <c>false</c> on Windows dev machines.
+    /// </summary>
+    bool IsLinuxDesktopBuildEnabled() => false;
+
+    /// <summary>
+    /// Compiles the native Linux Desktop (Wails v3 + Tray) binary with CGO enabled
+    /// for the server's native architecture (amd64 or arm64).
+    /// Returns empty when CGO/GTK/WebKit/AppIndicator headers are unavailable (fail-soft).
+    /// </summary>
+    Task<IReadOnlyList<LinuxBinaryArtifact>> BuildLinuxDesktopBinariesAsync(
+        string? projectPath = null,
+        bool forceRebuild = false,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<LinuxBinaryArtifact>>(Array.Empty<LinuxBinaryArtifact>());
 }
 
 public sealed record GenericInstallerArtifact(

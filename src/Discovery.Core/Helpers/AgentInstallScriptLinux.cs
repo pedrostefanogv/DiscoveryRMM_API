@@ -36,12 +36,15 @@ set -euo pipefail
 #   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --enrollment='<TOKEN>@<SERVER>'
 #   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --token='<DEPLOY_TOKEN>'
 #   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --auto-provisioning
+#   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --enrollment='<TOKEN>@<SERVER>' --with-desktop
 
 SERVER_URL='__SERVER_URL__'
 DEPLOY_TOKEN=""
 ENROLLMENT=""
 AUTO_PROVISIONING=0
+WITH_DESKTOP=0
 INSTALL_BIN="/usr/bin/discovery-agent"
+DESKTOP_BIN="/usr/bin/discovery-agent-desktop"
 CONFIG_DIR="/etc/discovery-rmm"
 DATA_DIR="/var/lib/discovery-rmm"
 SERVICE_FILE="/etc/systemd/system/discovery-agent.service"
@@ -74,6 +77,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --auto-provisioning)
       AUTO_PROVISIONING=1
+      ;;
+    --with-desktop)
+      WITH_DESKTOP=1
       ;;
     *)
       echo "[discovery] Aviso: argumento ignorado: $1" >&2
@@ -314,6 +320,88 @@ RBUNIT
 fi
 
 systemctl daemon-reload && systemctl enable discovery-agent && systemctl restart discovery-agent
+
+install_desktop_ui() {
+  local desktop_url="${SERVER_URL}/api/v1/download/agent?platform=linux&architecture=${ARCH}&artifact=desktop"
+  local desktop_sha_url="${SERVER_URL}/api/v1/download/agent/sha256?platform=linux&architecture=${ARCH}&artifact=desktop"
+  local desktop_tmp="${TMP_DIR}/discovery-agent-desktop-linux-${ARCH}"
+
+  echo "[discovery] Baixando interface Desktop (Wails v3) de ${desktop_url} ..."
+  if ! fetch_file "${desktop_url}" "${desktop_tmp}"; then
+    echo "[discovery] Aviso: binario Desktop nao disponivel no servidor para linux/${ARCH}; mantendo apenas o servico headless." >&2
+    return 0
+  fi
+
+  local d_expected_sha d_actual_sha d_header
+  d_expected_sha="$(fetch_text "${desktop_sha_url}" 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
+  if [[ ! "${d_expected_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "[discovery] Erro: SHA-256 esperado do binario Desktop ausente ou invalido (fail-closed). O servico headless discovery-agent ja esta instalado e em execucao." >&2
+    return 1
+  fi
+  d_actual_sha="$(sha256sum "${desktop_tmp}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+  if [[ "${d_expected_sha}" != "${d_actual_sha}" ]]; then
+    echo "[discovery] Erro: SHA-256 divergente para binario Desktop (esperado=${d_expected_sha}, obtido=${d_actual_sha}). O servico headless discovery-agent ja esta instalado e em execucao." >&2
+    return 1
+  fi
+
+  d_header="$(od -An -tx1 -N4 "${desktop_tmp}" | tr -d ' \n')"
+  if [[ "${d_header}" != "7f454c46" ]]; then
+    echo "[discovery] Erro: binario Desktop baixado nao eh um ELF valido (header=${d_header}). O servico headless discovery-agent ja esta instalado e em execucao." >&2
+    return 1
+  fi
+
+  install -m 0755 -o root -g root "${desktop_tmp}" "${DESKTOP_BIN}"
+  if command -v restorecon >/dev/null 2>&1; then
+    restorecon -F "${DESKTOP_BIN}" >/dev/null 2>&1 || true
+  fi
+
+  local desktop_icon="applications-system"
+  if [[ -f /usr/share/icons/hicolor/32x32/apps/discovery-agent.png ]]; then
+    desktop_icon="discovery-agent"
+  fi
+
+  mkdir -p /etc/xdg/autostart /usr/share/applications
+  cat > /etc/xdg/autostart/discovery-agent-desktop.desktop <<AUTOSTART
+[Desktop Entry]
+Type=Application
+Name=DiscoveryRMM Agent
+Exec=/usr/bin/discovery-agent-desktop --startup-minimized
+Icon=${desktop_icon}
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;KDE;XFCE;LXQt;LXDE;MATE;Cinnamon;Unity;
+AUTOSTART
+  chmod 0644 /etc/xdg/autostart/discovery-agent-desktop.desktop
+
+  cat > /usr/share/applications/discovery-agent.desktop <<APPENTRY
+[Desktop Entry]
+Type=Application
+Name=DiscoveryRMM
+Comment=Abrir o agente DiscoveryRMM
+Exec=/usr/bin/discovery-agent-desktop --open
+Icon=${desktop_icon}
+Terminal=false
+Categories=System;Utility;
+APPENTRY
+  chmod 0644 /usr/share/applications/discovery-agent.desktop
+
+  if [[ "${desktop_icon}" == "discovery-agent" ]] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+  fi
+
+  echo "[discovery] Interface Desktop instalada em ${DESKTOP_BIN} (SHA-256: ${d_actual_sha})."
+}
+
+if [[ "${WITH_DESKTOP}" -eq 1 ]]; then
+  install_desktop_ui
+elif [[ -d /usr/share/xsessions || -d /usr/share/wayland-sessions ]] || \
+     systemctl list-unit-files --no-legend display-manager.service gdm.service gdm3.service lightdm.service sddm.service 2>/dev/null | grep -q .; then
+  echo "[discovery] Nota: ambiente grafico detectado. Para instalar o tray icon e a UI Desktop, execute novamente com --with-desktop."
+fi
 
 echo "[discovery] Instalacao concluida. Status:"
 systemctl --no-pager --full status discovery-agent || true

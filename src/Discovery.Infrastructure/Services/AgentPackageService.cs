@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
@@ -87,9 +88,13 @@ public class AgentPackageService : IAgentPackageService
         var serviceBinaryPath = GetServiceBinaryPath();
         var serviceSourceExists = Directory.Exists(Path.Combine(projectPath, "src", "cmd", "discovery-service"));
         var linuxBuildEnabled = IsLinuxBuildEnabled() && serviceSourceExists;
+        if (forceRebuild)
+            ClearLinuxDesktopDepsCooldown();
+        var linuxDesktopBuildEnabled = IsLinuxDesktopBuildEnabled() && !IsLinuxDesktopDepsCooldownActive();
         if (!forceRebuild
             && AreBaseBinariesUpToDate(projectPath, binaryPath, serviceBinaryPath, serviceSourceExists)
-            && (!linuxBuildEnabled || AreLinuxBinariesUpToDate(projectPath)))
+            && (!linuxBuildEnabled || AreLinuxBinariesUpToDate(projectPath))
+            && (!linuxDesktopBuildEnabled || AreLinuxDesktopBinariesUpToDate(projectPath)))
             return;
 
         _logger.LogInformation(
@@ -105,7 +110,8 @@ public class AgentPackageService : IAgentPackageService
             var upToDate = AreBaseBinariesUpToDate(projectPath, binaryPath, serviceBinaryPath, serviceSourceExists);
             var needBaseBuild = forceRebuild || !upToDate;
             var needLinuxBuild = linuxBuildEnabled && (forceRebuild || !AreLinuxBinariesUpToDate(projectPath));
-            if (!needBaseBuild && !needLinuxBuild)
+            var needLinuxDesktopBuild = linuxDesktopBuildEnabled && (forceRebuild || !AreLinuxDesktopBinariesUpToDate(projectPath));
+            if (!needBaseBuild && !needLinuxBuild && !needLinuxDesktopBuild)
                 return;
 
             if (needBaseBuild)
@@ -170,6 +176,24 @@ public class AgentPackageService : IAgentPackageService
                     _logger.LogWarning(
                         ex,
                         "Optional Linux headless binary build failed (AgentPackage:BuildLinux=true); continuing without regressing Windows build.");
+                }
+            }
+
+            if (needLinuxDesktopBuild)
+            {
+                try
+                {
+                    await BuildLinuxDesktopBinariesAsync(projectPath, forceRebuild, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Optional Linux Desktop (Wails v3) binary build failed (AgentPackage:BuildLinuxDesktop=true); continuing without regressing Windows or Linux headless builds.");
                 }
             }
         }
@@ -404,6 +428,334 @@ public class AgentPackageService : IAgentPackageService
         }
 
         return artifacts;
+    }
+
+    private static readonly string[] LinuxDesktopPkgConfigPackages =
+    [
+        "gtk+-3.0",
+        "webkit2gtk-4.1",
+        "ayatana-appindicator3-0.1"
+    ];
+
+    private static readonly TimeSpan MissingLinuxDesktopDepsCooldown = TimeSpan.FromMinutes(5);
+    private static readonly object LinuxDesktopDepsCacheLock = new();
+    private static DateTimeOffset? _missingLinuxDesktopDepsUntil;
+
+    internal static bool IsLinuxDesktopDepsCooldownActive()
+    {
+        lock (LinuxDesktopDepsCacheLock)
+        {
+            if (_missingLinuxDesktopDepsUntil is null)
+                return false;
+
+            if (DateTimeOffset.UtcNow >= _missingLinuxDesktopDepsUntil.Value)
+            {
+                _missingLinuxDesktopDepsUntil = null;
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    internal static void ClearLinuxDesktopDepsCooldown()
+    {
+        lock (LinuxDesktopDepsCacheLock)
+        {
+            _missingLinuxDesktopDepsUntil = null;
+        }
+    }
+
+    internal static void SetLinuxDesktopDepsCooldown()
+    {
+        lock (LinuxDesktopDepsCacheLock)
+        {
+            _missingLinuxDesktopDepsUntil = DateTimeOffset.UtcNow + MissingLinuxDesktopDepsCooldown;
+        }
+    }
+
+    /// <summary>
+    /// Returns true by default on Linux hosts so servers automatically compile the
+    /// native Linux Desktop (Wails v3 + Tray) binary alongside headless artifacts.
+    /// Defaults to <c>false</c> on Windows dev machines unless explicitly enabled via
+    /// <c>AgentPackage:BuildLinuxDesktop</c> (or profile override).
+    /// </summary>
+    public bool IsLinuxDesktopBuildEnabled()
+    {
+        var raw = GetAgentPackageSetting("BuildLinuxDesktop");
+        if (string.IsNullOrWhiteSpace(raw))
+            return OperatingSystem.IsLinux();
+        return bool.TryParse(raw.Trim(), out var enabled) ? enabled : OperatingSystem.IsLinux();
+    }
+
+    public static string? ResolveNativeLinuxArchitecture()
+        => RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.X64 => "amd64",
+            Architecture.Arm64 => "arm64",
+            _ => null
+        };
+
+    public string GetLinuxDesktopBinaryOutputPath(string architecture, string? projectPath = null)
+    {
+        var normalizedArch = architecture.Trim().ToLowerInvariant();
+        if (!SupportedLinuxArchitectures.Contains(normalizedArch))
+            throw new ArgumentException($"Unsupported Linux architecture: {architecture}", nameof(architecture));
+
+        var resolvedProjectPath = projectPath
+            ?? GetAgentPackageSetting("DiscoveryProjectPath")
+            ?? (OperatingSystem.IsWindows() ? @"C:\Projetos\Discovery" : "/opt/discovery-agent-src");
+        var outDir = GetAgentPackageSetting("OutputDirectory") ?? Path.Combine(resolvedProjectPath, "src", "build", "bin");
+        return Path.Combine(outDir, $"discovery-agent-desktop-linux-{normalizedArch}");
+    }
+
+    public static (string[] Arguments, Dictionary<string, string> Environment) BuildLinuxDesktopGoCommand(
+        string outputPath,
+        string architecture,
+        string version,
+        string? gitCommit)
+    {
+        var normalizedArch = architecture.Trim().ToLowerInvariant();
+        if (!SupportedLinuxArchitectures.Contains(normalizedArch))
+            throw new ArgumentException($"Unsupported Linux architecture: {architecture}", nameof(architecture));
+
+        var safeVersion = string.IsNullOrWhiteSpace(version) ? "1.0.0" : version.Trim();
+        var ldflags = $"-w -s -X discovery/app/core/buildinfo.Version={safeVersion}";
+        if (!string.IsNullOrWhiteSpace(gitCommit) && !string.Equals(gitCommit, "unknown", StringComparison.OrdinalIgnoreCase))
+            ldflags += $" -X discovery/app/core/buildinfo.Commit={gitCommit.Trim()}";
+
+        var arguments = new[]
+        {
+            "build",
+            "-trimpath",
+            "-buildvcs=false",
+            "-tags", "wailsui,desktop,production",
+            "-ldflags", ldflags,
+            "-o", outputPath,
+            "."
+        };
+
+        var environment = new Dictionary<string, string>
+        {
+            ["GOFLAGS"] = "-buildvcs=false",
+            ["CGO_ENABLED"] = "1",
+            ["GOOS"] = "linux",
+            ["GOARCH"] = normalizedArch
+        };
+
+        return (arguments, environment);
+    }
+
+    private bool AreLinuxDesktopBinariesUpToDate(string projectPath)
+    {
+        var nativeArch = ResolveNativeLinuxArchitecture();
+        if (nativeArch is null)
+            return true;
+
+        var gitCommit = ResolveAgentGitCommit(projectPath);
+        var outputPath = GetLinuxDesktopBinaryOutputPath(nativeArch, projectPath);
+        if (!File.Exists(outputPath))
+            return false;
+
+        return IsCommitSidecarMatching(GetBinaryCommitSidecarPath(outputPath), gitCommit);
+    }
+
+    /// <summary>
+    /// Compiles the native Linux Desktop (Wails v3 + Tray) binary with CGO enabled
+    /// for the server's native architecture (amd64 or arm64).
+    /// Reuses the already-built <c>frontend/dist</c>, version, and commit without
+    /// running <c>npm run build</c> a second time. Fails soft with a warning when
+    /// <c>pkg-config</c> or GTK/WebKit/AppIndicator development headers are missing.
+    /// </summary>
+    public async Task<IReadOnlyList<LinuxBinaryArtifact>> BuildLinuxDesktopBinariesAsync(
+        string? projectPath = null,
+        bool forceRebuild = false,
+        CancellationToken cancellationToken = default)
+    {
+        var resolvedProjectPath = projectPath
+            ?? GetAgentPackageSetting("DiscoveryProjectPath")
+            ?? (OperatingSystem.IsWindows() ? @"C:\Projetos\Discovery" : "/opt/discovery-agent-src");
+
+        if (!Directory.Exists(resolvedProjectPath))
+            throw new InvalidOperationException($"Discovery project path does not exist: {resolvedProjectPath}");
+
+        var nativeArch = ResolveNativeLinuxArchitecture();
+        if (nativeArch is null)
+        {
+            _logger.LogWarning(
+                "Unsupported native architecture ({Arch}) for Linux Desktop build; skipping.",
+                RuntimeInformation.ProcessArchitecture);
+            return Array.Empty<LinuxBinaryArtifact>();
+        }
+
+        var moduleRoot = Path.Combine(resolvedProjectPath, "src");
+        if (!File.Exists(Path.Combine(moduleRoot, "go.mod")))
+            moduleRoot = resolvedProjectPath;
+
+        var frontendDistDir = Path.Combine(moduleRoot, "frontend", "dist");
+        if (!Directory.Exists(frontendDistDir) || !Directory.EnumerateFileSystemEntries(frontendDistDir).Any())
+        {
+            _logger.LogWarning(
+                "Skipping Linux Desktop (Wails v3) build: frontend/dist is missing or empty at {FrontendDistDir}. " +
+                "Build the frontend assets before compiling discovery-agent-desktop.",
+                frontendDistDir);
+            return Array.Empty<LinuxBinaryArtifact>();
+        }
+
+        if (forceRebuild)
+        {
+            ClearLinuxDesktopDepsCooldown();
+        }
+        else if (IsLinuxDesktopDepsCooldownActive())
+        {
+            _logger.LogDebug(
+                "Skipping Linux Desktop (Wails v3) build: missing pkg-config deps cooldown is active.");
+            return Array.Empty<LinuxBinaryArtifact>();
+        }
+
+        var missingDeps = await FindMissingPkgConfigPackagesAsync(LinuxDesktopPkgConfigPackages, cancellationToken);
+        if (missingDeps.Count > 0)
+        {
+            SetLinuxDesktopDepsCooldown();
+            _logger.LogWarning(
+                "Skipping Linux Desktop (Wails v3) build: missing pkg-config or native libraries ({MissingDeps}). " +
+                "Install pkg-config, libgtk-3-dev, libwebkit2gtk-4.1-dev, and libayatana-appindicator3-dev on Debian/Ubuntu " +
+                "(or RPM equivalents) to enable desktop builds.",
+                string.Join(", ", missingDeps));
+            return Array.Empty<LinuxBinaryArtifact>();
+        }
+
+        ClearLinuxDesktopDepsCooldown();
+
+        var agentVersion = DetectAgentVersion(resolvedProjectPath);
+        if (string.IsNullOrWhiteSpace(agentVersion))
+            agentVersion = "1.0.0";
+
+        var gitCommit = ResolveAgentGitCommit(resolvedProjectPath);
+        var cacheEnv = await TryBuildGoCacheEnvironmentAsync(resolvedProjectPath, cancellationToken);
+
+        var outputPath = GetLinuxDesktopBinaryOutputPath(nativeArch, resolvedProjectPath);
+        var fileName = Path.GetFileName(outputPath);
+        var sidecarPath = GetBinaryCommitSidecarPath(outputPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+
+        var upToDate = !forceRebuild
+            && File.Exists(outputPath)
+            && IsCommitSidecarMatching(sidecarPath, gitCommit);
+
+        if (!upToDate)
+        {
+            if (File.Exists(outputPath))
+                File.Delete(outputPath);
+
+            var (args, env) = BuildLinuxDesktopGoCommand(outputPath, nativeArch, agentVersion, gitCommit);
+            if (cacheEnv is not null)
+            {
+                foreach (var (key, value) in cacheEnv)
+                    env[key] = value;
+            }
+
+            _logger.LogInformation(
+                "Building Linux Desktop (Wails v3) agent binary: arch={Arch}, output={Output}, version={Version}, commit={Commit}",
+                nativeArch,
+                outputPath,
+                agentVersion,
+                string.IsNullOrWhiteSpace(gitCommit) ? "unknown" : gitCommit);
+
+            await RunProcessAsync(
+                fileName: "go",
+                workingDirectory: moduleRoot,
+                arguments: args,
+                extraEnvironment: env,
+                cancellationToken: cancellationToken);
+
+            if (!File.Exists(outputPath))
+                throw new FileNotFoundException($"Linux Desktop build finished but binary was not found: {outputPath}", outputPath);
+
+            if (!string.IsNullOrWhiteSpace(gitCommit) && !string.Equals(gitCommit, "unknown", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await File.WriteAllTextAsync(sidecarPath, gitCommit, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to write Linux Desktop binary commit sidecar at {SidecarPath}.", sidecarPath);
+                }
+            }
+        }
+
+        string sha256;
+        await using (var stream = File.OpenRead(outputPath))
+        {
+            sha256 = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken));
+        }
+
+        try
+        {
+            await File.WriteAllTextAsync(outputPath + ".sha256", $"{sha256}  {fileName}\n", cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to write SHA-256 sidecar for {OutputPath}.", outputPath);
+        }
+
+        return
+        [
+            new LinuxBinaryArtifact(
+                nativeArch,
+                outputPath,
+                fileName,
+                agentVersion,
+                string.IsNullOrWhiteSpace(gitCommit) ? "unknown" : gitCommit,
+                sha256)
+        ];
+    }
+
+    private static async Task<List<string>> FindMissingPkgConfigPackagesAsync(
+        IReadOnlyList<string> packages,
+        CancellationToken cancellationToken)
+    {
+        var missing = new List<string>();
+        foreach (var pkg in packages)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "pkg-config",
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("--exists");
+                psi.ArgumentList.Add(pkg);
+
+                using var proc = Process.Start(psi);
+                if (proc is null)
+                {
+                    missing.Add(pkg);
+                    continue;
+                }
+
+                await proc.WaitForExitAsync(cancellationToken);
+                if (proc.ExitCode != 0)
+                    missing.Add(pkg);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // pkg-config not installed or not executable.
+                return ["pkg-config", .. packages];
+            }
+        }
+
+        return missing;
     }
 
     private bool IsCommitSidecarMatching(string sidecarPath, string? currentCommit)

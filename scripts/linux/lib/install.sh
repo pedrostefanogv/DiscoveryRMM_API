@@ -394,6 +394,56 @@ ensure_wails3_apt_deps() {
     warn "Falha ao instalar deps de build do wails; o go install do wails pode falhar"
 }
 
+# Instala (best-effort) as dependencias nativas para compilar o binario
+# discovery-agent-desktop (Wails v3 + GTK3 + WebKitGTK 4.1 + Ayatana AppIndicator)
+# diretamente no servidor Linux. Falha aqui nunca bloqueia o update do servidor.
+ensure_linux_desktop_build_deps() {
+  if command -v apt-get >/dev/null 2>&1; then
+    local -a deps=(pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev)
+    local -a missing=()
+    local pkg
+    for pkg in "${deps[@]}"; do
+      if ! is_pkg_installed "$pkg"; then
+        missing+=("$pkg")
+      fi
+    done
+
+    if (( ${#missing[@]} == 0 )); then
+      return 0
+    fi
+
+    log "Instalando dependencias do build Linux Desktop via apt (best-effort): ${missing[*]}"
+    apt_update_once || sudo apt-get update -y || true
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}" || \
+      warn "Falha ao instalar dependencias do build Linux Desktop (nao-bloqueante)."
+    return 0
+  fi
+
+  if command -v dnf >/dev/null 2>&1; then
+    log "Instalando dependencias do build Linux Desktop via dnf (best-effort)..."
+    local -a rpm_deps=(pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel libayatana-appindicator-gtk3-devel)
+    local pkg
+    for pkg in "${rpm_deps[@]}"; do
+      sudo dnf install -y "$pkg" || \
+        warn "Falha ao instalar ${pkg} via dnf (nao-bloqueante; verifique EPEL se aplicavel)."
+    done
+    return 0
+  fi
+
+  if command -v yum >/dev/null 2>&1; then
+    log "Instalando dependencias do build Linux Desktop via yum (best-effort)..."
+    local -a rpm_deps=(pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel libayatana-appindicator-gtk3-devel)
+    local pkg
+    for pkg in "${rpm_deps[@]}"; do
+      sudo yum install -y "$pkg" || \
+        warn "Falha ao instalar ${pkg} via yum (nao-bloqueante; verifique EPEL se aplicavel)."
+    done
+    return 0
+  fi
+
+  warn "Gerenciador de pacotes nao reconhecido; garanta pkg-config, GTK3, WebKitGTK 4.1 e AppIndicator para compilar discovery-agent-desktop."
+}
+
 # Resolve versao/major do Wails a partir do go.mod LOCAL do agent (pos-pull).
 # Preenche: WAILS_MAJOR (2|3), WAILS_VERSION, WAILS_BIN (wails|wails3), WAILS_PKG.
 #

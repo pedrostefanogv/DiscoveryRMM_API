@@ -141,6 +141,7 @@ update_agent() {
   # Revalida o CLI do Wails a partir do go.mod atualizado do agent (v2<->v3 e
   # upgrade/downgrade de versao beta).
   ensure_wails_toolchain
+  ensure_linux_desktop_build_deps
   # Nao-bloqueante: falha ao disparar o rebuild do agent nao deve abortar o update.
   _trigger_agent_rebuild_via_api || warn "Falha ao disparar rebuild do agent (nao-bloqueante)"
 }
@@ -288,6 +289,22 @@ _trigger_agent_rebuild_via_api() {
             warn "Build Linux nao disponivel para platform=linux/${linux_arch} apos rebuild."
           fi
         done
+        local native_linux_arch="" desktop_body="" desktop_ver="" desktop_commit="" desktop_sha=""
+        case "$(uname -m)" in
+          x86_64|amd64) native_linux_arch="amd64" ;;
+          aarch64|arm64) native_linux_arch="arm64" ;;
+        esac
+        if [[ -n "$native_linux_arch" ]]; then
+          desktop_body="$(curl -fsS --max-time 10 --connect-timeout 5 "${api_base_url}/api/v1/download/agent/version?platform=linux&architecture=${native_linux_arch}&artifact=desktop" 2>/dev/null || true)"
+          if [[ -n "$desktop_body" ]]; then
+            desktop_ver="$(_json_field "$desktop_body" "version")"
+            desktop_commit="$(_json_field "$desktop_body" "commitHash")"
+            desktop_sha="$(_json_field "$desktop_body" "sha256")"
+            log "Build Linux Desktop publicado: platform=linux/${native_linux_arch} (desktop), version=${desktop_ver:-?}, commit=${desktop_commit:-?}, sha256=${desktop_sha:0:12}"
+          else
+            warn "Build Linux Desktop nao disponivel para platform=linux/${native_linux_arch} (desktop) apos rebuild."
+          fi
+        fi
         return 0
         ;;
       Failed)
@@ -323,6 +340,7 @@ update_all_components() {
 
   # Revalida o CLI do Wails a partir do go.mod atualizado do agent antes do rebuild.
   ensure_wails_toolchain
+  ensure_linux_desktop_build_deps
   publish_api
   update_remote_access_environment_file || warn "Falha ao atualizar variaveis RemoteAccess (nao-bloqueante)"
   update_turnstile_environment_file || warn "Falha ao atualizar variaveis do Cloudflare Turnstile (nao-bloqueante)"

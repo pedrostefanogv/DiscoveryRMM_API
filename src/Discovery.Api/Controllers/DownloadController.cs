@@ -44,13 +44,17 @@ public class DownloadController : ControllerBase
         [FromQuery] string? platform = null,
         [FromQuery] string? architecture = null,
         [FromQuery] AgentReleaseArtifactType? artifactType = null,
+        [FromQuery] string? artifact = null,
         CancellationToken ct = default)
     {
-        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, artifactType, ct);
+        if (!TryResolveArtifactType(artifactType, artifact, out var resolvedArtifactType))
+            return BadRequest(new { message = $"Invalid artifact type: {artifact}" });
+
+        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, resolvedArtifactType, ct);
 
         if (localPath is null || !System.IO.File.Exists(localPath))
         {
-            _logger.LogWarning("Stage2 download requested but no current build found (platform={Platform}, arch={Architecture}, artifactType={ArtifactType})", platform, architecture, artifactType);
+            _logger.LogWarning("Stage2 download requested but no current build found (platform={Platform}, arch={Architecture}, artifactType={ArtifactType})", platform, architecture, resolvedArtifactType);
             return NotFound(new { message = "No active agent build available." });
         }
 
@@ -64,7 +68,7 @@ public class DownloadController : ControllerBase
             LogType.Agent,
             LogSource.Api,
             "deploy.installer.stage2_download",
-            new { fileName, fileSize, platform, architecture, artifactType },
+            new { fileName, fileSize, platform, architecture, artifactType = resolvedArtifactType },
             cancellationToken: ct);
 
         return PhysicalFile(localPath, contentType, fileName, enableRangeProcessing: true);
@@ -113,9 +117,13 @@ public class DownloadController : ControllerBase
         [FromQuery] string? platform = null,
         [FromQuery] string? architecture = null,
         [FromQuery] AgentReleaseArtifactType? artifactType = null,
+        [FromQuery] string? artifact = null,
         CancellationToken ct = default)
     {
-        var build = await _agentUpdateService.GetCurrentBuildAsync(platform, architecture, artifactType, ct);
+        if (!TryResolveArtifactType(artifactType, artifact, out var resolvedArtifactType))
+            return BadRequest(new { message = $"Invalid artifact type: {artifact}" });
+
+        var build = await _agentUpdateService.GetCurrentBuildAsync(platform, architecture, resolvedArtifactType, ct);
         if (build is null)
             return NotFound(new { message = "No active agent build available." });
 
@@ -134,15 +142,19 @@ public class DownloadController : ControllerBase
         [FromQuery] string? platform = null,
         [FromQuery] string? architecture = null,
         [FromQuery] AgentReleaseArtifactType? artifactType = null,
+        [FromQuery] string? artifact = null,
         CancellationToken ct = default)
     {
-        var build = await _agentUpdateService.GetCurrentBuildAsync(platform, architecture, artifactType, ct);
+        if (!TryResolveArtifactType(artifactType, artifact, out var resolvedArtifactType))
+            return BadRequest(new { message = $"Invalid artifact type: {artifact}" });
+
+        var build = await _agentUpdateService.GetCurrentBuildAsync(platform, architecture, resolvedArtifactType, ct);
         if (build is not null && !string.IsNullOrWhiteSpace(build.Sha256))
         {
             return Content(build.Sha256.Trim().ToLowerInvariant(), "text/plain");
         }
 
-        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, artifactType, ct);
+        var localPath = await _agentUpdateService.GetCurrentBuildLocalPathAsync(platform, architecture, resolvedArtifactType, ct);
 
         if (localPath is null || !System.IO.File.Exists(localPath))
         {
@@ -154,6 +166,47 @@ public class DownloadController : ControllerBase
         _logger.LogInformation("SHA256 served for {FileName}: {Hash}", Path.GetFileName(localPath), hash);
 
         return Content(hash, "text/plain");
+    }
+
+    public static bool TryResolveArtifactType(
+        AgentReleaseArtifactType? artifactType,
+        string? artifact,
+        out AgentReleaseArtifactType? resolved)
+    {
+        if (artifactType.HasValue)
+        {
+            if (Enum.IsDefined(artifactType.Value))
+            {
+                resolved = artifactType;
+                return true;
+            }
+
+            resolved = null;
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(artifact))
+        {
+            resolved = null;
+            return true;
+        }
+
+        var trimmed = artifact.Trim();
+        if (long.TryParse(trimmed, out _))
+        {
+            resolved = null;
+            return false;
+        }
+
+        if (Enum.TryParse<AgentReleaseArtifactType>(trimmed, ignoreCase: true, out var parsed)
+            && Enum.IsDefined(parsed))
+        {
+            resolved = parsed;
+            return true;
+        }
+
+        resolved = null;
+        return false;
     }
 
     private static async Task<string> ComputeSha256Async(string filePath, CancellationToken ct)

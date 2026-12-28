@@ -157,6 +157,56 @@ public sealed class RebuildAgentCommandHandler(
             }
         }
 
+        if (agentPackageService.IsLinuxDesktopBuildEnabled())
+        {
+            try
+            {
+                var desktopArtifacts = await agentPackageService.BuildLinuxDesktopBinariesAsync(
+                    projectPath: null,
+                    forceRebuild: false,
+                    cancellationToken: ct);
+
+                foreach (var artifact in desktopArtifacts)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    if (!File.Exists(artifact.OutputPath))
+                        continue;
+
+                    await using var desktopStream = File.OpenRead(artifact.OutputPath);
+                    var desktopVersion = (!string.IsNullOrWhiteSpace(artifact.Version)
+                        && !string.Equals(artifact.Version, "unknown", StringComparison.OrdinalIgnoreCase))
+                        ? artifact.Version
+                        : version;
+                    var desktopCommit = (!string.IsNullOrWhiteSpace(artifact.CommitHash)
+                        && !string.Equals(artifact.CommitHash, "unknown", StringComparison.OrdinalIgnoreCase))
+                        ? artifact.CommitHash
+                        : build.CommitHash;
+
+                    var desktopBuild = await agentUpdateService.RefreshCurrentBuildAsync(
+                        version: desktopVersion,
+                        platform: "linux",
+                        architecture: artifact.Architecture,
+                        artifactType: AgentReleaseArtifactType.Desktop,
+                        fileName: artifact.FileName,
+                        contentType: "application/octet-stream",
+                        content: desktopStream,
+                        signatureThumbprint: null,
+                        commitHash: desktopCommit,
+                        actor: cmd.Actor ?? "api-rebuild",
+                        cancellationToken: ct);
+
+                    logger.LogInformation(
+                        "Agent rebuild published Linux Desktop build. BuildId={BuildId}, Arch={Arch}, Version={Version}, CommitHash={CommitHash}, File={FileName}, Size={SizeBytes}",
+                        desktopBuild.Id, artifact.Architecture, desktopBuild.Version, desktopBuild.CommitHash, desktopBuild.FileName, desktopBuild.SizeBytes);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Agent rebuild: falha ao publicar artefato Linux Desktop (Windows e Linux headless preservados).");
+            }
+        }
+
         await syncInvalidationPublisher.PublishGlobalAsync(
             SyncResourceType.AgentUpdate,
             "agent-build-rebuilt",

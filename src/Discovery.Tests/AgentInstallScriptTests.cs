@@ -254,6 +254,31 @@ public class AgentInstallScriptTests
         });
     }
 
+    [Test]
+    public void BuildLinux_IncludesWithDesktopFlagAndDesktopEntries()
+    {
+        var script = AgentInstallScriptLinux.Build(ServerUrl);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(script, Does.Contain("--with-desktop)"));
+            Assert.That(script, Does.Contain("artifact=desktop"));
+            Assert.That(script, Does.Contain("/usr/bin/discovery-agent-desktop"));
+            Assert.That(script, Does.Contain("/etc/xdg/autostart/discovery-agent-desktop.desktop"));
+            Assert.That(script, Does.Contain("Exec=/usr/bin/discovery-agent-desktop --startup-minimized"));
+            Assert.That(script, Does.Contain("/usr/share/applications/discovery-agent.desktop"));
+            Assert.That(script, Does.Contain("Exec=/usr/bin/discovery-agent-desktop --open"));
+            Assert.That(script, Does.Not.Contain("/usr/share/icons/hicolor/128x128/apps"));
+            Assert.That(script, Does.Contain("if [[ -f /usr/share/icons/hicolor/32x32/apps/discovery-agent.png ]]"));
+            Assert.That(script, Does.Contain("desktop_icon=\"applications-system\""));
+            Assert.That(script, Does.Contain("Icon=${desktop_icon}"));
+            Assert.That(script, Does.Contain("O servico headless discovery-agent ja esta instalado e em execucao."));
+            Assert.That(script, Does.Contain("gtk-update-icon-cache"));
+            Assert.That(script, Does.Contain("update-desktop-database"));
+            Assert.That(script, Does.Not.Contain("\r\n"));
+        });
+    }
+
     private static string AgentInstallScriptSourcePath([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
         => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Discovery.Core", "Helpers", "AgentInstallScript.cs"));
 }
