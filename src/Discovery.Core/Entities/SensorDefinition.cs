@@ -20,6 +20,7 @@ public class SensorDefinition
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public SensorType SensorType { get; set; } = SensorType.Script;
+    public SensorTargetOs TargetOs { get; set; } = SensorTargetOs.All;
 
     // ── Escopo ────────────────────────────────────────────────────────────
     public AppApprovalScopeType ScopeType { get; set; } = AppApprovalScopeType.Agent;
@@ -49,6 +50,8 @@ public class SensorDefinition
 
     // ── Script ────────────────────────────────────────────────────────────
     public Guid? ScriptId { get; set; }
+    public Guid? LinuxScriptId { get; set; }
+    public AutomationScriptDefinition? LinuxScript { get; set; }
 
     // ── Canais e extratores (Script) ─────────────────────────────────────
     /// <summary>Canais declarados (JSON array) — ver SensorChannelDefinition.</summary>

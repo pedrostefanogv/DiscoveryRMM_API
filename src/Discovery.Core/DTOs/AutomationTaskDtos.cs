@@ -148,6 +148,7 @@ public class AutomationTaskTargetPreviewPageDto
     public IReadOnlyList<AutomationTaskTargetPreviewItemDto> Items { get; set; } = [];
     public int Count { get; set; }
     public int Total { get; set; }
+    public int SkippedIncompatibleOsCount { get; set; }
     public int Limit { get; set; }
     public int Offset { get; set; }
 }

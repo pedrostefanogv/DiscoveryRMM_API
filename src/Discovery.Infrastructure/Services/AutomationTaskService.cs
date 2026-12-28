@@ -540,9 +540,28 @@ public class AutomationTaskService : IAutomationTaskService
                     .OrderBy(label => label)
                     .ToList() as IReadOnlyList<string>);
 
-        var applicable = candidates
+        AutomationScriptType? scriptType = null;
+        if (task.ActionType == AutomationTaskActionType.RunScript && task.ScriptId.HasValue)
+        {
+            var script = await _scriptRepository.GetByIdIncludingDeletedAsync(task.ScriptId.Value);
+            scriptType = script?.ScriptType;
+        }
+
+        var tagMatched = candidates
             .Where(agent => MatchesTagFilters(includeTags, excludeTags, labelsByAgent.TryGetValue(agent.Id, out var agentTags) ? agentTags : []))
             .ToList();
+
+        var applicable = new List<Agent>(tagMatched.Count);
+        var skippedIncompatibleOsCount = 0;
+        foreach (var agent in tagMatched)
+        {
+            var (compatible, _) = AutomationOsGuard.EvaluateTask(
+                task.ActionType, scriptType, task.InstallationType, agent.OperatingSystem);
+            if (compatible)
+                applicable.Add(agent);
+            else
+                skippedIncompatibleOsCount++;
+        }
 
         var page = applicable
             .Skip(safeOffset)
@@ -570,6 +589,7 @@ public class AutomationTaskService : IAutomationTaskService
             Items = page,
             Count = page.Count,
             Total = applicable.Count,
+            SkippedIncompatibleOsCount = skippedIncompatibleOsCount,
             Limit = safeLimit,
             Offset = safeOffset
         };
@@ -941,6 +961,10 @@ public class AutomationTaskService : IAutomationTaskService
         DiscoveryDbContext db,
         CancellationToken ct)
     {
+        // Campanhas P2P de pacotes Windows (Winget/Chocolatey/Custom) não se aplicam a Linux.
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return;
+
         var campaigns = await db.P2pPreloadCampaigns
             .AsNoTracking()
             .Where(c => c.Status == "active"

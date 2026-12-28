@@ -3,6 +3,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AgentAuth.Misc;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Mediator;
 
@@ -52,6 +53,20 @@ public sealed class GetAppStoreEffectiveHandler(
         var agent = await agentRepo.GetByIdAsync(q.AgentId);
         if (agent is null)
             return Result<object>.Failure(Error.NotFound("Agent not found."));
+
+        // Loja de apps (Winget/Chocolatey/Custom Windows) é exclusiva de Windows.
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<object>.Success(new
+            {
+                enabled = false,
+                policy = Core.Enums.AppStorePolicyType.Disabled.ToString(),
+                installationType = q.InstallationType,
+                count = 0,
+                pageSize = 0,
+                hasMore = false,
+                nextCursor = "",
+                items = Array.Empty<object>()
+            });
 
         var site = await siteRepo.GetByIdAsync(agent.SiteId);
         var serverConfig = await configService.GetServerConfigAsync();

@@ -1,6 +1,7 @@
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -13,8 +14,7 @@ namespace Discovery.Infrastructure.Services;
 /// </summary>
 public sealed class SensorReadService(
     DiscoveryDbContext db,
-    ISensorDefinitionService definitionService,
-    ISensorSyncService syncService) : ISensorReadService
+    ISensorDefinitionService definitionService) : ISensorReadService
 {
     public async Task<AgentSensorsPayloadDto?> GetForAgentAsync(Guid agentId, CancellationToken cancellationToken = default)
     {
@@ -23,7 +23,6 @@ public sealed class SensorReadService(
 
         var settings = await SensorSettingsStore.LoadAsync(db, cancellationToken);
         var applicable = await definitionService.ResolveApplicableAsync(agentId, cancellationToken);
-        var fingerprint = await syncService.GetFingerprintAsync(agentId, cancellationToken);
         var definitionsById = applicable.ToDictionary(d => d.Id);
 
         var sensorIds = definitionsById.Keys.ToList();
@@ -35,7 +34,16 @@ public sealed class SensorReadService(
                 .ToListAsync(cancellationToken);
         }
 
-        var scriptNames = await LoadScriptNamesAsync(applicable, cancellationToken);
+        var scriptsById = await LoadScriptsAsync(applicable, cancellationToken);
+        var scriptNames = scriptsById.ToDictionary(kv => kv.Key, kv => $"{kv.Value.Name} v{kv.Value.Version}");
+        var activeScripts = scriptsById
+            .Where(kv => kv.Value.IsActive)
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
+        var isLinux = AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem);
+        var fingerprint = SensorFingerprint.Compute(
+            settings.Enabled ? applicable : [],
+            activeScripts,
+            isLinux);
         var statesBySensor = states.GroupBy(s => s.SensorId).ToDictionary(g => g.Key, g => g.ToList());
 
         var now = DateTime.UtcNow;
@@ -59,6 +67,7 @@ public sealed class SensorReadService(
                     Name = dto.Name,
                     Description = dto.Description,
                     SensorType = dto.SensorType,
+                    TargetOs = dto.TargetOs,
                     Target = dto.Target,
                     TargetKey = string.Empty,
                     ScopeType = dto.ScopeType,
@@ -79,6 +88,8 @@ public sealed class SensorReadService(
                     MinSeverityToAlert = dto.MinSeverityToAlert,
                     ScriptId = dto.ScriptId,
                     ScriptName = dto.ScriptName,
+                    LinuxScriptId = dto.LinuxScriptId,
+                    LinuxScriptName = dto.LinuxScriptName,
                     ChartJson = dto.ChartJson,
                     DisplayOrder = dto.DisplayOrder,
                     IsPinned = dto.IsPinned
@@ -98,6 +109,7 @@ public sealed class SensorReadService(
                     Name = definition.Name,
                     Description = definition.Description,
                     SensorType = definition.SensorType,
+                    TargetOs = definition.TargetOs,
                     Target = definition.Target,
                     TargetKey = state.TargetKey,
                     ScopeType = definition.ScopeType,
@@ -135,6 +147,8 @@ public sealed class SensorReadService(
                     MinSeverityToAlert = definition.MinSeverityToAlert,
                     ScriptId = definition.ScriptId,
                     ScriptName = definition.ScriptId is Guid sid && scriptNames.TryGetValue(sid, out var name) ? name : null,
+                    LinuxScriptId = definition.LinuxScriptId,
+                    LinuxScriptName = definition.LinuxScriptId is Guid lsid && scriptNames.TryGetValue(lsid, out var lname) ? lname : null,
                     ChartJson = definition.ChartJson,
                     DisplayOrder = definition.DisplayOrder,
                     IsPinned = definition.IsPinned
@@ -308,15 +322,20 @@ public sealed class SensorReadService(
         };
     }
 
-    private async Task<Dictionary<Guid, string>> LoadScriptNamesAsync(
+    private async Task<Dictionary<Guid, AutomationScriptDefinition>> LoadScriptsAsync(
         IReadOnlyList<SensorDefinition> definitions,
         CancellationToken cancellationToken)
     {
-        var ids = definitions.Where(s => s.ScriptId.HasValue).Select(s => s.ScriptId!.Value).Distinct().ToList();
+        var ids = definitions
+            .SelectMany(s => new[] { s.ScriptId, s.LinuxScriptId })
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
         if (ids.Count == 0) return [];
 
         return await db.AutomationScriptDefinitions.AsNoTracking()
             .Where(s => ids.Contains(s.Id))
-            .ToDictionaryAsync(s => s.Id, s => $"{s.Name} v{s.Version}", cancellationToken);
+            .ToDictionaryAsync(s => s.Id, cancellationToken);
     }
 }

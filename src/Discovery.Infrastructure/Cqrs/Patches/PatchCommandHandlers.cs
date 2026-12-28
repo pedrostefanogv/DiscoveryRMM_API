@@ -30,6 +30,10 @@ public sealed class ScanAgentWindowsUpdatesCommandHandler(
         if (agent is null)
             return Result<PatchDispatchDto>.Failure(Error.NotFound("Agent not found."));
 
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<PatchDispatchDto>.Failure(Error.Validation("operatingSystem",
+                "Varredura de Windows Update não é suportada em agentes Linux."));
+
         var online = agent.DeletedAt is null && agent.EffectiveStatus == AgentStatus.Online;
         if (!online)
         {
@@ -74,6 +78,10 @@ public sealed class InstallAgentWindowsUpdateCommandHandler(
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
             return Result<Guid>.Failure(Error.NotFound("Agent not found."));
+
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<Guid>.Failure(Error.Validation("operatingSystem",
+                "Instalação de Windows Update não é suportada em agentes Linux."));
 
         var site = await siteRepo.GetByIdAsync(agent.SiteId);
         if (site is null)
@@ -167,6 +175,10 @@ public sealed class InstallAgentApprovedWindowsUpdatesCommandHandler(
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
             return Result<PatchDispatchDto>.Failure(Error.NotFound("Agent not found."));
+
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<PatchDispatchDto>.Failure(Error.Validation("operatingSystem",
+                "Instalação de Windows Update não é suportada em agentes Linux."));
 
         var postAction = PatchCommandPayloads.NormalizePostAction(cmd.PostAction);
         if (postAction != "none" && !cmd.Confirm)
@@ -328,6 +340,10 @@ public sealed class BulkAgentWindowsUpdateCommandHandler(
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
             return Result<PatchDispatchDto>.Failure(Error.NotFound("Agent not found."));
+
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<PatchDispatchDto>.Failure(Error.Validation("operatingSystem",
+                "Operações de Windows Update não são suportadas em agentes Linux."));
 
         var site = await siteRepo.GetByIdAsync(agent.SiteId);
         if (site is null)
@@ -645,7 +661,8 @@ public sealed class UpdatePatchPolicyCommandHandler(
 public sealed class ScanPatchScopeCommandHandler(
     IPatchRepository patchRepo,
     IAgentCommandDispatcher dispatcher,
-    IAutomationExecutionReportRepository reportRepo
+    IAutomationExecutionReportRepository reportRepo,
+    IAgentRepository? agentRepo = null
 ) : IRequestHandler<ScanPatchScopeCommand, Result<PatchDispatchDto>>
 {
     public async ValueTask<Result<PatchDispatchDto>> Handle(ScanPatchScopeCommand cmd, CancellationToken ct)
@@ -659,9 +676,23 @@ public sealed class ScanPatchScopeCommandHandler(
             ? scopeAgentIds.Intersect(cmd.AgentIds).Take(PatchOperations.MaxCommandsPerBatch).ToList()
             : scopeAgentIds;
 
+        var linuxAgentIds = new HashSet<Guid>();
+        if (agentRepo is not null && targets.Count > 0)
+        {
+            var agents = await agentRepo.GetByIdsAsync(targets, ct);
+            foreach (var agent in agents)
+            {
+                if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+                    linuxAgentIds.Add(agent.Id);
+            }
+        }
+
         var commandIds = new List<Guid>();
         foreach (var agentId in targets)
         {
+            if (linuxAgentIds.Contains(agentId))
+                continue;
+
             var created = await PatchOperations.DispatchAsync(
                 dispatcher, reportRepo, agentId,
                 PatchCommandPayloads.Scan("scope-scan"),
@@ -743,7 +774,7 @@ public sealed class InstallPatchScopeCommandHandler(
 
             var agent = await agentRepo.GetByIdAsync(group.Key);
             var site = agent is null ? null : await siteRepo.GetByIdAsync(agent.SiteId);
-            if (agent is null || site is null)
+            if (agent is null || site is null || AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
             {
                 skipped++;
                 continue;

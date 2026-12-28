@@ -41,6 +41,7 @@ public class SensorDefinitionDto
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public SensorType SensorType { get; set; }
+    public SensorTargetOs TargetOs { get; set; } = SensorTargetOs.All;
 
     public AppApprovalScopeType ScopeType { get; set; }
     public Guid? ClientId { get; set; }
@@ -74,6 +75,8 @@ public class SensorDefinitionDto
     public string? OptionsJson { get; set; }
     public Guid? ScriptId { get; set; }
     public string? ScriptName { get; set; }
+    public Guid? LinuxScriptId { get; set; }
+    public string? LinuxScriptName { get; set; }
     public IReadOnlyList<SensorChannelDto> Channels { get; set; } = [];
     /// <summary>Canal monitorado explícito (null = usa isPrimary legado ou o primário nativo).</summary>
     public string? MonitoredChannel { get; set; }
@@ -139,6 +142,7 @@ public class SensorUpsertRequest
     public string? Name { get; set; }
     public string? Description { get; set; }
     public SensorType SensorType { get; set; } = SensorType.Script;
+    public SensorTargetOs? TargetOs { get; set; }
 
     public AppApprovalScopeType ScopeType { get; set; } = AppApprovalScopeType.Agent;
     public Guid? ClientId { get; set; }
@@ -155,6 +159,7 @@ public class SensorUpsertRequest
 
     public string? OptionsJson { get; set; }
     public Guid? ScriptId { get; set; }
+    public Guid? LinuxScriptId { get; set; }
     public IReadOnlyList<SensorChannelDto>? Channels { get; set; }
     /// <summary>
     /// Canal monitorado explícito. No PUT null (ou vazio) LIMPA o override e
@@ -205,6 +210,7 @@ public class SensorItemDto
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public SensorType SensorType { get; set; }
+    public SensorTargetOs TargetOs { get; set; } = SensorTargetOs.All;
     public string? Target { get; set; }
     public string TargetKey { get; set; } = string.Empty;
 
@@ -245,6 +251,8 @@ public class SensorItemDto
     public SensorSeverity MinSeverityToAlert { get; set; }
     public Guid? ScriptId { get; set; }
     public string? ScriptName { get; set; }
+    public Guid? LinuxScriptId { get; set; }
+    public string? LinuxScriptName { get; set; }
     public string? ChartJson { get; set; }
     public int DisplayOrder { get; set; }
     public bool IsPinned { get; set; }

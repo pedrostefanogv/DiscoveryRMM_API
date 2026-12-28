@@ -24,7 +24,8 @@ public interface ISensorDefinitionService
         bool? isActive = null,
         int? page = null,
         int? pageSize = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        SensorTargetOs? targetOs = null);
 
     Task<SensorDefinitionDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 

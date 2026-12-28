@@ -1598,31 +1598,206 @@ public static class SensorEvaluator
             : "—";
 }
 
+/// <summary>
+/// Resolução do script e opções inline de um sensor de acordo com o SO do agente.
+/// Permite que um único SensorDefinition com TargetOs = All tenha script Windows
+/// e script Linux distintos (via catálogo ou inline em OptionsJson).
+/// </summary>
+public static class SensorScriptResolver
+{
+    public const string InlineContentKey = "inlineContent";
+    public const string InlineShellKey = "inlineShell";
+    public const string WindowsInlineContentKey = "windowsInlineContent";
+    public const string WindowsInlineShellKey = "windowsInlineShell";
+    public const string LinuxInlineContentKey = "linuxInlineContent";
+    public const string LinuxInlineShellKey = "linuxInlineShell";
+
+    public static Guid? ResolveEffectiveScriptId(SensorDefinition definition, bool isLinux)
+    {
+        if (!isLinux)
+            return definition.ScriptId;
+
+        if (definition.LinuxScriptId.HasValue)
+            return definition.LinuxScriptId;
+
+        if (ExtractExplicitOsInline(definition.OptionsJson, isLinux: true).Content is not null)
+            return null;
+
+        return definition.ScriptId;
+    }
+
+    public static (string? Content, string? Shell) ExtractInlineForOs(string? optionsJson, bool isLinux)
+    {
+        if (string.IsNullOrWhiteSpace(optionsJson)) return (null, null);
+        try
+        {
+            using var doc = JsonDocument.Parse(optionsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (null, null);
+
+            var root = doc.RootElement;
+            var contentKey = isLinux ? LinuxInlineContentKey : WindowsInlineContentKey;
+            var shellKey = isLinux ? LinuxInlineShellKey : WindowsInlineShellKey;
+
+            var content = GetNonEmptyString(root, contentKey);
+            var shell = GetNonEmptyString(root, shellKey);
+
+            if (content is null)
+            {
+                content = GetNonEmptyString(root, InlineContentKey);
+                shell ??= GetNonEmptyString(root, InlineShellKey);
+            }
+
+            return (content, shell);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    public static (string? Content, string? Shell) ExtractExplicitOsInline(string? optionsJson, bool isLinux)
+    {
+        if (string.IsNullOrWhiteSpace(optionsJson)) return (null, null);
+        try
+        {
+            using var doc = JsonDocument.Parse(optionsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (null, null);
+
+            var root = doc.RootElement;
+            var contentKey = isLinux ? LinuxInlineContentKey : WindowsInlineContentKey;
+            var shellKey = isLinux ? LinuxInlineShellKey : WindowsInlineShellKey;
+            return (GetNonEmptyString(root, contentKey), GetNonEmptyString(root, shellKey));
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    public static (string? Content, string? Shell) ExtractLegacyInline(string? optionsJson)
+    {
+        if (string.IsNullOrWhiteSpace(optionsJson)) return (null, null);
+        try
+        {
+            using var doc = JsonDocument.Parse(optionsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (null, null);
+
+            var root = doc.RootElement;
+            return (GetNonEmptyString(root, InlineContentKey), GetNonEmptyString(root, InlineShellKey));
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    /// <summary>
+    /// Normaliza OptionsJson entregue ao agente: quando houver chaves inline
+    /// específicas de SO, projeta os valores do SO alvo em inlineContent/inlineShell
+    /// e remove as chaves específicas do outro SO.
+    /// </summary>
+    public static string? ResolveEffectiveOptionsJson(SensorDefinition definition, bool isLinux)
+    {
+        if (string.IsNullOrWhiteSpace(definition.OptionsJson))
+            return definition.OptionsJson;
+
+        try
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(definition.OptionsJson) as System.Text.Json.Nodes.JsonObject;
+            if (node is null)
+                return definition.OptionsJson;
+
+            var hasCatalogScript = ResolveEffectiveScriptId(definition, isLinux).HasValue;
+            if (hasCatalogScript)
+            {
+                var hasAnyInlineKey = node.ContainsKey(InlineContentKey)
+                                      || node.ContainsKey(InlineShellKey)
+                                      || node.ContainsKey(WindowsInlineContentKey)
+                                      || node.ContainsKey(WindowsInlineShellKey)
+                                      || node.ContainsKey(LinuxInlineContentKey)
+                                      || node.ContainsKey(LinuxInlineShellKey);
+                if (!hasAnyInlineKey)
+                    return definition.OptionsJson;
+
+                node.Remove(InlineContentKey);
+                node.Remove(InlineShellKey);
+                node.Remove(WindowsInlineContentKey);
+                node.Remove(WindowsInlineShellKey);
+                node.Remove(LinuxInlineContentKey);
+                node.Remove(LinuxInlineShellKey);
+                return node.ToJsonString();
+            }
+
+            var hasOsKeys = node.ContainsKey(WindowsInlineContentKey)
+                            || node.ContainsKey(WindowsInlineShellKey)
+                            || node.ContainsKey(LinuxInlineContentKey)
+                            || node.ContainsKey(LinuxInlineShellKey);
+            if (!hasOsKeys)
+                return definition.OptionsJson;
+
+            var (content, shell) = ExtractInlineForOs(definition.OptionsJson, isLinux);
+
+            node.Remove(WindowsInlineContentKey);
+            node.Remove(WindowsInlineShellKey);
+            node.Remove(LinuxInlineContentKey);
+            node.Remove(LinuxInlineShellKey);
+
+            if (content is not null)
+                node[InlineContentKey] = content;
+            else
+                node.Remove(InlineContentKey);
+
+            if (shell is not null)
+                node[InlineShellKey] = shell;
+            else
+                node.Remove(InlineShellKey);
+
+            return node.ToJsonString();
+        }
+        catch (JsonException)
+        {
+            return definition.OptionsJson;
+        }
+    }
+
+    private static string? GetNonEmptyString(JsonElement root, string key)
+    {
+        if (!root.TryGetProperty(key, out var element) || element.ValueKind != JsonValueKind.String)
+            return null;
+        var text = element.GetString();
+        return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+}
+
 /// <summary>Cálculo do fingerprint da policy de sensores (mesma chave no sync e na UI).</summary>
 public static class SensorFingerprint
 {
     public static string Compute(
         IReadOnlyList<SensorDefinition> definitions,
-        IReadOnlyDictionary<Guid, AutomationScriptDefinition> scriptsById)
+        IReadOnlyDictionary<Guid, AutomationScriptDefinition> scriptsById,
+        bool isLinux = false)
     {
         var builder = new StringBuilder();
         foreach (var definition in definitions.OrderBy(d => d.Id))
         {
+            var effectiveOptions = SensorScriptResolver.ResolveEffectiveOptionsJson(definition, isLinux);
             builder.Append(definition.Id).Append('|')
                 .Append(definition.LastUpdatedAt.ToUniversalTime().Ticks).Append('|')
                 .Append((int)definition.SensorType).Append('|')
+                .Append((int)definition.TargetOs).Append('|')
                 .Append(definition.Target ?? string.Empty).Append('|')
                 .Append(SensorDefaults.EffectiveInterval(definition)).Append('|')
                 .Append(definition.TimeoutSeconds).Append('|')
                 .Append(Hash(string.Concat(
-                    definition.OptionsJson,
+                    effectiveOptions,
                     definition.ChannelsJson,
                     definition.ExtractorsJson,
                     definition.ExitCodeMapJson))).Append('|');
 
-            if (definition.ScriptId is Guid scriptId && scriptsById.TryGetValue(scriptId, out var script))
+            var effectiveScriptId = SensorScriptResolver.ResolveEffectiveScriptId(definition, isLinux);
+            if (effectiveScriptId is Guid scriptId && scriptsById.TryGetValue(scriptId, out var script))
             {
-                builder.Append(script.Version).Append('|').Append(Hash(script.Content));
+                builder.Append(script.Id).Append('|').Append(script.Version).Append('|').Append(Hash(script.Content));
             }
 
             builder.Append('|').Append(definition.IsActive ? "1" : "0").Append(';');

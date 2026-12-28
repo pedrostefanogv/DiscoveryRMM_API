@@ -164,6 +164,10 @@ public sealed class RequestP2pPreloadCommandHandler(
         if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, agent.SiteId))
             return Result<VoidResult>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
 
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<VoidResult>.Failure(Error.Validation("operatingSystem",
+                "Pré-carga P2P de pacotes Windows (Winget/Custom) não é suportada em agentes Linux."));
+
         var (payload, error) = await P2pPreloadPayloadBuilder.BuildAsync(cmd.Packages, cmd.Action, appPackageRepo, ct);
         if (error is not null) return Result<VoidResult>.Failure(error);
 
@@ -206,7 +210,9 @@ public sealed class RequestP2pPreloadForScopeCommandHandler(
         if (scopeError is not null)
             return Result<AutomationScopeDispatchResultDto>.Failure(scopeError);
 
-        var filtered = await FilterByTagsAsync(candidates, cmd.IncludeTags, cmd.ExcludeTags, ct);
+        var filtered = (await FilterByTagsAsync(candidates, cmd.IncludeTags, cmd.ExcludeTags, ct))
+            .Where(a => !AutomationOsGuard.IsLinuxOperatingSystem(a.OperatingSystem))
+            .ToList();
         var sizeError = AutomationScopeValidation.ValidateBatchSize(filtered.Count);
         if (sizeError is not null)
             return Result<AutomationScopeDispatchResultDto>.Failure(sizeError);

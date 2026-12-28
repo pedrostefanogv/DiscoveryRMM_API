@@ -75,7 +75,7 @@ public class SensorMuteTests
 
     private sealed class StubDefinitionService : ISensorDefinitionService
     {
-        public Task<Discovery.Core.DTOs.SensorDefinitionPageDto> ListAsync(AppApprovalScopeType? scopeType, Guid? clientId, Guid? siteId, Guid? agentId, bool includeInactive, string? search = null, SensorType? sensorType = null, bool? isActive = null, int? page = null, int? pageSize = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<Discovery.Core.DTOs.SensorDefinitionPageDto> ListAsync(AppApprovalScopeType? scopeType, Guid? clientId, Guid? siteId, Guid? agentId, bool includeInactive, string? search = null, SensorType? sensorType = null, bool? isActive = null, int? page = null, int? pageSize = null, CancellationToken cancellationToken = default, SensorTargetOs? targetOs = null) => throw new NotSupportedException();
         public Task<Discovery.Core.DTOs.SensorDefinitionDto?> GetAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Discovery.Core.DTOs.SensorDefinitionDto> CreateAsync(Discovery.Core.DTOs.SensorUpsertRequest request, string? actor, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Discovery.Core.DTOs.SensorDefinitionDto?> UpdateAsync(Guid id, Discovery.Core.DTOs.SensorUpsertRequest request, string? actor, CancellationToken cancellationToken = default) => throw new NotSupportedException();

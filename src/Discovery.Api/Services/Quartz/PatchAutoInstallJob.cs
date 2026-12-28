@@ -75,7 +75,7 @@ public sealed class PatchAutoInstallJob : IJob
                     break;
 
                 var agent = await agentRepo.GetByIdAsync(group.Key);
-                if (agent is null || agent.MaintenanceEnabled)
+                if (agent is null || agent.MaintenanceEnabled || AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
                     continue;
 
                 var site = await siteRepo.GetByIdAsync(agent.SiteId);

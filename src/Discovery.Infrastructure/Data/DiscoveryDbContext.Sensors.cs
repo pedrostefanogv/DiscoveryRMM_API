@@ -30,6 +30,7 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.Name).HasColumnName("name").HasMaxLength(200);
             entity.Property(s => s.Description).HasColumnName("description").HasMaxLength(2000);
             entity.Property(s => s.SensorType).HasColumnName("sensor_type").HasConversion<int>();
+            entity.Property(s => s.TargetOs).HasColumnName("target_os").HasConversion<int>();
             entity.Property(s => s.ScopeType).HasColumnName("scope_type").HasConversion<int>();
             entity.Property(s => s.ClientId).HasColumnName("client_id");
             entity.Property(s => s.SiteId).HasColumnName("site_id");
@@ -43,6 +44,7 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.Comparison).HasColumnName("comparison").HasConversion<int>();
             entity.Property(s => s.OptionsJson).HasColumnName("options_json").HasColumnType("jsonb");
             entity.Property(s => s.ScriptId).HasColumnName("script_id");
+            entity.Property(s => s.LinuxScriptId).HasColumnName("linux_script_id");
             entity.Property(s => s.ChannelsJson).HasColumnName("channels_json").HasColumnType("jsonb");
             entity.Property(s => s.MonitoredChannel).HasColumnName("monitored_channel").HasMaxLength(100);
             entity.Property(s => s.ExtractorsJson).HasColumnName("extractors_json").HasColumnType("jsonb");
@@ -74,6 +76,7 @@ public partial class DiscoveryDbContext
             entity.HasOne<Site>().WithMany().HasForeignKey(s => s.SiteId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Agent>().WithMany().HasForeignKey(s => s.AgentId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<AutomationScriptDefinition>().WithMany().HasForeignKey(s => s.ScriptId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(s => s.LinuxScript).WithMany().HasForeignKey(s => s.LinuxScriptId).OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<AgentSensorState>(entity =>

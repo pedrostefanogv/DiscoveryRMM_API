@@ -4,6 +4,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.AgentAuth.Automation;
 using Discovery.Core.DTOs;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Mediator;
 
@@ -66,7 +67,8 @@ public sealed class SyncAutomationPolicyHandler(
 public sealed class GetAgentCommandsHandler(
     IAutomationTaskRepository taskRepo,
     IAgentRepository agentRepo,
-    ISiteRepository siteRepo
+    ISiteRepository siteRepo,
+    IAutomationScriptRepository? scriptRepo = null
 ) : IRequestHandler<GetAgentCommandsQuery, Result<object>>
 {
     public async ValueTask<Result<object>> Handle(GetAgentCommandsQuery q, CancellationToken ct)
@@ -86,6 +88,35 @@ public sealed class GetAgentCommandsHandler(
             agentSiteId: siteId,
             siteClientId: clientId,
             limit: q.Limit);
+
+        if (agent is not null && AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem) && tasks.Count > 0)
+        {
+            var scriptIds = tasks
+                .Where(t => t.ActionType == AutomationTaskActionType.RunScript && t.ScriptId.HasValue)
+                .Select(t => t.ScriptId!.Value)
+                .Distinct()
+                .ToList();
+
+            var scriptTypes = new Dictionary<Guid, AutomationScriptType>();
+            if (scriptRepo is not null && scriptIds.Count > 0)
+            {
+                var scripts = await scriptRepo.GetByIdsAsync(scriptIds, includeInactive: true);
+                foreach (var script in scripts.Values)
+                {
+                    scriptTypes[script.Id] = script.ScriptType;
+                }
+            }
+
+            tasks = tasks
+                .Where(t =>
+                {
+                    AutomationScriptType? scriptType = t.ScriptId.HasValue && scriptTypes.TryGetValue(t.ScriptId.Value, out var st)
+                        ? st
+                        : null;
+                    return AutomationOsGuard.EvaluateTask(t.ActionType, scriptType, t.InstallationType, agent.OperatingSystem).Compatible;
+                })
+                .ToList();
+        }
 
         return Result<object>.Success(new { commands = tasks });
     }

@@ -250,7 +250,8 @@ public class SensorBackfillIngestionTests
         public Task<SensorDefinitionPageDto> ListAsync(
             AppApprovalScopeType? scopeType, Guid? clientId, Guid? siteId, Guid? agentId, bool includeInactive,
             string? search = null, SensorType? sensorType = null, bool? isActive = null,
-            int? page = null, int? pageSize = null, CancellationToken cancellationToken = default)
+            int? page = null, int? pageSize = null, CancellationToken cancellationToken = default,
+            SensorTargetOs? targetOs = null)
             => throw new NotImplementedException();
 
         public Task<SensorDefinitionDto?> GetAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotImplementedException();

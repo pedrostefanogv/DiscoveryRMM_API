@@ -84,18 +84,23 @@ public sealed class GetAgentConfigurationHandler(
         // (política sem "third_party" em sources) — habilitar é opt-in na tela
         // Patches → Política → Origens de patch. Falha ao ler a política é
         // fail-closed (false) por coerência com o default desativado.
+        var isLinux = AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem);
+
         var windowsUpdateThirdPartyEnabled = false;
-        try
+        if (!isLinux)
         {
-            var patchPolicies = await patchRepo.GetApplicablePoliciesForAgentAsync(
-                site?.ClientId ?? Guid.Empty, agent.SiteId, ct);
-            windowsUpdateThirdPartyEnabled = Discovery.Core.Helpers.PatchSourcePolicy.AllowsThirdParty(
-                patchPolicies.OrderByDescending(item => (int)item.ScopeType).FirstOrDefault()?.Sources);
-        }
-        catch (Exception ex)
-        {
-            // Sem a política o agente não pode nem coletar: false é o default.
-            logger.LogWarning(ex, "Falha ao resolver origem de terceiros da política de patches para o agent {AgentId}", agent.Id);
+            try
+            {
+                var patchPolicies = await patchRepo.GetApplicablePoliciesForAgentAsync(
+                    site?.ClientId ?? Guid.Empty, agent.SiteId, ct);
+                windowsUpdateThirdPartyEnabled = Discovery.Core.Helpers.PatchSourcePolicy.AllowsThirdParty(
+                    patchPolicies.OrderByDescending(item => (int)item.ScopeType).FirstOrDefault()?.Sources);
+            }
+            catch (Exception ex)
+            {
+                // Sem a política o agente não pode nem coletar: false é o default.
+                logger.LogWarning(ex, "Falha ao resolver origem de terceiros da política de patches para o agent {AgentId}", agent.Id);
+            }
         }
 
         var effective = new Dictionary<string, object?>
@@ -141,9 +146,11 @@ public sealed class GetAgentConfigurationHandler(
             ["maintenanceBannerEnabled"] = siteConfig?.MaintenanceBannerEnabled ?? clientConfig?.MaintenanceBannerEnabled ?? serverConfig.MaintenanceBannerEnabled,
             ["maintenanceBannerMessage"] = FirstNonEmpty(siteConfig?.MaintenanceBannerMessage, clientConfig?.MaintenanceBannerMessage, serverConfig.MaintenanceBannerMessage) ?? "Este computador está em manutenção pela equipe de TI.",
 
-            // App store
-            ["appStoreEnabled"] = serverConfig.AppStorePolicy != Core.Enums.AppStorePolicyType.Disabled,
-            ["appStorePolicy"] = (siteConfig?.AppStorePolicy ?? clientConfig?.AppStorePolicy ?? serverConfig.AppStorePolicy).ToString(),
+            // App store (exclusivo Windows: bloqueado em agentes Linux)
+            ["appStoreEnabled"] = !isLinux && serverConfig.AppStorePolicy != Core.Enums.AppStorePolicyType.Disabled,
+            ["appStorePolicy"] = isLinux
+                ? Core.Enums.AppStorePolicyType.Disabled.ToString()
+                : (siteConfig?.AppStorePolicy ?? clientConfig?.AppStorePolicy ?? serverConfig.AppStorePolicy).ToString(),
 
             // NATS configuration
             ["natsEnabled"] = serverConfig.NatsEnabled,
@@ -159,12 +166,12 @@ public sealed class GetAgentConfigurationHandler(
             // Inventory
             ["inventoryIntervalHours"] = siteConfig?.InventoryIntervalHours ?? clientConfig?.InventoryIntervalHours ?? serverConfig.InventoryIntervalHours,
 
-            // Gerenciador de patches (Windows Update): kill switch e cadência.
-            ["windowsUpdateEnabled"] = siteConfig?.WindowsUpdateEnabled ?? clientConfig?.WindowsUpdateEnabled ?? serverConfig.WindowsUpdateEnabled,
+            // Gerenciador de patches (Windows Update): kill switch e cadência (bloqueado no Linux).
+            ["windowsUpdateEnabled"] = !isLinux && (siteConfig?.WindowsUpdateEnabled ?? clientConfig?.WindowsUpdateEnabled ?? serverConfig.WindowsUpdateEnabled),
             ["windowsUpdateScanIntervalMinutes"] = siteConfig?.WindowsUpdateScanIntervalMinutes ?? clientConfig?.WindowsUpdateScanIntervalMinutes ?? serverConfig.WindowsUpdateScanIntervalMinutes,
             // Origem de terceiros (choco/winget) da política de patches (D22).
             // SEMPRE enviado (o default do agente só cobre payload antigo).
-            ["windowsUpdateThirdPartyEnabled"] = windowsUpdateThirdPartyEnabled,
+            ["windowsUpdateThirdPartyEnabled"] = !isLinux && windowsUpdateThirdPartyEnabled,
 
             // Autorização de acesso remoto (informativo para diagnóstico; a
             // política efetiva por usuário é resolvida e enviada no start).
@@ -302,6 +309,7 @@ public sealed class GetAgentSyncManifestHandler(
         if (agent is null)
             return Result<object>.Failure(Error.NotFound("Agent not found."));
 
+        var isLinux = AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem);
         var now = DateTime.UtcNow;
         var resources = new List<AgentSyncManifestResourceDto>
         {
@@ -311,29 +319,37 @@ public sealed class GetAgentSyncManifestHandler(
                 Revision = now.ToString("yyyyMMddHHmmss"),
                 RecommendedSyncInSeconds = 300, // 5 min
                 Endpoint = "/api/v1/agent-auth/me/configuration"
-            },
-            new()
+            }
+        };
+
+        if (!isLinux)
+        {
+            resources.Add(new AgentSyncManifestResourceDto
             {
                 Resource = Core.Enums.SyncResourceType.AppStore,
                 Revision = now.ToString("yyyyMMddHHmmss"),
                 RecommendedSyncInSeconds = 3600, // 1 hour
                 Endpoint = "/api/v1/agent-auth/me/app-store/effective"
-            },
-            new()
+            });
+        }
+
+        resources.AddRange(
+        [
+            new AgentSyncManifestResourceDto
             {
                 Resource = Core.Enums.SyncResourceType.AutomationPolicy,
                 Revision = now.ToString("yyyyMMddHHmmss"),
                 RecommendedSyncInSeconds = 600, // 10 min
                 Endpoint = "/api/v1/agent-auth/me/automation/policy-sync"
             },
-            new()
+            new AgentSyncManifestResourceDto
             {
                 Resource = Core.Enums.SyncResourceType.AgentUpdate,
                 Revision = now.ToString("yyyyMMddHHmmss"),
                 RecommendedSyncInSeconds = 3600, // 1 hour
                 Endpoint = "/api/v1/agent-auth/me/update/manifest"
             },
-            new()
+            new AgentSyncManifestResourceDto
             {
                 // Configuração de sensores (estado + métricas). Endpoint próprio,
                 // com fingerprint próprio — NÃO compartilha a chave da automação.
@@ -342,14 +358,14 @@ public sealed class GetAgentSyncManifestHandler(
                 RecommendedSyncInSeconds = 300, // 5 min
                 Endpoint = "/api/v1/agent-auth/me/sensors/sync"
             },
-            new()
+            new AgentSyncManifestResourceDto
             {
                 Resource = Core.Enums.SyncResourceType.ZeroTouchApproved,
                 Revision = now.ToString("yyyyMMddHHmmss"),
                 RecommendedSyncInSeconds = 300, // 5 min
                 Endpoint = "/api/v1/agent-auth/me"
             }
-        };
+        ]);
 
         var manifest = new AgentSyncManifestDto
         {

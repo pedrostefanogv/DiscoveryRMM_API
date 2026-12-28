@@ -95,6 +95,7 @@ public class SensorsController(
         [FromQuery] bool includeInactive = false,
         [FromQuery] string? search = null,
         [FromQuery] SensorType? sensorType = null,
+        [FromQuery] SensorTargetOs? targetOs = null,
         [FromQuery] bool? isActive = null,
         [FromQuery] int? page = null,
         [FromQuery] int? pageSize = null,
@@ -117,7 +118,7 @@ public class SensorsController(
         // entram para o cliente paginar de verdade (antes cortava em 500).
         var result = await definitions.ListAsync(
             scopeType, clientId, siteId, agentId, includeInactive,
-            search, sensorType, isActive, page, pageSize, cancellationToken);
+            search, sensorType, isActive, page, pageSize, cancellationToken, targetOs);
 
         if (!access.HasGlobalAccess)
         {

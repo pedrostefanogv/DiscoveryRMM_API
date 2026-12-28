@@ -3,6 +3,7 @@ using Discovery.Core.Cqrs;
 using Discovery.Core.Cqrs.Patches;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Mediator;
 
@@ -28,6 +29,10 @@ public sealed class ApplyAgentPatchOsPolicyCommandHandler(
         var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
         if (agent is null)
             return Result<PatchDispatchDto>.Failure(Error.NotFound("Agent not found."));
+
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<PatchDispatchDto>.Failure(Error.Validation("operatingSystem",
+                "Políticas de Windows Update (OS Policy) não são suportadas em agentes Linux."));
 
         var site = await siteRepo.GetByIdAsync(agent.SiteId);
         if (site is null)
@@ -103,11 +108,20 @@ public sealed class ApplyAgentPatchOsPolicyCommandHandler(
 public sealed class RollbackAgentPatchOsPolicyCommandHandler(
     IPatchRepository patchRepo,
     IAgentCommandDispatcher dispatcher,
-    IAutomationExecutionReportRepository reportRepo
+    IAutomationExecutionReportRepository reportRepo,
+    IAgentRepository? agentRepo = null
 ) : IRequestHandler<RollbackAgentPatchOsPolicyCommand, Result<PatchDispatchDto>>
 {
     public async ValueTask<Result<PatchDispatchDto>> Handle(RollbackAgentPatchOsPolicyCommand cmd, CancellationToken ct)
     {
+        if (agentRepo is not null)
+        {
+            var agent = await agentRepo.GetByIdAsync(cmd.AgentId);
+            if (agent is not null && AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+                return Result<PatchDispatchDto>.Failure(Error.Validation("operatingSystem",
+                    "Rollback de Windows Update (OS Policy) não é suportado em agentes Linux."));
+        }
+
         var state = await patchRepo.GetLatestOsStateAsync(cmd.AgentId, ct);
         if (state is null)
             return Result<PatchDispatchDto>.Failure(Error.Conflict(

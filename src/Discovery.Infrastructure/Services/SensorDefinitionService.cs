@@ -4,6 +4,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Exceptions;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -46,7 +47,8 @@ public sealed class SensorDefinitionService(
         bool? isActive = null,
         int? page = null,
         int? pageSize = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        SensorTargetOs? targetOs = null)
     {
         var query = db.SensorDefinitions.AsNoTracking().Where(s => s.DeletedAt == null);
         if (!includeInactive) query = query.Where(s => s.IsActive);
@@ -55,6 +57,7 @@ public sealed class SensorDefinitionService(
         if (siteId is not null) query = query.Where(s => s.SiteId == siteId);
         if (agentId is not null) query = query.Where(s => s.AgentId == agentId);
         if (sensorType is not null) query = query.Where(s => s.SensorType == sensorType);
+        if (targetOs is not null) query = query.Where(s => s.TargetOs == targetOs);
         // Filtro explícito de ativo/inativo: só faz sentido junto de includeInactive,
         // senão o filtro base já restringiu a ativos.
         if (isActive is not null) query = query.Where(s => s.IsActive == isActive);
@@ -210,6 +213,8 @@ public sealed class SensorDefinitionService(
         if (request.Description is not null) definition.Description = request.Description;
         // PUT: o tipo é sempre o informado (o DTO tem default Script para criação).
         definition.SensorType = request.SensorType;
+        if (request.TargetOs is not null) definition.TargetOs = request.TargetOs.Value;
+        else if (isCreate) definition.TargetOs = SensorTargetOs.All;
 
         definition.ScopeType = request.ScopeType;
         definition.ClientId = request.ScopeType == AppApprovalScopeType.Client ? request.ClientId : null;
@@ -227,6 +232,7 @@ public sealed class SensorDefinitionService(
 
         if (request.OptionsJson is not null) definition.OptionsJson = NormalizeJsonOrNull(request.OptionsJson);
         definition.ScriptId = request.ScriptId;
+        definition.LinuxScriptId = request.LinuxScriptId;
 
         if (request.Channels is not null) definition.ChannelsJson = SensorJson.WriteChannels(request.Channels);
         // PUT: null (ou vazio) LIMPA o override e volta ao isPrimary legado / primário nativo.
@@ -292,6 +298,16 @@ public sealed class SensorDefinitionService(
 
         if (!Enum.IsDefined(definition.SensorType))
             throw new SensorValidationException("Tipo de sensor inválido.");
+
+        if (!Enum.IsDefined(definition.TargetOs))
+            throw new SensorValidationException("Sistema operacional alvo do sensor inválido.");
+
+        if (definition.TargetOs == SensorTargetOs.Linux
+            && !AutomationOsGuard.IsSensorTypeCompatible(definition.SensorType, isLinux: true))
+        {
+            throw new SensorValidationException(
+                $"O tipo de sensor '{definition.SensorType}' é exclusivo de Windows e não pode ter sistema operacional alvo Linux.");
+        }
 
         ValidateScope(definition);
         ValidateMonitoredChannel(definition);
@@ -421,45 +437,154 @@ public sealed class SensorDefinitionService(
         if (definition.SensorType != SensorType.Script)
         {
             definition.ScriptId = null;
+            definition.LinuxScriptId = null;
             return;
         }
 
-        var hasInline = ExtractInlineContent(definition.OptionsJson) is not null;
-        if (definition.ScriptId is not null && hasInline)
-            throw new SensorValidationException("Escolha um script do catálogo OU um script inline (não os dois).");
+        var (legacyContent, legacyShell) = SensorScriptResolver.ExtractLegacyInline(definition.OptionsJson);
+        var (winExplicitContent, winExplicitShell) = SensorScriptResolver.ExtractExplicitOsInline(definition.OptionsJson, isLinux: false);
+        var (linExplicitContent, linExplicitShell) = SensorScriptResolver.ExtractExplicitOsInline(definition.OptionsJson, isLinux: true);
 
-        if (definition.ScriptId is null && !hasInline)
-            throw new SensorValidationException("Sensor de script exige um script do catálogo ou conteúdo inline.");
+        var scriptIdsToLoad = new[] { definition.ScriptId, definition.LinuxScriptId }
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
 
-        if (definition.ScriptId is Guid scriptId)
+        Dictionary<Guid, AutomationScriptDefinition> loadedScripts = [];
+        if (scriptIdsToLoad.Count > 0)
         {
-            var exists = await db.AutomationScriptDefinitions.AsNoTracking()
-                .AnyAsync(s => s.Id == scriptId && s.IsActive, cancellationToken);
-            if (!exists)
-                throw new SensorValidationException("Script informado não existe ou está inativo.");
+            loadedScripts = await db.AutomationScriptDefinitions.AsNoTracking()
+                .Where(s => scriptIdsToLoad.Contains(s.Id) && s.IsActive)
+                .ToDictionaryAsync(s => s.Id, cancellationToken);
+        }
+
+        static void ValidateInlineShell(string? shell, bool isLinux, string sideLabel)
+        {
+            var parsed = AutomationOsGuard.TryParseInlineScriptType(shell);
+            if (parsed.HasValue && !AutomationOsGuard.IsScriptTypeCompatible(parsed.Value, isLinux))
+            {
+                throw new SensorValidationException(
+                    $"Shell inline '{shell}' ({sideLabel}) não é compatível com {(isLinux ? "Linux" : "Windows")}.");
+            }
+        }
+
+        AutomationScriptDefinition RequireActiveScript(Guid id, bool isLinux, string sideLabel)
+        {
+            if (!loadedScripts.TryGetValue(id, out var script))
+                throw new SensorValidationException($"Script {sideLabel} informado não existe ou está inativo.");
+            if (!AutomationOsGuard.IsScriptTypeCompatible(script.ScriptType, isLinux))
+                throw new SensorValidationException(
+                    $"Script {sideLabel} '{script.Name}' ({script.ScriptType}) não é compatível com {(isLinux ? "Linux" : "Windows")}.");
+            return script;
+        }
+
+        switch (definition.TargetOs)
+        {
+            case SensorTargetOs.Windows:
+            {
+                definition.LinuxScriptId = null;
+
+                var winInlineContent = winExplicitContent ?? legacyContent;
+                var winInlineShell = winExplicitContent is not null ? (winExplicitShell ?? legacyShell) : legacyShell;
+
+                if (definition.ScriptId is not null && winInlineContent is not null)
+                    throw new SensorValidationException("Escolha um script do catálogo OU um script inline (não os dois).");
+
+                if (definition.ScriptId is null && winInlineContent is null)
+                    throw new SensorValidationException("Sensor de script Windows exige um script do catálogo ou conteúdo inline.");
+
+                if (definition.ScriptId is Guid winScriptId)
+                    RequireActiveScript(winScriptId, isLinux: false, "Windows");
+                else
+                    ValidateInlineShell(winInlineShell, isLinux: false, "Windows");
+
+                break;
+            }
+
+            case SensorTargetOs.Linux:
+            {
+                var effectiveLinuxScriptId = definition.LinuxScriptId ?? definition.ScriptId;
+                definition.LinuxScriptId = effectiveLinuxScriptId;
+                definition.ScriptId = null;
+
+                var linInlineContent = linExplicitContent ?? legacyContent;
+                var linInlineShell = linExplicitContent is not null ? (linExplicitShell ?? legacyShell) : legacyShell;
+
+                if (effectiveLinuxScriptId is not null && linInlineContent is not null)
+                    throw new SensorValidationException("Escolha um script Linux do catálogo OU um script inline (não os dois).");
+
+                if (effectiveLinuxScriptId is null && linInlineContent is null)
+                    throw new SensorValidationException("Sensor de script Linux exige um script do catálogo ou conteúdo inline.");
+
+                if (effectiveLinuxScriptId is Guid linuxScriptId)
+                    RequireActiveScript(linuxScriptId, isLinux: true, "Linux");
+                else
+                    ValidateInlineShell(linInlineShell, isLinux: true, "Linux");
+
+                break;
+            }
+
+            case SensorTargetOs.All:
+            {
+                // Lado Windows
+                var winInlineContent = winExplicitContent ?? legacyContent;
+                var winInlineShell = winExplicitContent is not null ? (winExplicitShell ?? legacyShell) : legacyShell;
+
+                if (definition.ScriptId is not null && winInlineContent is not null)
+                    throw new SensorValidationException("Lado Windows: escolha um script do catálogo OU um script inline (não os dois).");
+
+                if (definition.ScriptId is null && winInlineContent is null)
+                    throw new SensorValidationException("Sensor para Ambos os SOs exige um script Windows (catálogo ou inline) e um script Linux (catálogo ou inline).");
+
+                AutomationScriptDefinition? winScript = null;
+                if (definition.ScriptId is Guid winScriptId)
+                    winScript = RequireActiveScript(winScriptId, isLinux: false, "Windows");
+                else
+                    ValidateInlineShell(winInlineShell, isLinux: false, "Windows");
+
+                // Lado Linux: aceita explícito (LinuxScriptId / linuxInlineContent)
+                // OU compartilhado se for Python/Custom (catálogo) ou inline Python.
+                var hasExplicitLinuxCatalog = definition.LinuxScriptId is not null;
+                var hasExplicitLinuxInline = linExplicitContent is not null;
+
+                if (hasExplicitLinuxCatalog && hasExplicitLinuxInline)
+                    throw new SensorValidationException("Lado Linux: escolha um script do catálogo OU um script inline (não os dois).");
+
+                if (hasExplicitLinuxCatalog)
+                {
+                    RequireActiveScript(definition.LinuxScriptId!.Value, isLinux: true, "Linux");
+                }
+                else if (hasExplicitLinuxInline)
+                {
+                    ValidateInlineShell(linExplicitShell, isLinux: true, "Linux");
+                }
+                else
+                {
+                    // Fallback cross-platform (ex.: único script Python compartilhado)
+                    var sharedCatalogOk = winScript is not null
+                        && AutomationOsGuard.IsScriptTypeCompatible(winScript.ScriptType, isLinux: true);
+                    var sharedInlineOk = winScript is null
+                        && winExplicitContent is null
+                        && legacyContent is not null
+                        && (AutomationOsGuard.TryParseInlineScriptType(legacyShell) is { } legacyType
+                            ? AutomationOsGuard.IsScriptTypeCompatible(legacyType, isLinux: true)
+                            : false);
+
+                    if (!sharedCatalogOk && !sharedInlineOk)
+                    {
+                        throw new SensorValidationException(
+                            "Sensor para Ambos os SOs exige um script Linux dedicado (ou um único script Python compatível com Windows e Linux).");
+                    }
+                }
+
+                break;
+            }
         }
 
         var channels = SensorJson.ParseChannels(definition.ChannelsJson);
         if (channels.Count == 0)
             throw new SensorValidationException("Sensor de script exige ao menos um canal de métrica declarado.");
-    }
-
-    private static string? ExtractInlineContent(string? optionsJson)
-    {
-        if (string.IsNullOrWhiteSpace(optionsJson)) return null;
-        try
-        {
-            using var doc = JsonDocument.Parse(optionsJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
-            if (!doc.RootElement.TryGetProperty("inlineContent", out var content) || content.ValueKind != JsonValueKind.String)
-                return null;
-            var text = content.GetString();
-            return string.IsNullOrWhiteSpace(text) ? null : text;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
     }
 
     private static void ValidateExtractors(SensorDefinition definition)
@@ -581,6 +706,8 @@ public sealed class SensorDefinitionService(
         var labels = await labelRepository.GetByAgentIdAsync(agentId);
         var agentLabels = labels.Select(l => l.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        var isLinux = AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem);
+
         var candidates = await db.SensorDefinitions.AsNoTracking()
             .Where(s => s.IsActive && s.DeletedAt == null
                 && (s.ScopeType == AppApprovalScopeType.Global
@@ -589,30 +716,59 @@ public sealed class SensorDefinitionService(
                     || (s.ScopeType == AppApprovalScopeType.Agent && s.AgentId == agent.Id)))
             .ToListAsync(cancellationToken);
 
-        var applicable = candidates.Where(s => MatchesTags(s, agentLabels)).ToList();
+        var applicable = candidates
+            .Where(s => AutomationOsGuard.IsTargetOsCompatible(s.TargetOs, isLinux)
+                        && AutomationOsGuard.IsSensorTypeCompatible(s.SensorType, isLinux)
+                        && MatchesTags(s, agentLabels))
+            .ToList();
 
-        // Script sensor cujo script ficou inativo/excluído não é entregue (mesma
-        // lógica de FilterDeliverableTasks da automação).
+        // Script sensor cujo script efetivo do SO ficou inativo/excluído não é entregue
+        // (mesma lógica de FilterDeliverableTasks da automação).
         var scriptIds = applicable
-            .Where(s => s.SensorType == SensorType.Script && s.ScriptId.HasValue)
-            .Select(s => s.ScriptId!.Value)
+            .Where(s => s.SensorType == SensorType.Script)
+            .Select(s => SensorScriptResolver.ResolveEffectiveScriptId(s, isLinux))
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
             .Distinct()
             .ToList();
 
-        HashSet<Guid> activeScripts = [];
+        Dictionary<Guid, AutomationScriptType> activeScriptTypes = [];
         if (scriptIds.Count > 0)
         {
-            activeScripts = (await db.AutomationScriptDefinitions.AsNoTracking()
-                    .Where(s => scriptIds.Contains(s.Id) && s.IsActive)
-                    .Select(s => s.Id)
-                    .ToListAsync(cancellationToken))
-                .ToHashSet();
+            activeScriptTypes = await db.AutomationScriptDefinitions.AsNoTracking()
+                .Where(s => scriptIds.Contains(s.Id) && s.IsActive)
+                .ToDictionaryAsync(s => s.Id, s => s.ScriptType, cancellationToken);
         }
 
         return applicable
-            .Where(s => s.SensorType != SensorType.Script
-                        || (s.ScriptId is null && ExtractInlineContent(s.OptionsJson) is not null)
-                        || (s.ScriptId is Guid id && activeScripts.Contains(id)))
+            .Where(s =>
+            {
+                if (s.SensorType != SensorType.Script)
+                    return true;
+
+                var effectiveScriptId = SensorScriptResolver.ResolveEffectiveScriptId(s, isLinux);
+                if (effectiveScriptId is Guid id)
+                    return activeScriptTypes.TryGetValue(id, out var scriptType)
+                        && AutomationOsGuard.IsScriptTypeCompatible(scriptType, isLinux);
+
+                var (inlineContent, inlineShell) = SensorScriptResolver.ExtractInlineForOs(s.OptionsJson, isLinux);
+                if (inlineContent is null)
+                    return false;
+
+                if (isLinux
+                    && s.TargetOs == SensorTargetOs.All
+                    && string.IsNullOrWhiteSpace(inlineShell)
+                    && SensorScriptResolver.ExtractExplicitOsInline(s.OptionsJson, isLinux: true).Content is null)
+                {
+                    return false;
+                }
+
+                var parsedShell = AutomationOsGuard.TryParseInlineScriptType(inlineShell);
+                if (parsedShell.HasValue && !AutomationOsGuard.IsScriptTypeCompatible(parsedShell.Value, isLinux))
+                    return false;
+
+                return true;
+            })
             .OrderBy(s => s.DisplayOrder)
             .ThenBy(s => s.Id)
             .ToList();
@@ -629,7 +785,12 @@ public sealed class SensorDefinitionService(
 
     private async Task<Dictionary<Guid, string>> LoadScriptNamesAsync(IReadOnlyList<SensorDefinition> definitions, CancellationToken cancellationToken)
     {
-        var ids = definitions.Where(s => s.ScriptId.HasValue).Select(s => s.ScriptId!.Value).Distinct().ToList();
+        var ids = definitions
+            .SelectMany(s => new[] { s.ScriptId, s.LinuxScriptId })
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
         if (ids.Count == 0) return [];
 
         return await db.AutomationScriptDefinitions.AsNoTracking()
@@ -725,6 +886,7 @@ public sealed class SensorDefinitionService(
             Name = definition.Name,
             Description = definition.Description,
             SensorType = definition.SensorType,
+            TargetOs = definition.TargetOs,
             ScopeType = definition.ScopeType,
             ClientId = definition.ClientId,
             SiteId = definition.SiteId,
@@ -742,6 +904,8 @@ public sealed class SensorDefinitionService(
             OptionsJson = definition.OptionsJson,
             ScriptId = definition.ScriptId,
             ScriptName = definition.ScriptId is Guid id && scriptNames is not null && scriptNames.TryGetValue(id, out var name) ? name : null,
+            LinuxScriptId = definition.LinuxScriptId,
+            LinuxScriptName = definition.LinuxScriptId is Guid lid && scriptNames is not null && scriptNames.TryGetValue(lid, out var lname) ? lname : null,
             Channels = SensorChannelCatalog.Resolve(definition),
             MonitoredChannel = definition.MonitoredChannel,
             ExtractorsJson = definition.ExtractorsJson,

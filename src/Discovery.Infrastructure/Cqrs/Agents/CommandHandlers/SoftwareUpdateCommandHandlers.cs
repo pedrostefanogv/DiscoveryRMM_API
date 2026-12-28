@@ -32,6 +32,10 @@ public sealed class UpdateAgentSoftwareCommandHandler(
         if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, agent.SiteId))
             return Result<VoidResult>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
 
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<VoidResult>.Failure(Error.Validation("operatingSystem",
+                "Atualização via Loja Windows (Winget/Chocolatey/Custom) não é suportada em agentes Linux."));
+
         var installed = await softwareRepo.GetByInventoryIdAsync(cmd.InventoryId);
         if (installed is null || installed.AgentId != cmd.AgentId)
             return Result<VoidResult>.Failure(Error.NotFound("Software inventory item not found for this agent."));
@@ -115,6 +119,10 @@ public sealed class InstallAgentSoftwareCommandHandler(
         if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, agent.SiteId))
             return Result<VoidResult>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
 
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<VoidResult>.Failure(Error.Validation("operatingSystem",
+                "Instalação via Loja Windows (Winget/Chocolatey/Custom) não é suportada em agentes Linux."));
+
         var packageId = (cmd.PackageId ?? string.Empty).Trim();
         if (packageId.Length == 0)
             return Result<VoidResult>.Failure(Error.Validation("packageId",
@@ -188,6 +196,10 @@ public sealed class UninstallAgentSoftwareCommandHandler(
         var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Execute);
         if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, agent.SiteId))
             return Result<VoidResult>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
+
+        if (AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem))
+            return Result<VoidResult>.Failure(Error.Validation("operatingSystem",
+                "Desinstalação via Loja Windows (Winget/Chocolatey/Custom) não é suportada em agentes Linux."));
 
         var installed = await softwareRepo.GetByInventoryIdAsync(cmd.InventoryId);
         if (installed is null || installed.AgentId != cmd.AgentId)

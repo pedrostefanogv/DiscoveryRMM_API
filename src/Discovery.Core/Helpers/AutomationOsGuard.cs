@@ -47,6 +47,49 @@ public static class AutomationOsGuard
         return (true, null);
     }
 
+    public static bool IsTargetOsCompatible(SensorTargetOs targetOs, bool isLinux)
+        => targetOs switch
+        {
+            SensorTargetOs.All => true,
+            SensorTargetOs.Windows => !isLinux,
+            SensorTargetOs.Linux => isLinux,
+            _ => true
+        };
+
+    public static bool IsSensorTypeCompatible(SensorType sensorType, bool isLinux)
+    {
+        if (!isLinux)
+            return true;
+
+        return sensorType is not (
+            SensorType.ADConsistency
+            or SensorType.DefenderStatus
+            or SensorType.BitLocker
+            or SensorType.WindowsUpdateStatus
+            or SensorType.ScheduledTaskStatus
+            or SensorType.EventLogRate);
+    }
+
+    public static bool IsScriptTypeCompatible(AutomationScriptType scriptType, bool isLinux)
+        => isLinux
+            ? scriptType is not (AutomationScriptType.PowerShell or AutomationScriptType.Batch)
+            : scriptType is not AutomationScriptType.Shell;
+
+    public static AutomationScriptType? TryParseInlineScriptType(string? shell)
+    {
+        if (string.IsNullOrWhiteSpace(shell))
+            return null;
+
+        return shell.Trim().ToLowerInvariant() switch
+        {
+            "powershell" or "ps" or "ps1" or "pwsh" => AutomationScriptType.PowerShell,
+            "cmd" or "bat" or "batch" => AutomationScriptType.Batch,
+            "sh" or "bash" or "shell" or "zsh" => AutomationScriptType.Shell,
+            "python" or "python3" or "py" => AutomationScriptType.Python,
+            _ => null
+        };
+    }
+
     public static (bool Compatible, string? Reason) EvaluateTask(
         AutomationTaskActionType actionType,
         AutomationScriptType? scriptType,

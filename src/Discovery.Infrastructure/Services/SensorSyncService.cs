@@ -2,6 +2,7 @@ using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Exceptions;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -29,12 +30,18 @@ public sealed class SensorSyncService(
         // Precisa bater EXATAMENTE com o fingerprint do sync — inclusive com o
         // kill switch ligado/desligado (senão a aba mostraria "agente
         // desatualizado" para sempre quando os sensores estão desligados).
+        var agentOs = await db.Agents.AsNoTracking()
+            .Where(a => a.Id == agentId)
+            .Select(a => a.OperatingSystem)
+            .FirstOrDefaultAsync(cancellationToken);
+        var isLinux = AutomationOsGuard.IsLinuxOperatingSystem(agentOs);
+
         var settings = await SensorSettingsStore.LoadAsync(db, cancellationToken);
         var applicable = settings.Enabled
             ? await definitionService.ResolveApplicableAsync(agentId, cancellationToken)
             : [];
         var scripts = await LoadScriptsAsync(applicable, cancellationToken);
-        return SensorFingerprint.Compute(applicable, scripts);
+        return SensorFingerprint.Compute(applicable, scripts, isLinux);
     }
 
     public async Task<AgentSensorSyncResponse> SyncAsync(Guid agentId, AgentSensorSyncRequest request, CancellationToken cancellationToken = default)
@@ -42,6 +49,7 @@ public sealed class SensorSyncService(
         var agent = await db.Agents.FirstOrDefaultAsync(a => a.Id == agentId, cancellationToken)
             ?? throw new SensorValidationException("Agente não encontrado.");
 
+        var isLinux = AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem);
         var settings = await SensorSettingsStore.LoadAsync(db, cancellationToken);
 
         // Kill switch: sem sensores na policy o agente simplesmente não coleta.
@@ -49,7 +57,7 @@ public sealed class SensorSyncService(
             ? await definitionService.ResolveApplicableAsync(agentId, cancellationToken)
             : [];
         var scripts = await LoadScriptsAsync(applicable, cancellationToken);
-        var fingerprint = SensorFingerprint.Compute(applicable, scripts);
+        var fingerprint = SensorFingerprint.Compute(applicable, scripts, isLinux);
         var generatedAt = DateTime.UtcNow;
 
         // Registra o entregue só quando muda (mesmo racional do policy-sync:
@@ -78,32 +86,36 @@ public sealed class SensorSyncService(
             };
         }
 
-        var policies = applicable.Select(definition => new AgentSensorPolicyDto
+        var policies = applicable.Select(definition =>
         {
-            SensorId = definition.Id,
-            Key = definition.Key,
-            Name = definition.Name,
-            SensorType = definition.SensorType,
-            Target = definition.Target,
-            IntervalSeconds = SensorDefaults.EffectiveInterval(definition),
-            TimeoutSeconds = definition.TimeoutSeconds,
-            OptionsJson = definition.OptionsJson,
-            Channels = SensorChannelCatalog.Resolve(definition),
-            ExtractorsJson = definition.ExtractorsJson,
-            ExitCodeMapJson = definition.ExitCodeMapJson,
-            Script = definition.ScriptId is Guid scriptId && scripts.TryGetValue(scriptId, out var script)
-                ? new AgentSensorScriptRefDto
-                {
-                    ScriptId = script.Id,
-                    Name = script.Name,
-                    Version = script.Version,
-                    Summary = script.Summary,
-                    ScriptType = script.ScriptType,
-                    LastUpdatedAt = script.LastUpdatedAt,
-                    ContentHashSha256 = SensorFingerprint.Hash(script.Content),
-                    Content = script.Content
-                }
-                : null
+            var effectiveScriptId = SensorScriptResolver.ResolveEffectiveScriptId(definition, isLinux);
+            return new AgentSensorPolicyDto
+            {
+                SensorId = definition.Id,
+                Key = definition.Key,
+                Name = definition.Name,
+                SensorType = definition.SensorType,
+                Target = definition.Target,
+                IntervalSeconds = SensorDefaults.EffectiveInterval(definition),
+                TimeoutSeconds = definition.TimeoutSeconds,
+                OptionsJson = SensorScriptResolver.ResolveEffectiveOptionsJson(definition, isLinux),
+                Channels = SensorChannelCatalog.Resolve(definition),
+                ExtractorsJson = definition.ExtractorsJson,
+                ExitCodeMapJson = definition.ExitCodeMapJson,
+                Script = effectiveScriptId is Guid scriptId && scripts.TryGetValue(scriptId, out var script)
+                    ? new AgentSensorScriptRefDto
+                    {
+                        ScriptId = script.Id,
+                        Name = script.Name,
+                        Version = script.Version,
+                        Summary = script.Summary,
+                        ScriptType = script.ScriptType,
+                        LastUpdatedAt = script.LastUpdatedAt,
+                        ContentHashSha256 = SensorFingerprint.Hash(script.Content),
+                        Content = script.Content
+                    }
+                    : null
+            };
         }).ToList();
 
         return new AgentSensorSyncResponse
@@ -123,8 +135,10 @@ public sealed class SensorSyncService(
         CancellationToken cancellationToken)
     {
         var ids = definitions
-            .Where(d => d.SensorType == SensorType.Script && d.ScriptId.HasValue)
-            .Select(d => d.ScriptId!.Value)
+            .Where(d => d.SensorType == SensorType.Script)
+            .SelectMany(d => new[] { d.ScriptId, d.LinuxScriptId })
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
             .Distinct()
             .ToList();
 
