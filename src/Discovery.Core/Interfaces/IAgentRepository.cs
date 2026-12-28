@@ -61,4 +61,10 @@ public interface IAgentRepository
     /// </summary>
     Task UpdateMtlsCertAsync(Guid id, string serialNumber, DateTime expiresAtUtc, CancellationToken ct = default)
         => Task.CompletedTask;
+
+    /// <summary>
+    /// Persiste o estado da sessão gráfica (Linux Desktop: X11 / Wayland) reportado no heartbeat.
+    /// </summary>
+    Task UpdateGraphicalSessionAsync(Guid id, bool hasGraphicalSession, string? displayServer, CancellationToken ct = default)
+        => Task.CompletedTask;
 }

@@ -74,6 +74,12 @@ public class Agent
     public string? MtlsCertSerial { get; set; }
     public DateTime? MtlsCertExpiresAtUtc { get; set; }
 
+    // ── Sessão gráfica (Linux Desktop: X11 / Wayland) ─────────────────────
+    /// <summary>Indica se o agente possui sessão gráfica ativa reportada no heartbeat.</summary>
+    public bool HasGraphicalSession { get; set; }
+    /// <summary>Servidor gráfico normalizado: "x11", "wayland" ou null.</summary>
+    public string? DisplayServer { get; set; }
+
     /// <summary>
     /// Status de conectividade real (Online/Offline). O modo de manutenção é
     /// ortogonal (ver <see cref="MaintenanceEnabled"/>), permitindo que o operador

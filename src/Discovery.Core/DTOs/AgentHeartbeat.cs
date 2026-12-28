@@ -65,5 +65,9 @@ public record AgentHeartbeat(
     double? Load1m = null,
     double? Load5m = null,
     double? Load15m = null,
-    double? SwapUsedPercent = null
+    double? SwapUsedPercent = null,
+
+    // ── Sessão gráfica (Linux Desktop: X11 / Wayland) ──
+    bool? HasGraphicalSession = null,
+    string? DisplayServer = null
 );

@@ -117,6 +117,7 @@ public class AgentRepository : IAgentRepository, IAgentSensorSyncRepository
         existingAgent.PendingReboot = agent.PendingReboot;
         existingAgent.PendingRebootReasons = agent.PendingRebootReasons;
         existingAgent.PendingRebootCheckedAt = agent.PendingRebootCheckedAt;
+        // HasGraphicalSession e DisplayServer são gerenciados exclusivamente por UpdateGraphicalSessionAsync.
         existingAgent.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync();
@@ -147,6 +148,18 @@ public class AgentRepository : IAgentRepository, IAgentSensorSyncRepository
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(agent => agent.MtlsCertSerial, _ => serialNumber)
                 .SetProperty(agent => agent.MtlsCertExpiresAtUtc, _ => expiresAtUtc), ct);
+    }
+
+    public async Task UpdateGraphicalSessionAsync(Guid id, bool hasGraphicalSession, string? displayServer, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        await _db.Agents
+            .IgnoreQueryFilters()
+            .Where(agent => agent.Id == id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(agent => agent.HasGraphicalSession, _ => hasGraphicalSession)
+                .SetProperty(agent => agent.DisplayServer, _ => displayServer)
+                .SetProperty(agent => agent.UpdatedAt, _ => now), ct);
     }
 
     public async Task ApproveZeroTouchAsync(Guid agentId)

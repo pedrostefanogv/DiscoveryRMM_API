@@ -14,8 +14,19 @@ public static class AutomationOsGuard
             return false;
 
         var os = operatingSystem.Trim().ToLowerInvariant();
-        if (os.Contains("windows", StringComparison.Ordinal))
+        if (os.Contains("windows", StringComparison.Ordinal) ||
+            os.Contains("darwin", StringComparison.Ordinal) ||
+            os.Contains("macos", StringComparison.Ordinal) ||
+            os.Contains("mac os", StringComparison.Ordinal) ||
+            os.Contains("solaris", StringComparison.Ordinal) ||
+            os.Contains("sunos", StringComparison.Ordinal) ||
+            os.Contains("freebsd", StringComparison.Ordinal) ||
+            os.Contains("openbsd", StringComparison.Ordinal) ||
+            os.Contains("netbsd", StringComparison.Ordinal))
             return false;
+
+        if (os is "arch" or "void" or "mint" or "alma")
+            return true;
 
         return os.Contains("linux", StringComparison.Ordinal) ||
                os.Contains("ubuntu", StringComparison.Ordinal) ||
@@ -25,11 +36,35 @@ public static class AutomationOsGuard
                os.Contains("rhel", StringComparison.Ordinal) ||
                os.Contains("red hat", StringComparison.Ordinal) ||
                os.Contains("rocky", StringComparison.Ordinal) ||
-               os.Contains("alma", StringComparison.Ordinal) ||
+               os.Contains("almalinux", StringComparison.Ordinal) ||
                os.Contains("suse", StringComparison.Ordinal) ||
                os.Contains("alpine", StringComparison.Ordinal) ||
-               os.Contains("arch", StringComparison.Ordinal) ||
-               os.Contains("oracle", StringComparison.Ordinal);
+               os.Contains("arch linux", StringComparison.Ordinal) ||
+               os.Contains("oracle linux", StringComparison.Ordinal) ||
+               os.Contains("zorin", StringComparison.Ordinal) ||
+               os.Contains("pop!_os", StringComparison.Ordinal) ||
+               os.Contains("pop_os", StringComparison.Ordinal) ||
+               os.Contains("elementary", StringComparison.Ordinal) ||
+               os.Contains("linux mint", StringComparison.Ordinal) ||
+               os.Contains("manjaro", StringComparison.Ordinal) ||
+               os.Contains("kali", StringComparison.Ordinal) ||
+               os.Contains("nixos", StringComparison.Ordinal) ||
+               os.Contains("gentoo", StringComparison.Ordinal) ||
+               os.Contains("deepin", StringComparison.Ordinal) ||
+               os.Contains("endeavouros", StringComparison.Ordinal) ||
+               os.Contains("garuda", StringComparison.Ordinal) ||
+               os.Contains("nobara", StringComparison.Ordinal) ||
+               os.Contains("bazzite", StringComparison.Ordinal) ||
+               os.Contains("cachyos", StringComparison.Ordinal) ||
+               os.Contains("solus", StringComparison.Ordinal) ||
+               os.Contains("void linux", StringComparison.Ordinal) ||
+               os.Contains("raspbian", StringComparison.Ordinal) ||
+               os.Contains("armbian", StringComparison.Ordinal) ||
+               os.Contains("parrot", StringComparison.Ordinal) ||
+               os.Contains("kde neon", StringComparison.Ordinal) ||
+               os.Contains("slackware", StringComparison.Ordinal) ||
+               os.Contains("mageia", StringComparison.Ordinal) ||
+               os.Contains("proxmox", StringComparison.Ordinal);
     }
 
     public static (bool Compatible, string? Reason) Evaluate(AutomationScriptType scriptType, string? operatingSystem)

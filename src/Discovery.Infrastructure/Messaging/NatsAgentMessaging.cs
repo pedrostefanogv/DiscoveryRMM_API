@@ -698,7 +698,10 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         heartbeat.Load1m,
         heartbeat.Load5m,
         heartbeat.Load15m,
-        heartbeat.SwapUsedPercent
+        heartbeat.SwapUsedPercent,
+        // Sessão gráfica (Linux Desktop: X11 / Wayland)
+        heartbeat.HasGraphicalSession,
+        heartbeat.DisplayServer
     };
 
     internal async Task HandleHeartbeatMessageAsync(string subject, string? data, CancellationToken cancellationToken)
@@ -738,11 +741,15 @@ public class NatsAgentMessaging : IAgentMessaging, IAsyncDisposable
         }
 
         // Identidade autoritativa vem sempre do msg.Subject (nunca do payload JSON).
+        var normalizedDisplayServer = heartbeat.HasGraphicalSession == true
+            ? HeartbeatCacheService.NormalizeDisplayServer(heartbeat.DisplayServer)
+            : null;
         heartbeat = heartbeat with
         {
             AgentId = subjectAgentId,
             ClientId = subjectClientId,
             SiteId = subjectSiteId,
+            DisplayServer = normalizedDisplayServer,
         };
 
         // Cache no Redis com métricas (write-behind evita escrita direta no PostgreSQL)

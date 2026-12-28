@@ -32,7 +32,9 @@ internal static class AgentQueryHelper
         LoggedUser: a.LoggedUser,
         PendingReboot: a.PendingReboot,
         PendingRebootReasons: a.PendingRebootReasons,
-        PendingRebootCheckedAt: a.PendingRebootCheckedAt);
+        PendingRebootCheckedAt: a.PendingRebootCheckedAt,
+        HasGraphicalSession: a.HasGraphicalSession,
+        DisplayServer: a.DisplayServer);
 
     /// <summary>
     /// Identidade da máquina por agente, vinda de <c>agent_hardware_info</c>:
@@ -123,7 +125,8 @@ internal static class AgentQueryHelper
                 hb.IpAddress, hb.Hostname, version, commitHash,
                 hb.LastHeartbeatAt, hb.LastHeartbeatAt,
                 hb.HasBattery, hb.BatteryPercent, hb.BatteryOnAc, hb.BatteryCharging,
-                hb.Load1m, hb.Load5m, hb.Load15m, hb.SwapUsedPercent),
+                hb.Load1m, hb.Load5m, hb.Load15m, hb.SwapUsedPercent,
+                hb.HasGraphicalSession, hb.HasGraphicalSession == false ? null : hb.DisplayServer),
             PendingReboot: a.PendingReboot,
             PendingRebootReasons: a.PendingRebootReasons,
             PendingRebootCheckedAt: a.PendingRebootCheckedAt,
@@ -131,7 +134,11 @@ internal static class AgentQueryHelper
             MaintenanceReason: a.MaintenanceReason,
             MaintenanceChangedAt: a.MaintenanceChangedAt,
             MaintenanceChangedByUserId: a.MaintenanceChangedByUserId,
-            MaintenanceUntilUtc: a.MaintenanceUntilUtc);
+            MaintenanceUntilUtc: a.MaintenanceUntilUtc,
+            HasGraphicalSession: hb?.HasGraphicalSession ?? a.HasGraphicalSession,
+            DisplayServer: hb?.HasGraphicalSession.HasValue == true
+                ? (hb.HasGraphicalSession.Value ? hb.DisplayServer : null)
+                : a.DisplayServer);
 
         return WithLiveLoggedUser(dto, a, hb);
     }
@@ -167,6 +174,11 @@ internal static class AgentQueryHelper
         if (heartbeat is null) return;
         agent.Status = AgentStatus.Online;
         agent.LastSeenAt = heartbeat.LastHeartbeatAt;
+        if (heartbeat.HasGraphicalSession.HasValue)
+        {
+            agent.HasGraphicalSession = heartbeat.HasGraphicalSession.Value;
+            agent.DisplayServer = heartbeat.HasGraphicalSession.Value ? heartbeat.DisplayServer : null;
+        }
     }
 
     internal static bool IsAgentStale(Agent agent, int onlineGraceSeconds)

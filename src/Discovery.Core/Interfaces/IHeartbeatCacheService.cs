@@ -154,4 +154,8 @@ public class HeartbeatCacheEntry
     public double? Load5m { get; init; }
     public double? Load15m { get; init; }
     public double? SwapUsedPercent { get; init; }
+
+    // ── Sessão gráfica (Linux Desktop: X11 / Wayland) ──
+    public bool? HasGraphicalSession { get; init; }
+    public string? DisplayServer { get; init; }
 }

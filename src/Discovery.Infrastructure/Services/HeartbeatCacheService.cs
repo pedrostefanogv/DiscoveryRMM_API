@@ -36,6 +36,20 @@ public class HeartbeatCacheService : IHeartbeatCacheService
 
     private readonly ConcurrentDictionary<Guid, (int TtlSeconds, DateTime CachedAtUtc)> _siteTtlCache = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _lastDbTouchUtc = new();
+    private readonly ConcurrentDictionary<Guid, (bool HasGraphical, string? DisplayServer)> _lastGraphicalSession = new();
+
+    public static string? NormalizeDisplayServer(string? displayServer)
+    {
+        if (string.IsNullOrWhiteSpace(displayServer))
+            return null;
+
+        return displayServer.Trim().ToLowerInvariant() switch
+        {
+            "x11" => "x11",
+            "wayland" => "wayland",
+            _ => null
+        };
+    }
 
     public HeartbeatCacheService(
         IRedisService redis,
@@ -132,11 +146,26 @@ public class HeartbeatCacheService : IHeartbeatCacheService
     public async Task<bool> SetHeartbeatAsync(AgentHeartbeat heartbeat, AgentStatus status, CancellationToken ct = default)
     {
         var agentId = heartbeat.AgentId;
+        var hasGraphical = heartbeat.HasGraphicalSession;
+        var normalizedDisplayServer = hasGraphical.HasValue
+            ? (hasGraphical.Value ? NormalizeDisplayServer(heartbeat.DisplayServer) : null)
+            : null;
 
         if (!_redis.IsConnected)
         {
             // Fallback: escreve direto no DB quando Redis indisponível
-            try { await UseScopedAsync(repo => repo.UpdateStatusAsync(agentId, status, heartbeat.IpAddress)); }
+            try
+            {
+                await UseScopedAsync(async repo =>
+                {
+                    await repo.UpdateStatusAsync(agentId, status, heartbeat.IpAddress);
+                    if (hasGraphical.HasValue)
+                    {
+                        await repo.UpdateGraphicalSessionAsync(agentId, hasGraphical.Value, normalizedDisplayServer, ct);
+                        _lastGraphicalSession[agentId] = (hasGraphical.Value, normalizedDisplayServer);
+                    }
+                });
+            }
             catch (Exception ex) { _logger.LogWarning(ex, "Heartbeat DB fallback failed for {AgentId}", agentId); }
             return false;
         }
@@ -184,7 +213,10 @@ public class HeartbeatCacheService : IHeartbeatCacheService
                 Load1m = heartbeat.Load1m,
                 Load5m = heartbeat.Load5m,
                 Load15m = heartbeat.Load15m,
-                SwapUsedPercent = heartbeat.SwapUsedPercent
+                SwapUsedPercent = heartbeat.SwapUsedPercent,
+                // ── Sessão gráfica (Linux Desktop: X11 / Wayland) ──
+                HasGraphicalSession = hasGraphical,
+                DisplayServer = normalizedDisplayServer
             };
 
             var json = JsonSerializer.Serialize(entry, JsonOptions);
@@ -194,12 +226,28 @@ public class HeartbeatCacheService : IHeartbeatCacheService
             // Atomico: tenta SET NX primeiro. Se ja existir, apenas atualiza TTL.
             // Isso elimina a race condition TOCTOU do padrao GET→SET anterior.
             var acquired = await _redis.SetIfNotExistsAsync(key, json, ttlSeconds);
+            var graphicalChanged = hasGraphical.HasValue && (
+                !_lastGraphicalSession.TryGetValue(agentId, out var prevGraphical) ||
+                prevGraphical.HasGraphical != hasGraphical.Value ||
+                !string.Equals(prevGraphical.DisplayServer, normalizedDisplayServer, StringComparison.Ordinal));
+
             if (acquired)
             {
                 // Chave NAO existia → transicao Offline→Online.
                 _logger.LogDebug("Agent {AgentId} transitioned Offline → Online — persisting to DB", agentId);
                 _lastDbTouchUtc[agentId] = DateTime.UtcNow;
-                try { await UseScopedAsync(repo => repo.UpdateStatusAsync(agentId, AgentStatus.Online, heartbeat.IpAddress)); }
+                try
+                {
+                    await UseScopedAsync(async repo =>
+                    {
+                        await repo.UpdateStatusAsync(agentId, AgentStatus.Online, heartbeat.IpAddress);
+                        if (hasGraphical.HasValue)
+                        {
+                            await repo.UpdateGraphicalSessionAsync(agentId, hasGraphical.Value, normalizedDisplayServer, ct);
+                            _lastGraphicalSession[agentId] = (hasGraphical.Value, normalizedDisplayServer);
+                        }
+                    });
+                }
                 catch (Exception ex) { _logger.LogWarning(ex, "Failed to persist Online status for {AgentId}", agentId); }
                 return true;
             }
@@ -208,11 +256,25 @@ public class HeartbeatCacheService : IHeartbeatCacheService
             await _redis.SetAsync(key, json, ttlSeconds);
 
             var nowUtc = DateTime.UtcNow;
-            if (!_lastDbTouchUtc.TryGetValue(agentId, out var lastTouch) || nowUtc - lastTouch >= DbTouchInterval)
+            var shouldTouchDb = !_lastDbTouchUtc.TryGetValue(agentId, out var lastTouch) || nowUtc - lastTouch >= DbTouchInterval;
+            if (shouldTouchDb || graphicalChanged)
             {
-                _lastDbTouchUtc[agentId] = nowUtc;
-                try { await UseScopedAsync(repo => repo.UpdateStatusAsync(agentId, AgentStatus.Online, heartbeat.IpAddress)); }
-                catch (Exception ex) { _logger.LogWarning(ex, "Failed periodic DB LastSeenAt refresh for {AgentId}", agentId); }
+                if (shouldTouchDb)
+                    _lastDbTouchUtc[agentId] = nowUtc;
+                try
+                {
+                    await UseScopedAsync(async repo =>
+                    {
+                        if (shouldTouchDb)
+                            await repo.UpdateStatusAsync(agentId, AgentStatus.Online, heartbeat.IpAddress);
+                        if (hasGraphical.HasValue && graphicalChanged)
+                        {
+                            await repo.UpdateGraphicalSessionAsync(agentId, hasGraphical.Value, normalizedDisplayServer, ct);
+                            _lastGraphicalSession[agentId] = (hasGraphical.Value, normalizedDisplayServer);
+                        }
+                    });
+                }
+                catch (Exception ex) { _logger.LogWarning(ex, "Failed periodic DB LastSeenAt/graphical session refresh for {AgentId}", agentId); }
             }
 
             return false;
@@ -349,6 +411,7 @@ public class HeartbeatCacheService : IHeartbeatCacheService
     public async Task RemoveHeartbeatAsync(Guid agentId, CancellationToken ct = default)
     {
         _lastDbTouchUtc.TryRemove(agentId, out _);
+        _lastGraphicalSession.TryRemove(agentId, out _);
 
         if (!_redis.IsConnected)
         {

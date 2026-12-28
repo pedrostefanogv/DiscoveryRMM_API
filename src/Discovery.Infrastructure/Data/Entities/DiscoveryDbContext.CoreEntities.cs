@@ -195,6 +195,13 @@ public partial class DiscoveryDbContext
                 .HasColumnName("mtls_cert_expires_at_utc")
                 .HasColumnType("timestamptz");
 
+            entity.Property(agent => agent.HasGraphicalSession)
+                .HasColumnName("has_graphical_session")
+                .HasDefaultValue(false);
+            entity.Property(agent => agent.DisplayServer)
+                .HasColumnName("display_server")
+                .HasMaxLength(16);
+
             entity.Ignore(agent => agent.EffectiveStatus);
 
             entity.HasOne<Site>()

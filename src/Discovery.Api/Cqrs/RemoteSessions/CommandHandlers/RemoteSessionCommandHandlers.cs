@@ -36,7 +36,8 @@ public sealed class StartRemoteSessionCommandHandler(
     IScopeContext scopeContext,
     IConfigurationResolver configurationResolver,
     ILogger<StartRemoteSessionCommandHandler> logger,
-    ITicketRepository? ticketRepo = null
+    ITicketRepository? ticketRepo = null,
+    IHeartbeatCacheService? heartbeatCache = null
 ) : IRequestHandler<StartRemoteSessionCommand, Result<RemoteSessionResponseDto>>
 {
     public async ValueTask<Result<RemoteSessionResponseDto>> Handle(StartRemoteSessionCommand cmd, CancellationToken ct)
@@ -142,6 +143,25 @@ public sealed class StartRemoteSessionCommandHandler(
         {
             logger.LogError("[RemoteSession] StartSession: UserId é Guid.Empty — sessão será criada como órfã! AgentId={AgentId}", cmd.AgentId);
             return Result<RemoteSessionResponseDto>.Failure(Error.Unauthorized("UserId is required to create a session."));
+        }
+
+        // ── Sessão gráfica obrigatória para Tela Remota em Linux ──
+        var isLinux = AutomationOsGuard.IsLinuxOperatingSystem(agent.OperatingSystem);
+        if (isLinux && cmd.Kind is RemoteSessionKind.Screen or RemoteSessionKind.All)
+        {
+            var hb = heartbeatCache is not null
+                ? await heartbeatCache.GetHeartbeatAsync(cmd.AgentId, ct)
+                : null;
+            var hasGraphicalSession = hb?.HasGraphicalSession ?? agent.HasGraphicalSession;
+            if (!hasGraphicalSession)
+            {
+                logger.LogInformation(
+                    "[RemoteSession] StartSession recusado: host Linux headless {AgentId} ({Os}) sem sessão gráfica ativa para Kind={Kind}",
+                    cmd.AgentId, agent.OperatingSystem, cmd.Kind);
+                return Result<RemoteSessionResponseDto>.Failure(Error.Validation(
+                    "kind",
+                    "Este host Linux não possui sessão gráfica ativa; use Terminal, Arquivos ou Proxy."));
+            }
         }
 
         // ── Política de consentimento (somente desktop) ──

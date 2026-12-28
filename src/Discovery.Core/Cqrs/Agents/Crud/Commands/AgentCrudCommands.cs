@@ -88,7 +88,11 @@ public sealed record AgentDto(
     DateTime? MaintenanceChangedAt = null,
     Guid? MaintenanceChangedByUserId = null,
     DateTime? MaintenanceUntilUtc = null,
-    bool IsStale = false
+    bool IsStale = false,
+    /// <summary>Indica se o agente possui sessão gráfica ativa (Linux Desktop).</summary>
+    bool HasGraphicalSession = false,
+    /// <summary>Servidor gráfico normalizado: "x11", "wayland" ou null.</summary>
+    string? DisplayServer = null
 );
 
 /// <summary>Página de agentes na lixeira (soft-deleted), com o clientId já resolvido.</summary>
@@ -131,5 +135,7 @@ public sealed record HeartbeatMetricsDto(
     double? Load1m = null,
     double? Load5m = null,
     double? Load15m = null,
-    double? SwapUsedPercent = null
+    double? SwapUsedPercent = null,
+    bool? HasGraphicalSession = null,
+    string? DisplayServer = null
 );
