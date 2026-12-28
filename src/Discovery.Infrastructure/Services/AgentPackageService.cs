@@ -203,14 +203,16 @@ public class AgentPackageService : IAgentPackageService
     }
 
     /// <summary>
-    /// Returns true only when <c>AgentPackage:BuildLinux</c> (or profile override)
-    /// is explicitly set to true. Defaults to false so existing Windows-only
-    /// deployments never regress.
+    /// Returns true by default so servers automatically compile Linux headless binaries
+    /// alongside Windows. Set <c>AgentPackage:BuildLinux</c> (or profile override)
+    /// to <c>false</c> to disable Linux builds explicitly.
     /// </summary>
     public bool IsLinuxBuildEnabled()
     {
         var raw = GetAgentPackageSetting("BuildLinux");
-        return bool.TryParse(raw?.Trim(), out var enabled) && enabled;
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+        return bool.TryParse(raw.Trim(), out var enabled) ? enabled : true;
     }
 
     /// <summary>

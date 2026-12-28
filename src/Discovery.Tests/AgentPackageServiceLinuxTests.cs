@@ -26,17 +26,17 @@ public class AgentPackageServiceLinuxTests
     }
 
     [Test]
-    public void IsLinuxBuildEnabled_DefaultsToFalse()
+    public void IsLinuxBuildEnabled_DefaultsToTrue()
     {
         var service = CreateService();
 
-        Assert.That(service.IsLinuxBuildEnabled(), Is.False);
+        Assert.That(service.IsLinuxBuildEnabled(), Is.True);
     }
 
     [TestCase("true", true)]
     [TestCase("True", true)]
     [TestCase("false", false)]
-    [TestCase("invalid", false)]
+    [TestCase("invalid", true)]
     public void IsLinuxBuildEnabled_RespectsConfiguration(string value, bool expected)
     {
         var service = CreateService(new Dictionary<string, string?>
