@@ -275,6 +275,19 @@ _trigger_agent_rebuild_via_api() {
         build_arch="$(_json_field "$status_body" "architecture")"
         ui_ok "Agent rebuild concluido com sucesso (sem downtime da API) em ${waited}s"
         log "Build publicado: version=${build_version:-?}, platform=${build_platform:-?}/${build_arch:-?}, file=${build_file:-?}, id=${build_id:-?}"
+        local api_base_url="${status_endpoint%%/api/*}"
+        local linux_arch linux_body linux_ver linux_commit linux_sha
+        for linux_arch in amd64 arm64; do
+          linux_body="$(curl -fsS --max-time 10 --connect-timeout 5 "${api_base_url}/api/v1/download/agent/version?platform=linux&architecture=${linux_arch}" 2>/dev/null || true)"
+          if [[ -n "$linux_body" ]]; then
+            linux_ver="$(_json_field "$linux_body" "version")"
+            linux_commit="$(_json_field "$linux_body" "commitHash")"
+            linux_sha="$(_json_field "$linux_body" "sha256")"
+            log "Build Linux publicado: platform=linux/${linux_arch}, version=${linux_ver:-?}, commit=${linux_commit:-?}, sha256=${linux_sha:0:12}"
+          else
+            warn "Build Linux nao disponivel para platform=linux/${linux_arch} apos rebuild."
+          fi
+        done
         return 0
         ;;
       Failed)
