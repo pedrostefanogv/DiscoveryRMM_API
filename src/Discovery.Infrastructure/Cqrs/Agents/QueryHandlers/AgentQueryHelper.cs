@@ -34,7 +34,12 @@ internal static class AgentQueryHelper
         PendingRebootReasons: a.PendingRebootReasons,
         PendingRebootCheckedAt: a.PendingRebootCheckedAt,
         HasGraphicalSession: a.HasGraphicalSession,
-        DisplayServer: a.DisplayServer);
+        DisplayServer: a.DisplayServer,
+        MachineTypeOverride: a.MachineTypeOverride,
+        MachineTypeSource: a.MachineTypeOverride is not null ? "manual" : "auto",
+        MachineType: a.MachineTypeOverride,
+        IsServer: a.MachineTypeOverride is not null ? a.MachineTypeOverride == "server" : null,
+        IsLaptop: a.MachineTypeOverride is not null ? a.MachineTypeOverride is "notebook" or "tablet" : null);
 
     /// <summary>
     /// Identidade da máquina por agente, vinda de <c>agent_hardware_info</c>:
@@ -138,7 +143,12 @@ internal static class AgentQueryHelper
             HasGraphicalSession: hb?.HasGraphicalSession ?? a.HasGraphicalSession,
             DisplayServer: hb?.HasGraphicalSession.HasValue == true
                 ? (hb.HasGraphicalSession.Value ? hb.DisplayServer : null)
-                : a.DisplayServer);
+                : a.DisplayServer,
+            MachineTypeOverride: a.MachineTypeOverride,
+            MachineTypeSource: a.MachineTypeOverride is not null ? "manual" : "auto",
+            MachineType: a.MachineTypeOverride,
+            IsServer: a.MachineTypeOverride is not null ? a.MachineTypeOverride == "server" : null,
+            IsLaptop: a.MachineTypeOverride is not null ? a.MachineTypeOverride is "notebook" or "tablet" : null);
 
         return WithLiveLoggedUser(dto, a, hb);
     }
@@ -149,13 +159,20 @@ internal static class AgentQueryHelper
     /// todos os chamadores existentes a carregar hardware só para montar o DTO.
     /// </summary>
     internal static AgentDto MapToDto(Agent a, HeartbeatCacheEntry? hb, AgentMachineIdentity identity)
-        => MapToDto(a, hb) with
+    {
+        var hasOverride = !string.IsNullOrWhiteSpace(a.MachineTypeOverride);
+        var overrideType = hasOverride ? a.MachineTypeOverride!.Trim().ToLowerInvariant() : null;
+        return MapToDto(a, hb) with
         {
-            IsServer = identity.IsServer,
+            IsServer = hasOverride ? overrideType == "server" : identity.IsServer,
             ProductType = identity.ProductType,
-            IsLaptop = identity.IsLaptop,
-            MachineType = identity.MachineType
+            IsLaptop = hasOverride ? overrideType is "notebook" or "tablet" : identity.IsLaptop,
+            MachineType = hasOverride ? overrideType : identity.MachineType,
+            MachineTypeOverride = overrideType,
+            DetectedMachineType = identity.MachineType,
+            MachineTypeSource = hasOverride ? "manual" : "auto"
         };
+    }
 
     /// <summary>
     /// Precedência do usuário logado: heartbeat ao vivo (Redis) → último

@@ -312,7 +312,12 @@ public class LinuxGraphicalSessionTests
             _ => DefaultFor(m)
         });
 
-        var handler = new GetAgentByIdQueryHandler(agentRepo, hbCache, configResolver, siteRepo, scopeContext);
+        var hardwareRepo = StubProxy<IAgentHardwareRepository>.Create((m, _) => m.Name switch
+        {
+            nameof(IAgentHardwareRepository.GetByAgentIdsAsync) => Task.FromResult<IReadOnlyDictionary<Guid, AgentHardwareInfo>>(new Dictionary<Guid, AgentHardwareInfo>()),
+            _ => DefaultFor(m)
+        });
+        var handler = new GetAgentByIdQueryHandler(agentRepo, hardwareRepo, hbCache, configResolver, siteRepo, scopeContext);
 
         // Live Redis tem sessão gráfica ativa (Wayland) sobrescrevendo DB false
         var activeRes = await handler.Handle(new GetAgentByIdQuery(agentId), CancellationToken.None);

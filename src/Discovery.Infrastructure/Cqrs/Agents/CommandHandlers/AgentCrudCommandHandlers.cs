@@ -192,6 +192,113 @@ public sealed class UpdateAgentCommandHandler(
     }
 }
 
+public sealed class SetAgentMachineTypeCommandHandler(
+    IAgentRepository agentRepo,
+    IAgentHardwareRepository hardwareRepo,
+    IHeartbeatCacheService heartbeatCache,
+    IRedisService redis,
+    ISiteRepository siteRepo,
+    IScopeContext scopeContext
+) : IRequestHandler<SetAgentMachineTypeCommand, Result<AgentDto>>
+{
+    private static readonly HashSet<string> AllowedTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "server", "desktop", "notebook", "tablet"
+    };
+
+    internal static (bool Valid, string? Normalized) NormalizeOverride(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || string.Equals(value.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+            return (true, null);
+
+        var normalized = value.Trim().ToLowerInvariant();
+        if (!AllowedTypes.Contains(normalized))
+            return (false, null);
+
+        return (true, normalized);
+    }
+
+    public async ValueTask<Result<AgentDto>> Handle(SetAgentMachineTypeCommand cmd, CancellationToken ct)
+    {
+        var (valid, normalized) = NormalizeOverride(cmd.MachineType);
+        if (!valid)
+            return Result<AgentDto>.Failure(Error.Validation("machineType", "Tipo inválido. Use server, desktop, notebook, tablet ou null (automático)."));
+
+        var agent = await agentRepo.GetByIdAsync(cmd.Id);
+        if (agent is null)
+            return Result<AgentDto>.Failure(Error.NotFound("Agent not found."));
+
+        var site = await siteRepo.GetByIdAsync(agent.SiteId);
+        var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Edit);
+        if (!TenantScopePolicy.Allows(access, site?.ClientId ?? Guid.Empty, agent.SiteId))
+            return Result<AgentDto>.Failure(Error.Forbidden("Você não tem acesso a este agente."));
+
+        await agentRepo.SetMachineTypeOverrideAsync(agent.Id, normalized, cmd.ChangedByUserId, ct);
+        agent.MachineTypeOverride = normalized;
+        agent.MachineTypeOverrideAt = normalized is null ? null : DateTime.UtcNow;
+        agent.MachineTypeOverrideByUserId = normalized is null ? null : cmd.ChangedByUserId;
+
+        await CreateAgentCommandHandler.InvalidateCachesAsync(redis, siteRepo, agent.SiteId, previousSiteId: null, agentId: agent.Id);
+
+        var heartbeat = await heartbeatCache.GetHeartbeatAsync(agent.Id);
+        var machineByAgent = await AgentQueryHelper.GetMachineIdentityByAgentAsync(hardwareRepo, [agent.Id], ct);
+        var dto = AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id));
+        if (site is not null)
+            dto = dto with { ClientId = site.ClientId };
+
+        return Result<AgentDto>.Success(dto);
+    }
+}
+
+public sealed class SetAgentMachineTypeBulkCommandHandler(
+    IAgentRepository agentRepo,
+    IRedisService redis,
+    ISiteRepository siteRepo,
+    IScopeContext scopeContext
+) : IRequestHandler<SetAgentMachineTypeBulkCommand, Result<int>>
+{
+    public async ValueTask<Result<int>> Handle(SetAgentMachineTypeBulkCommand cmd, CancellationToken ct)
+    {
+        var (valid, normalized) = SetAgentMachineTypeCommandHandler.NormalizeOverride(cmd.MachineType);
+        if (!valid)
+            return Result<int>.Failure(Error.Validation("machineType", "Tipo inválido. Use server, desktop, notebook, tablet ou null (automático)."));
+
+        var distinctIds = (cmd.AgentIds ?? []).Where(id => id != Guid.Empty).Distinct().ToList();
+        if (distinctIds.Count == 0)
+            return Result<int>.Success(0);
+
+        var agents = await agentRepo.GetByIdsAsync(distinctIds, ct);
+        if (agents.Count == 0)
+            return Result<int>.Success(0);
+
+        var access = await scopeContext.GetAccessAsync(ResourceType.Agents, ActionType.Edit);
+        var sites = await siteRepo.GetByIdsAsync(agents.Select(a => a.SiteId).Distinct().ToList(), includeInactive: true);
+        var clientBySite = sites.ToDictionary(s => s.Id, s => s.ClientId);
+
+        var allowedIds = new List<Guid>(agents.Count);
+        var touchedSiteIds = new HashSet<Guid>();
+        foreach (var agent in agents)
+        {
+            var clientId = clientBySite.GetValueOrDefault(agent.SiteId);
+            if (!TenantScopePolicy.Allows(access, clientId, agent.SiteId))
+                continue;
+            allowedIds.Add(agent.Id);
+            touchedSiteIds.Add(agent.SiteId);
+        }
+
+        if (allowedIds.Count == 0)
+            return Result<int>.Failure(Error.Forbidden("Você não tem permissão para editar nenhum dos agentes selecionados."));
+
+        var updated = await agentRepo.SetMachineTypeOverrideBulkAsync(allowedIds, normalized, cmd.ChangedByUserId, ct);
+        foreach (var siteId in touchedSiteIds)
+            await CreateAgentCommandHandler.InvalidateCachesAsync(redis, siteRepo, siteId, previousSiteId: null);
+        foreach (var agentId in allowedIds)
+            await redis.DeleteAsync($"agents:single:{agentId:N}");
+
+        return Result<int>.Success(updated);
+    }
+}
+
 /// <summary>
 /// Envio do comando de descomissionamento remoto (o agent se desinstala da
 /// máquina). Compartilhado entre a lixeira (soft delete) e a exclusão

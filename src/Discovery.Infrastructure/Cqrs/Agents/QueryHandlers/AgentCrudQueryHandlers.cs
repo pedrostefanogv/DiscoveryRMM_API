@@ -16,6 +16,7 @@ namespace Discovery.Infrastructure.Cqrs.Agents.QueryHandlers;
 
 public sealed class GetAgentByIdQueryHandler(
     IAgentRepository agentRepo,
+    IAgentHardwareRepository hardwareRepo,
     IHeartbeatCacheService heartbeatCache,
     IConfigurationResolver configResolver,
     ISiteRepository siteRepo,
@@ -43,7 +44,10 @@ public sealed class GetAgentByIdQueryHandler(
         var isStale = AgentQueryHelper.IsAgentStale(agent, grace);
         AgentQueryHelper.ApplyEffectiveStatus(agent, grace);
 
-        var dto = AgentQueryHelper.MapToDto(agent) with { IsStale = isStale };
+        var machineByAgent = await AgentQueryHelper.GetMachineIdentityByAgentAsync(
+            hardwareRepo, [agent.Id], ct);
+        var dto = AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id))
+            with { IsStale = isStale };
 
         // Preferência do usuário logado: valor ao vivo do heartbeat (Redis) →
         // último persistido. O MapToDto de 1 argumento devolve só o persistido.

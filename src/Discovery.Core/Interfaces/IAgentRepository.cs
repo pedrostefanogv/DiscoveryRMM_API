@@ -67,4 +67,16 @@ public interface IAgentRepository
     /// </summary>
     Task UpdateGraphicalSessionAsync(Guid id, bool hasGraphicalSession, string? displayServer, CancellationToken ct = default)
         => Task.CompletedTask;
+
+    /// <summary>
+    /// Define ou remove (null = automático) o override manual do tipo de máquina do agente.
+    /// </summary>
+    Task SetMachineTypeOverrideAsync(Guid id, string? machineType, Guid? changedByUserId, CancellationToken ct = default)
+        => Task.CompletedTask;
+
+    /// <summary>
+    /// Define ou remove em lote o override manual do tipo de máquina.
+    /// </summary>
+    Task<int> SetMachineTypeOverrideBulkAsync(IReadOnlyCollection<Guid> agentIds, string? machineType, Guid? changedByUserId, CancellationToken ct = default)
+        => Task.FromResult(0);
 }

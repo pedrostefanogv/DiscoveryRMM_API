@@ -80,6 +80,12 @@ public class Agent
     /// <summary>Servidor gráfico normalizado: "x11", "wayland" ou null.</summary>
     public string? DisplayServer { get; set; }
 
+    // ── Override manual do tipo de máquina (null = automático) ────────────
+    /// <summary>Sobrescreve o tipo detectado ("server" | "desktop" | "notebook" | "tablet").</summary>
+    public string? MachineTypeOverride { get; set; }
+    public DateTime? MachineTypeOverrideAt { get; set; }
+    public Guid? MachineTypeOverrideByUserId { get; set; }
+
     /// <summary>
     /// Status de conectividade real (Online/Offline). O modo de manutenção é
     /// ortogonal (ver <see cref="MaintenanceEnabled"/>), permitindo que o operador

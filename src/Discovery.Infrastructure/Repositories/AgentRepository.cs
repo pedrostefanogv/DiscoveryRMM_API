@@ -162,6 +162,37 @@ public class AgentRepository : IAgentRepository, IAgentSensorSyncRepository
                 .SetProperty(agent => agent.UpdatedAt, _ => now), ct);
     }
 
+    public async Task SetMachineTypeOverrideAsync(Guid id, string? machineType, Guid? changedByUserId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var changedAt = machineType is null ? (DateTime?)null : now;
+        var changedBy = machineType is null ? (Guid?)null : changedByUserId;
+        await _db.Agents
+            .Where(agent => agent.Id == id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(agent => agent.MachineTypeOverride, _ => machineType)
+                .SetProperty(agent => agent.MachineTypeOverrideAt, _ => changedAt)
+                .SetProperty(agent => agent.MachineTypeOverrideByUserId, _ => changedBy)
+                .SetProperty(agent => agent.UpdatedAt, _ => now), ct);
+    }
+
+    public async Task<int> SetMachineTypeOverrideBulkAsync(IReadOnlyCollection<Guid> agentIds, string? machineType, Guid? changedByUserId, CancellationToken ct = default)
+    {
+        if (agentIds.Count == 0)
+            return 0;
+
+        var now = DateTime.UtcNow;
+        var changedAt = machineType is null ? (DateTime?)null : now;
+        var changedBy = machineType is null ? (Guid?)null : changedByUserId;
+        return await _db.Agents
+            .Where(agent => agentIds.Contains(agent.Id))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(agent => agent.MachineTypeOverride, _ => machineType)
+                .SetProperty(agent => agent.MachineTypeOverrideAt, _ => changedAt)
+                .SetProperty(agent => agent.MachineTypeOverrideByUserId, _ => changedBy)
+                .SetProperty(agent => agent.UpdatedAt, _ => now), ct);
+    }
+
     public async Task ApproveZeroTouchAsync(Guid agentId)
     {
         var now = DateTime.UtcNow;

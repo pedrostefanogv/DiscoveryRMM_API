@@ -202,6 +202,15 @@ public partial class DiscoveryDbContext
                 .HasColumnName("display_server")
                 .HasMaxLength(16);
 
+            entity.Property(agent => agent.MachineTypeOverride)
+                .HasColumnName("machine_type_override")
+                .HasMaxLength(20);
+            entity.Property(agent => agent.MachineTypeOverrideAt)
+                .HasColumnName("machine_type_override_at")
+                .HasColumnType("timestamptz");
+            entity.Property(agent => agent.MachineTypeOverrideByUserId)
+                .HasColumnName("machine_type_override_by_user_id");
+
             entity.Ignore(agent => agent.EffectiveStatus);
 
             entity.HasOne<Site>()

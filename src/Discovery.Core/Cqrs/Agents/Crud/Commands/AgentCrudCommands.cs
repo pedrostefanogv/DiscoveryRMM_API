@@ -5,6 +5,8 @@ namespace Discovery.Core.Cqrs.Agents.Crud.Commands;
 public sealed record ApproveZeroTouchCommand(Guid AgentId) : ICommand<Result<AgentDto>>;
 public sealed record CreateAgentCommand(string Name, Guid ClientId, Guid SiteId, Guid? DepartmentId, string? MacAddress, string? Notes) : ICommand<Result<AgentDto>>;
 public sealed record UpdateAgentCommand(Guid Id, string? Name, Guid? SiteId, Guid? DepartmentId, string? MacAddress, string? Notes) : ICommand<Result<AgentDto>>;
+public sealed record SetAgentMachineTypeCommand(Guid Id, string? MachineType, Guid? ChangedByUserId = null) : ICommand<Result<AgentDto>>;
+public sealed record SetAgentMachineTypeBulkCommand(IReadOnlyList<Guid> AgentIds, string? MachineType, Guid? ChangedByUserId = null) : ICommand<Result<int>>;
 public sealed record DeleteAgentCommand(Guid Id) : ICommand<Result<VoidResult>>;
 
 /// <summary>Exclusão definitiva (hard delete) de um agente que já está na lixeira.</summary>
@@ -92,7 +94,13 @@ public sealed record AgentDto(
     /// <summary>Indica se o agente possui sessão gráfica ativa (Linux Desktop).</summary>
     bool HasGraphicalSession = false,
     /// <summary>Servidor gráfico normalizado: "x11", "wayland" ou null.</summary>
-    string? DisplayServer = null
+    string? DisplayServer = null,
+    /// <summary>Override manual ("server" | "desktop" | "notebook" | "tablet"). null = automático.</summary>
+    string? MachineTypeOverride = null,
+    /// <summary>Tipo detectado originalmente pela telemetria (preservado mesmo com override manual).</summary>
+    string? DetectedMachineType = null,
+    /// <summary>Origem efetiva da classificação: "manual" ou "auto".</summary>
+    string MachineTypeSource = "auto"
 );
 
 /// <summary>Página de agentes na lixeira (soft-deleted), com o clientId já resolvido.</summary>

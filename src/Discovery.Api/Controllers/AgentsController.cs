@@ -189,6 +189,44 @@ public class AgentsController : ControllerBase
             });
     }
 
+    public sealed record SetMachineTypeRequest(string? MachineType);
+    public sealed record SetMachineTypeBulkRequest(IReadOnlyList<Guid> AgentIds, string? MachineType);
+
+    [HttpPatch("{id:guid}/machine-type")]
+    [RequirePermission(ResourceType.Agents, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetMachineType(Guid id, [FromBody] SetMachineTypeRequest req, CancellationToken ct)
+    {
+        var userId = Guid.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var parsed)
+            ? parsed
+            : (Guid?)null;
+        var result = await _mediator.Send(new SetAgentMachineTypeCommand(id, req?.MachineType, userId), ct);
+        return result.Match<IActionResult>(
+            success: Ok,
+            failure: errors => errors[0].Code switch
+            {
+                "NotFound" => NotFound(),
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) })
+            });
+    }
+
+    [HttpPatch("machine-type/bulk")]
+    [RequirePermission(ResourceType.Agents, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> SetMachineTypeBulk([FromBody] SetMachineTypeBulkRequest req, CancellationToken ct)
+    {
+        var userId = Guid.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var parsed)
+            ? parsed
+            : (Guid?)null;
+        var result = await _mediator.Send(new SetAgentMachineTypeBulkCommand(req?.AgentIds ?? [], req?.MachineType, userId), ct);
+        return result.Match<IActionResult>(
+            success: count => Ok(new { updated = count }),
+            failure: errors => errors[0].Code switch
+            {
+                "Forbidden" => StatusCode(StatusCodes.Status403Forbidden, new { error = errors[0].Message }),
+                _ => BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message }) })
+            });
+    }
+
     /// <summary>
     /// Sem permanent: soft delete (vai para a lixeira, restaurável).
     /// Com permanent=true: exclusão física; sem force=true recusa quando o
