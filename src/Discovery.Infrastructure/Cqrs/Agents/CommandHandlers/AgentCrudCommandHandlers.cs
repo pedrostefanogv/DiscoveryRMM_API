@@ -196,6 +196,7 @@ public sealed class SetAgentMachineTypeCommandHandler(
     IAgentRepository agentRepo,
     IAgentHardwareRepository hardwareRepo,
     IHeartbeatCacheService heartbeatCache,
+    IConfigurationResolver configResolver,
     IRedisService redis,
     ISiteRepository siteRepo,
     IScopeContext scopeContext
@@ -241,8 +242,14 @@ public sealed class SetAgentMachineTypeCommandHandler(
         await CreateAgentCommandHandler.InvalidateCachesAsync(redis, siteRepo, agent.SiteId, previousSiteId: null, agentId: agent.Id);
 
         var heartbeat = await heartbeatCache.GetHeartbeatAsync(agent.Id);
+        AgentQueryHelper.ApplyRealtimeHeartbeat(agent, heartbeat);
+        var grace = await AgentQueryHelper.GetOnlineGraceSecondsAsync(configResolver, agent.SiteId);
+        var isStale = AgentQueryHelper.IsAgentStale(agent, grace);
+        AgentQueryHelper.ApplyEffectiveStatus(agent, grace);
+
         var machineByAgent = await AgentQueryHelper.GetMachineIdentityByAgentAsync(hardwareRepo, [agent.Id], ct);
-        var dto = AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id));
+        var dto = AgentQueryHelper.MapToDto(agent, heartbeat, machineByAgent.GetValueOrDefault(agent.Id))
+            with { IsStale = isStale };
         if (site is not null)
             dto = dto with { ClientId = site.ClientId };
 
