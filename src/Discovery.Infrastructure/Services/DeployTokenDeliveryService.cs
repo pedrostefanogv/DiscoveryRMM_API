@@ -171,7 +171,7 @@ public sealed class DeployTokenDeliveryService(
         {
             validationErrors.Add(Error.Validation(
                 "options",
-                "Selecione ao menos uma forma de registro (arquivo .dagent, link/código de registro ou comando PowerShell)."));
+                "Selecione ao menos uma forma de registro (arquivo .dagent, link/código de registro ou comando PowerShell/Bash)."));
         }
 
         DeployScriptSettings? effectiveSettings = null;
@@ -193,6 +193,9 @@ public sealed class DeployTokenDeliveryService(
         var deepLink = AgentInstallScript.BuildDeepLink(enrollmentCode);
         var installCommand = request.IncludeInstallCommand
             ? AgentInstallScript.BuildInstallCommand(serverUrl, enrollmentCode, effectiveSettings!)
+            : null;
+        var linuxInstallCommand = request.IncludeInstallCommand
+            ? $"curl -fsSL {serverUrl}/api/v1/agent-install/install.sh | bash -s -- --enrollment='{enrollmentCode.Replace("'", "'\\''")}'"
             : null;
 
         var clientName = token.ClientId.HasValue && clientRepository is not null
@@ -254,6 +257,7 @@ public sealed class DeployTokenDeliveryService(
             ["invite.deepLink"] = request.IncludeDeepLink ? deepLink : string.Empty,
             ["invite.enrollmentCode"] = request.IncludeDeepLink ? enrollmentCode : string.Empty,
             ["invite.installCommand"] = installCommand ?? string.Empty,
+            ["invite.linuxInstallCommand"] = linuxInstallCommand ?? string.Empty,
             ["invite.expiresAt"] = expiresLabel,
             ["invite.usageMode"] = !token.MaxUses.HasValue || token.MaxUses.Value > 1 ? "Multiuso" : "Uso único",
             ["server.url"] = serverUrl,
@@ -428,7 +432,7 @@ public sealed class DeployTokenDeliveryService(
         var parts = new List<string>();
         if (attachDagentFile) parts.Add("anexo .dagent");
         if (includeDeepLink) parts.Add("link/código de registro");
-        if (includeInstallCommand) parts.Add("comando PowerShell");
+        if (includeInstallCommand) parts.Add("comandos PowerShell/Bash");
 
         var scopeText = string.IsNullOrWhiteSpace(scopeLabel) ? "escopo do token" : scopeLabel;
         return $"[Conteúdo sensível omitido por segurança] Convite de provisionamento de agente ({scopeText}, prefixo {tokenPrefix}, artefatos: {string.Join(", ", parts)}).";
@@ -525,11 +529,15 @@ public sealed class DeployTokenDeliveryService(
 
         if (includeInstallCommand)
         {
-            html.Append("<p style=\"margin:12px 0 6px 0;\"><strong>Instalação automática via PowerShell (Administrador):</strong></p>");
+            html.Append("<p style=\"margin:12px 0 6px 0;\"><strong>Instalação automática via PowerShell (Windows — Administrador):</strong></p>");
             html.Append("<pre style=\"margin:0 0 12px 0;padding:10px;background:#f6f8fa;border:1px solid #d1d9e0;border-radius:6px;font-family:Consolas,Menlo,monospace;font-size:11px;white-space:pre-wrap;word-break:break-all;\">{{invite.installCommand}}</pre>");
+            html.Append("<p style=\"margin:12px 0 6px 0;\"><strong>Instalação automática via Bash (Linux — root ou prefixe com <code>sudo</code>):</strong></p>");
+            html.Append("<pre style=\"margin:0 0 12px 0;padding:10px;background:#f6f8fa;border:1px solid #d1d9e0;border-radius:6px;font-family:Consolas,Menlo,monospace;font-size:11px;white-space:pre-wrap;word-break:break-all;\">{{invite.linuxInstallCommand}}</pre>");
 
-            text.AppendLine("- Comando PowerShell (Administrador):");
+            text.AppendLine("- Comando PowerShell (Windows — Administrador):");
             text.AppendLine("  {{invite.installCommand}}");
+            text.AppendLine("- Comando Bash (Linux — root ou prefixe com sudo):");
+            text.AppendLine("  {{invite.linuxInstallCommand}}");
         }
 
         html.Append("<p style=\"font-size:12px;color:#59636e;margin-top:16px;padding-top:12px;border-top:1px solid #d1d9e0;\"><strong>Tipo:</strong> {{invite.usageMode}} &middot; <strong>Válido até:</strong> {{invite.expiresAt}}<br />Guarde este convite em segurança: qualquer pessoa com acesso a ele poderá vincular uma máquina enquanto estiver válido.</p>");
