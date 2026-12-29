@@ -66,6 +66,7 @@ public sealed class SensorReadService(
                     Key = dto.Key,
                     Name = dto.Name,
                     Description = dto.Description,
+                    Runbook = dto.Runbook,
                     SensorType = dto.SensorType,
                     TargetOs = dto.TargetOs,
                     Target = dto.Target,
@@ -108,6 +109,7 @@ public sealed class SensorReadService(
                     Key = definition.Key,
                     Name = definition.Name,
                     Description = definition.Description,
+                    Runbook = definition.Runbook,
                     SensorType = definition.SensorType,
                     TargetOs = definition.TargetOs,
                     Target = definition.Target,
@@ -122,6 +124,7 @@ public sealed class SensorReadService(
                     Channels = SensorChannelCatalog.Resolve(definition),
                     MonitoredChannel = definition.MonitoredChannel,
                     CurrentChannels = SensorJson.ParseChannelsValues(state.ChannelsJson),
+                    CurrentMeta = SensorJson.ParseMetaValues(state.MetaJson),
                     PrimaryChannel = state.PrimaryChannel,
                     PrimaryValue = state.PrimaryValue,
                     Sparkline = SensorJson.ParseSparkline(state.SparklineJson)

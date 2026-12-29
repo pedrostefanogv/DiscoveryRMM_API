@@ -56,7 +56,12 @@ public static class SensorJson
                     Label = string.IsNullOrWhiteSpace(c.Label) ? c.Key.Trim() : c.Label,
                     Unit = c.Unit,
                     Display = string.IsNullOrWhiteSpace(c.Display) ? "chart" : c.Display,
-                    IsPrimary = c.IsPrimary
+                    IsPrimary = c.IsPrimary,
+                    Thresholdable = c.Thresholdable,
+                    DefaultComparison = c.DefaultComparison,
+                    DataType = Enum.IsDefined(c.DataType) ? c.DataType : SensorFieldDataType.Number,
+                    Store = c.Store,
+                    Rollup = c.Rollup
                 })
                 .ToList();
         }
@@ -103,6 +108,25 @@ public static class SensorJson
     }
 
     public static string? WriteChannelsValues(IReadOnlyDictionary<string, double>? values)
+        => values is null || values.Count == 0 ? null : JsonSerializer.Serialize(values, Options);
+
+    public static Dictionary<string, string> ParseMetaValues(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json, Options);
+            return parsed is null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(parsed, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    public static string? WriteMetaValues(IReadOnlyDictionary<string, string>? values)
         => values is null || values.Count == 0 ? null : JsonSerializer.Serialize(values, Options);
 
     public static Dictionary<string, List<double>> ParseSparkline(string? json)
@@ -457,7 +481,7 @@ public static class SensorChannelCatalog
             })
             .ToList();
 
-    private static SensorChannelDto Copy(SensorChannelDto channel, bool isPrimary)
+    private static SensorChannelDto Copy(SensorChannelDto channel, bool isPrimary, bool? storeOverride = null, bool? rollupOverride = null)
         => new()
         {
             Key = channel.Key,
@@ -466,7 +490,10 @@ public static class SensorChannelCatalog
             Display = channel.Display,
             IsPrimary = isPrimary,
             Thresholdable = channel.Thresholdable,
-            DefaultComparison = channel.DefaultComparison
+            DefaultComparison = channel.DefaultComparison,
+            DataType = channel.DataType,
+            Store = storeOverride ?? channel.Store,
+            Rollup = rollupOverride ?? channel.Rollup
         };
 
     /// <summary>Metadado oficial de um canal do tipo (trim + case-insensitive). Null se não existe.</summary>
@@ -526,8 +553,20 @@ public static class SensorChannelCatalog
 
         var official = Catalog(definition.SensorType);
         var effective = EffectiveChannel(definition);
+        var overrides = SensorJson.ParseChannels(definition.ChannelsJson)
+            .GroupBy(c => c.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
         return official
-            .Select(channel => Copy(channel, isPrimary: effective is not null && channel.Key.Equals(effective, StringComparison.OrdinalIgnoreCase)))
+            .Select(channel =>
+            {
+                overrides.TryGetValue(channel.Key, out var ov);
+                return Copy(
+                    channel,
+                    isPrimary: effective is not null && channel.Key.Equals(effective, StringComparison.OrdinalIgnoreCase),
+                    storeOverride: ov?.Store,
+                    rollupOverride: ov?.Rollup);
+            })
             .ToList();
     }
 }
@@ -1504,6 +1543,7 @@ public static class SensorEvaluator
             case SensorType.Script:
             {
                 var declared = SensorJson.ParseChannels(definition.ChannelsJson)
+                    .Where(c => c.Store && c.DataType is SensorFieldDataType.Number or SensorFieldDataType.Boolean)
                     .Select(c => c.Key)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -1511,13 +1551,27 @@ public static class SensorEvaluator
                 {
                     foreach (var (key, value) in providedChannels)
                     {
-                        // Canal não declarado é descartado: evita explosão de cardinalidade.
-                        if (declared.Count > 0 && !declared.Contains(key)) continue;
+                        // Allowlist estrita: só grava canais numéricos/booleanos declarados com store=true.
+                        if (!declared.Contains(key)) continue;
                         if (double.IsFinite(value)) channels[key] = value;
                     }
                 }
 
                 break;
+            }
+        }
+
+        // Allowlist para built-ins: se o usuário desativou store em algum canal do catálogo, descarta.
+        if (definition.SensorType != SensorType.Script && !string.IsNullOrWhiteSpace(definition.ChannelsJson))
+        {
+            var disabledKeys = SensorJson.ParseChannels(definition.ChannelsJson)
+                .Where(c => !c.Store)
+                .Select(c => c.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (disabledKeys.Count > 0)
+            {
+                foreach (var key in disabledKeys)
+                    channels.Remove(key);
             }
         }
 
@@ -1611,8 +1665,55 @@ public static class SensorScriptResolver
     public const string WindowsInlineShellKey = "windowsInlineShell";
     public const string LinuxInlineContentKey = "linuxInlineContent";
     public const string LinuxInlineShellKey = "linuxInlineShell";
+    public const string WindowsTargetKey = "windowsTarget";
+    public const string LinuxTargetKey = "linuxTarget";
+    public const string WindowsArgumentsKey = "windowsArguments";
+    public const string LinuxArgumentsKey = "linuxArguments";
+    public const string WindowsEnvVarsKey = "windowsEnvVars";
+    public const string LinuxEnvVarsKey = "linuxEnvVars";
+    public const string CaptureOutputKey = "captureOutput";
 
-    public static Guid? ResolveEffectiveScriptId(SensorDefinition definition, bool isLinux)
+    public static bool HasAnyInlineContent(string? optionsJson)
+    {
+        var (legacy, _) = ExtractLegacyInline(optionsJson);
+        var (win, _) = ExtractExplicitOsInline(optionsJson, isLinux: false);
+        var (lin, _) = ExtractExplicitOsInline(optionsJson, isLinux: true);
+        return legacy is not null || win is not null || lin is not null;
+    }
+
+    public static string? ResolveEffectiveTarget(SensorDefinition definition, bool isLinux)
+    {
+        if (!string.IsNullOrWhiteSpace(definition.OptionsJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(definition.OptionsJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var key = isLinux ? LinuxTargetKey : WindowsTargetKey;
+                    var osTarget = GetNonEmptyString(doc.RootElement, key);
+                    if (osTarget is not null)
+                        return osTarget;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+        return definition.Target;
+    }
+
+    public static string ResolveCaptureOutputMode(string? optionsJson)
+    {
+        var options = SensorOptions.Parse(optionsJson);
+        var raw = options.GetString(CaptureOutputKey)?.Trim().ToLowerInvariant();
+        return raw is "none" or "always" or "onfailure" ? raw : "onfailure";
+    }
+
+    public static Guid? ResolveEffectiveScriptId(
+        SensorDefinition definition,
+        bool isLinux,
+        IReadOnlyDictionary<Guid, AutomationScriptDefinition>? scriptsById = null)
     {
         if (!isLinux)
             return definition.ScriptId;
@@ -1622,6 +1723,15 @@ public static class SensorScriptResolver
 
         if (ExtractExplicitOsInline(definition.OptionsJson, isLinux: true).Content is not null)
             return null;
+
+        if (definition.ScriptId is Guid fallbackId && scriptsById is not null)
+        {
+            if (scriptsById.TryGetValue(fallbackId, out var script)
+                && !Discovery.Core.Helpers.AutomationOsGuard.IsScriptTypeCompatible(script.ScriptType, isLinux: true))
+            {
+                return null;
+            }
+        }
 
         return definition.ScriptId;
     }
@@ -1692,9 +1802,9 @@ public static class SensorScriptResolver
     }
 
     /// <summary>
-    /// Normaliza OptionsJson entregue ao agente: quando houver chaves inline
-    /// específicas de SO, projeta os valores do SO alvo em inlineContent/inlineShell
-    /// e remove as chaves específicas do outro SO.
+    /// Normaliza OptionsJson entregue ao agente: projeta valores inline, argumentos
+    /// e variáveis de ambiente específicos do SO nas chaves canônicas e remove as
+    /// chaves específicas do outro SO.
     /// </summary>
     public static string? ResolveEffectiveOptionsJson(SensorDefinition definition, bool isLinux)
     {
@@ -1707,18 +1817,26 @@ public static class SensorScriptResolver
             if (node is null)
                 return definition.OptionsJson;
 
+            // Projeta arguments e envVars por SO (quando presentes)
+            var argsKey = isLinux ? LinuxArgumentsKey : WindowsArgumentsKey;
+            if (node[argsKey] is System.Text.Json.Nodes.JsonNode osArgs)
+                node["arguments"] = osArgs.DeepClone();
+            node.Remove(WindowsArgumentsKey);
+            node.Remove(LinuxArgumentsKey);
+
+            var envKey = isLinux ? LinuxEnvVarsKey : WindowsEnvVarsKey;
+            if (node[envKey] is System.Text.Json.Nodes.JsonNode osEnv)
+                node["envVars"] = osEnv.DeepClone();
+            node.Remove(WindowsEnvVarsKey);
+            node.Remove(LinuxEnvVarsKey);
+
+            // Target já é projetado em AgentSensorPolicyDto.Target; remove overrides crus
+            node.Remove(WindowsTargetKey);
+            node.Remove(LinuxTargetKey);
+
             var hasCatalogScript = ResolveEffectiveScriptId(definition, isLinux).HasValue;
             if (hasCatalogScript)
             {
-                var hasAnyInlineKey = node.ContainsKey(InlineContentKey)
-                                      || node.ContainsKey(InlineShellKey)
-                                      || node.ContainsKey(WindowsInlineContentKey)
-                                      || node.ContainsKey(WindowsInlineShellKey)
-                                      || node.ContainsKey(LinuxInlineContentKey)
-                                      || node.ContainsKey(LinuxInlineShellKey);
-                if (!hasAnyInlineKey)
-                    return definition.OptionsJson;
-
                 node.Remove(InlineContentKey);
                 node.Remove(InlineShellKey);
                 node.Remove(WindowsInlineContentKey);
@@ -1733,7 +1851,7 @@ public static class SensorScriptResolver
                             || node.ContainsKey(LinuxInlineContentKey)
                             || node.ContainsKey(LinuxInlineShellKey);
             if (!hasOsKeys)
-                return definition.OptionsJson;
+                return node.ToJsonString();
 
             var (content, shell) = ExtractInlineForOs(definition.OptionsJson, isLinux);
 
@@ -1781,11 +1899,12 @@ public static class SensorFingerprint
         foreach (var definition in definitions.OrderBy(d => d.Id))
         {
             var effectiveOptions = SensorScriptResolver.ResolveEffectiveOptionsJson(definition, isLinux);
+            var effectiveTarget = SensorScriptResolver.ResolveEffectiveTarget(definition, isLinux);
             builder.Append(definition.Id).Append('|')
                 .Append(definition.LastUpdatedAt.ToUniversalTime().Ticks).Append('|')
                 .Append((int)definition.SensorType).Append('|')
                 .Append((int)definition.TargetOs).Append('|')
-                .Append(definition.Target ?? string.Empty).Append('|')
+                .Append(effectiveTarget ?? string.Empty).Append('|')
                 .Append(SensorDefaults.EffectiveInterval(definition)).Append('|')
                 .Append(definition.TimeoutSeconds).Append('|')
                 .Append(Hash(string.Concat(
@@ -1794,7 +1913,7 @@ public static class SensorFingerprint
                     definition.ExtractorsJson,
                     definition.ExitCodeMapJson))).Append('|');
 
-            var effectiveScriptId = SensorScriptResolver.ResolveEffectiveScriptId(definition, isLinux);
+            var effectiveScriptId = SensorScriptResolver.ResolveEffectiveScriptId(definition, isLinux, scriptsById);
             if (effectiveScriptId is Guid scriptId && scriptsById.TryGetValue(scriptId, out var script))
             {
                 builder.Append(script.Id).Append('|').Append(script.Version).Append('|').Append(Hash(script.Content));

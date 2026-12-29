@@ -29,6 +29,7 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.Key).HasColumnName("key").HasMaxLength(100);
             entity.Property(s => s.Name).HasColumnName("name").HasMaxLength(200);
             entity.Property(s => s.Description).HasColumnName("description").HasMaxLength(2000);
+            entity.Property(s => s.Runbook).HasColumnName("runbook").HasMaxLength(4000);
             entity.Property(s => s.SensorType).HasColumnName("sensor_type").HasConversion<int>();
             entity.Property(s => s.TargetOs).HasColumnName("target_os").HasConversion<int>();
             entity.Property(s => s.ScopeType).HasColumnName("scope_type").HasConversion<int>();
@@ -71,6 +72,7 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(s => s.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
             entity.Property(s => s.CreatedBy).HasColumnName("created_by").HasMaxLength(256);
+            entity.Property(s => s.UpdatedBy).HasColumnName("updated_by").HasMaxLength(256);
 
             entity.HasOne<Client>().WithMany().HasForeignKey(s => s.ClientId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Site>().WithMany().HasForeignKey(s => s.SiteId).OnDelete(DeleteBehavior.SetNull);
@@ -98,6 +100,7 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.Severity).HasColumnName("severity").HasConversion<int?>();
             entity.Property(s => s.Message).HasColumnName("message").HasMaxLength(1000);
             entity.Property(s => s.ChannelsJson).HasColumnName("channels_json").HasColumnType("jsonb");
+            entity.Property(s => s.MetaJson).HasColumnName("meta_json").HasColumnType("jsonb");
             entity.Property(s => s.PrimaryChannel).HasColumnName("primary_channel").HasMaxLength(100);
             entity.Property(s => s.PrimaryValue).HasColumnName("primary_value").HasColumnType("numeric(18,4)");
             entity.Property(s => s.ExitCode).HasColumnName("exit_code");

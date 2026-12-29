@@ -22,6 +22,8 @@ public class AgentSensorState
 
     /// <summary>Valores atuais por canal (JSON objeto: canal -> número).</summary>
     public string? ChannelsJson { get; set; }
+    /// <summary>Valores atuais de campos não-numéricos declarados (String/DateTime/Enum).</summary>
+    public string? MetaJson { get; set; }
     public string? PrimaryChannel { get; set; }
     public double? PrimaryValue { get; set; }
 

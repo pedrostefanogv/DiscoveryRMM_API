@@ -19,6 +19,8 @@ public class SensorDefinition
 
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
+    /// <summary>Instrução curta de triagem / ação recomendada (N1) exibida no alerta e detalhe.</summary>
+    public string? Runbook { get; set; }
     public SensorType SensorType { get; set; } = SensorType.Script;
     public SensorTargetOs TargetOs { get; set; } = SensorTargetOs.All;
 
@@ -122,4 +124,5 @@ public class SensorDefinition
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public string? CreatedBy { get; set; }
+    public string? UpdatedBy { get; set; }
 }

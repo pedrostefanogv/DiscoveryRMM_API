@@ -122,7 +122,8 @@ public sealed class SensorDefinitionService(
         {
             Id = Guid.NewGuid(),
             CreatedAt = DateTime.UtcNow,
-            CreatedBy = actor
+            CreatedBy = actor,
+            UpdatedBy = actor
         };
 
         ApplyRequest(definition, request, isCreate: true);
@@ -148,6 +149,7 @@ public sealed class SensorDefinitionService(
         ApplyRequest(definition, request, isCreate: false);
         definition.UpdatedAt = DateTime.UtcNow;
         definition.LastUpdatedAt = DateTime.UtcNow;
+        definition.UpdatedBy = actor;
 
         await ValidateAsync(definition, cancellationToken);
         await UpdateStateProjectionAsync(definition, cancellationToken);
@@ -191,6 +193,7 @@ public sealed class SensorDefinitionService(
         definition.DeletedAt = DateTime.UtcNow;
         definition.UpdatedAt = DateTime.UtcNow;
         definition.LastUpdatedAt = DateTime.UtcNow;
+        definition.UpdatedBy = actor;
         await db.SaveChangesAsync(cancellationToken);
         return true;
     }
@@ -211,6 +214,7 @@ public sealed class SensorDefinitionService(
     {
         if (!string.IsNullOrWhiteSpace(request.Name)) definition.Name = request.Name.Trim();
         if (request.Description is not null) definition.Description = request.Description;
+        if (request.Runbook is not null) definition.Runbook = string.IsNullOrWhiteSpace(request.Runbook) ? null : request.Runbook.Trim();
         // PUT: o tipo é sempre o informado (o DTO tem default Script para criação).
         definition.SensorType = request.SensorType;
         if (request.TargetOs is not null) definition.TargetOs = request.TargetOs.Value;
@@ -254,7 +258,9 @@ public sealed class SensorDefinitionService(
         if (request.FailsBeforeAlert is not null) definition.FailsBeforeAlert = request.FailsBeforeAlert.Value;
         if (request.SustainSamples is not null) definition.SustainSamples = request.SustainSamples.Value;
         // Vínculo do sensor com o auto-ticket.
+        // Novos sensores Script nascem em modo Homologação (Never) quando não explicitado.
         if (request.AutoTicketPolicy is not null) definition.AutoTicketPolicy = request.AutoTicketPolicy.Value;
+        else if (isCreate && definition.SensorType == SensorType.Script) definition.AutoTicketPolicy = SensorAutoTicketPolicy.Never;
         if (request.AutoTicketMinDurationSeconds is not null) definition.AutoTicketMinDurationSeconds = request.AutoTicketMinDurationSeconds.Value;
         if (request.AutoTicketImpact is not null) definition.AutoTicketImpact = request.AutoTicketImpact.Value;
         if (request.MinSeverityToAlert is not null) definition.MinSeverityToAlert = request.MinSeverityToAlert.Value;
@@ -585,6 +591,16 @@ public sealed class SensorDefinitionService(
         var channels = SensorJson.ParseChannels(definition.ChannelsJson);
         if (channels.Count == 0)
             throw new SensorValidationException("Sensor de script exige ao menos um canal de métrica declarado.");
+        if (channels.Count(c => c.IsPrimary) > 1)
+            throw new SensorValidationException("Apenas um campo pode ser definido como padrão (primário).");
+        foreach (var ch in channels)
+        {
+            var isNonNumeric = ch.DataType is not (SensorFieldDataType.Number or SensorFieldDataType.Boolean);
+            if (isNonNumeric && ch.Rollup == true)
+                throw new SensorValidationException($"O campo '{ch.Key}' ({ch.DataType}) não pode gerar rollup numérico.");
+            if (isNonNumeric && ch.IsPrimary)
+                throw new SensorValidationException($"O campo padrão (primário) '{ch.Key}' deve ser numérico ou booleano.");
+        }
     }
 
     private static void ValidateExtractors(SensorDefinition definition)
@@ -885,6 +901,7 @@ public sealed class SensorDefinitionService(
             Key = definition.Key,
             Name = definition.Name,
             Description = definition.Description,
+            Runbook = definition.Runbook,
             SensorType = definition.SensorType,
             TargetOs = definition.TargetOs,
             ScopeType = definition.ScopeType,
@@ -929,6 +946,7 @@ public sealed class SensorDefinitionService(
             CreatedAt = definition.CreatedAt,
             UpdatedAt = definition.UpdatedAt,
             CreatedBy = definition.CreatedBy,
+            UpdatedBy = definition.UpdatedBy,
             IsInherited = isInherited,
             SourceScope = sourceScope
         };

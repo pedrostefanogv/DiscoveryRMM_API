@@ -24,6 +24,12 @@ public class SensorChannelDto
     public bool Thresholdable { get; set; }
     /// <summary>Direção sugerida ao escolher este canal como métrica monitorada.</summary>
     public SensorComparison DefaultComparison { get; set; }
+    /// <summary>Tipo lógico do campo (Number/Boolean em channels_json; String/DateTime/Enum em meta_json).</summary>
+    public SensorFieldDataType DataType { get; set; } = SensorFieldDataType.Number;
+    /// <summary>Quando false, o campo é descartado na ingestão e não é persistido.</summary>
+    public bool Store { get; set; } = true;
+    /// <summary>Quando null, o rollup agrega apenas o canal primário (Number/Boolean).</summary>
+    public bool? Rollup { get; set; }
 }
 
 /// <summary>Uma entrada do catálogo oficial de canais (um tipo built-in e seus canais).</summary>
@@ -40,6 +46,7 @@ public class SensorDefinitionDto
     public string? Key { get; set; }
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
+    public string? Runbook { get; set; }
     public SensorType SensorType { get; set; }
     public SensorTargetOs TargetOs { get; set; } = SensorTargetOs.All;
 
@@ -108,6 +115,7 @@ public class SensorDefinitionDto
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public string? CreatedBy { get; set; }
+    public string? UpdatedBy { get; set; }
 
     /// <summary>True quando o sensor vem de um escopo superior (não é do próprio agente).</summary>
     public bool IsInherited { get; set; }
@@ -141,6 +149,7 @@ public class SensorUpsertRequest
     public string? Key { get; set; }
     public string? Name { get; set; }
     public string? Description { get; set; }
+    public string? Runbook { get; set; }
     public SensorType SensorType { get; set; } = SensorType.Script;
     public SensorTargetOs? TargetOs { get; set; }
 
@@ -209,6 +218,7 @@ public class SensorItemDto
     public string? Key { get; set; }
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
+    public string? Runbook { get; set; }
     public SensorType SensorType { get; set; }
     public SensorTargetOs TargetOs { get; set; } = SensorTargetOs.All;
     public string? Target { get; set; }
@@ -226,6 +236,7 @@ public class SensorItemDto
     public IReadOnlyList<SensorChannelDto> Channels { get; set; } = [];
     public string? MonitoredChannel { get; set; }
     public IReadOnlyDictionary<string, double> CurrentChannels { get; set; } = new Dictionary<string, double>();
+    public IReadOnlyDictionary<string, string> CurrentMeta { get; set; } = new Dictionary<string, string>();
     public string? PrimaryChannel { get; set; }
     public double? PrimaryValue { get; set; }
     public IReadOnlyDictionary<string, IReadOnlyList<double>> Sparkline { get; set; } = new Dictionary<string, IReadOnlyList<double>>();
@@ -443,6 +454,8 @@ public class AgentSensorPolicyDto
     public string? OptionsJson { get; set; }
 
     public IReadOnlyList<SensorChannelDto> Channels { get; set; } = [];
+    /// <summary>Quando true, o agente envia apenas campos explicitamente declarados em Channels.</summary>
+    public bool StrictSchema { get; set; } = true;
     public string? ExtractorsJson { get; set; }
     public string? ExitCodeMapJson { get; set; }
     public AgentSensorScriptRefDto? Script { get; set; }
@@ -621,6 +634,12 @@ public class AgentSensorResultDto
     /// sensores built-in é opcional: o servidor deriva de Measure.
     /// </summary>
     public Dictionary<string, double>? Channels { get; set; }
+
+    /// <summary>
+    /// Campos não-numéricos declarados (String/DateTime/Enum), extraídos via
+    /// MDZ_META / MDZ_META_JSON. Persistidos em agent_sensor_states.meta_json.
+    /// </summary>
+    public Dictionary<string, string>? Meta { get; set; }
 
     /// <summary>Erro de coleta (o servidor marca Unknown + evento RunError).</summary>
     public string? Error { get; set; }

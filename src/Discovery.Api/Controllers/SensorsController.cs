@@ -185,6 +185,11 @@ public class SensorsController(
         var access = await scopeContext.GetAccessAsync(ResourceType.Sensors, ActionType.Create);
         if (await EnsureSensorScopeAccessAsync(request.ScopeType, request.ClientId, request.SiteId, request.AgentId, access, siteRepo, agentRepo, allowGlobalRead: false) is { } denied)
             return denied;
+        if (request.SensorType == SensorType.Script && SensorScriptResolver.HasAnyInlineContent(request.OptionsJson))
+        {
+            if (await EnsureInlineScriptAllowedAsync(scopeContext, access) is { } deniedInline)
+                return deniedInline;
+        }
 
         try
         {
@@ -216,6 +221,11 @@ public class SensorsController(
             return deniedExisting;
         if (await EnsureSensorScopeAccessAsync(request.ScopeType, request.ClientId, request.SiteId, request.AgentId, access, siteRepo, agentRepo, allowGlobalRead: false) is { } deniedTarget)
             return deniedTarget;
+        if (request.SensorType == SensorType.Script && HasInlineScriptChanged(existing.OptionsJson, request.OptionsJson))
+        {
+            if (await EnsureInlineScriptAllowedAsync(scopeContext, access) is { } deniedInline)
+                return deniedInline;
+        }
 
         try
         {
@@ -322,6 +332,42 @@ public class SensorsController(
             default:
                 return StatusCode(StatusCodes.Status403Forbidden, new { error = "Escopo não autorizado." });
         }
+    }
+
+    private static async Task<IActionResult?> EnsureInlineScriptAllowedAsync(IScopeContext scopeContext, UserScopeAccess access)
+    {
+        if (access.HasGlobalAccess)
+            return null;
+
+        var deleteAccess = await scopeContext.GetAccessAsync(ResourceType.Sensors, ActionType.Delete);
+        if (deleteAccess.HasGlobalAccess || deleteAccess.AllowedClientIds.Count > 0 || deleteAccess.AllowedSiteIds.Count > 0)
+            return null;
+
+        return new ObjectResult(new { error = "Scripts inline exigem perfil Administrador ou Gerente (Sensors:Delete). Use um template ou script do catálogo." })
+        {
+            StatusCode = StatusCodes.Status403Forbidden
+        };
+    }
+
+    private static bool HasInlineScriptChanged(string? existingOptionsJson, string? nextOptionsJson)
+    {
+        var (extLeg, extLegSh) = SensorScriptResolver.ExtractLegacyInline(existingOptionsJson);
+        var (extWin, extWinSh) = SensorScriptResolver.ExtractExplicitOsInline(existingOptionsJson, isLinux: false);
+        var (extLin, extLinSh) = SensorScriptResolver.ExtractExplicitOsInline(existingOptionsJson, isLinux: true);
+
+        var (nxtLeg, nxtLegSh) = SensorScriptResolver.ExtractLegacyInline(nextOptionsJson);
+        var (nxtWin, nxtWinSh) = SensorScriptResolver.ExtractExplicitOsInline(nextOptionsJson, isLinux: false);
+        var (nxtLin, nxtLinSh) = SensorScriptResolver.ExtractExplicitOsInline(nextOptionsJson, isLinux: true);
+
+        if (nxtLeg is null && nxtWin is null && nxtLin is null)
+            return false;
+
+        return !string.Equals(extLeg, nxtLeg, StringComparison.Ordinal)
+               || !string.Equals(extLegSh, nxtLegSh, StringComparison.Ordinal)
+               || !string.Equals(extWin, nxtWin, StringComparison.Ordinal)
+               || !string.Equals(extWinSh, nxtWinSh, StringComparison.Ordinal)
+               || !string.Equals(extLin, nxtLin, StringComparison.Ordinal)
+               || !string.Equals(extLinSh, nxtLinSh, StringComparison.Ordinal);
     }
 
     private string CurrentActor()

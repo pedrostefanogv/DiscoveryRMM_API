@@ -88,18 +88,19 @@ public sealed class SensorSyncService(
 
         var policies = applicable.Select(definition =>
         {
-            var effectiveScriptId = SensorScriptResolver.ResolveEffectiveScriptId(definition, isLinux);
+            var effectiveScriptId = SensorScriptResolver.ResolveEffectiveScriptId(definition, isLinux, scripts);
             return new AgentSensorPolicyDto
             {
                 SensorId = definition.Id,
                 Key = definition.Key,
                 Name = definition.Name,
                 SensorType = definition.SensorType,
-                Target = definition.Target,
+                Target = SensorScriptResolver.ResolveEffectiveTarget(definition, isLinux),
                 IntervalSeconds = SensorDefaults.EffectiveInterval(definition),
                 TimeoutSeconds = definition.TimeoutSeconds,
                 OptionsJson = SensorScriptResolver.ResolveEffectiveOptionsJson(definition, isLinux),
                 Channels = SensorChannelCatalog.Resolve(definition),
+                StrictSchema = true,
                 ExtractorsJson = definition.ExtractorsJson,
                 ExitCodeMapJson = definition.ExitCodeMapJson,
                 Script = effectiveScriptId is Guid scriptId && scripts.TryGetValue(scriptId, out var script)

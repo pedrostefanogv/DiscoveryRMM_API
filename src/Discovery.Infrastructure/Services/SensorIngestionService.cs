@@ -234,11 +234,12 @@ public sealed class SensorIngestionService(
                     : evaluation.Message,
                 1000);
             state.ChannelsJson = SensorJson.WriteChannelsValues(evaluation.Channels);
+            state.MetaJson = SensorJson.WriteMetaValues(FilterDeclaredMeta(definition, sample.Meta));
             state.PrimaryChannel = evaluation.PrimaryChannel;
             state.PrimaryValue = evaluation.PrimaryValue;
             state.ExitCode = sample.Measure.ExitCode;
             state.DurationMs = sample.DurationMs;
-            state.OutputExcerpt = BuildOutputExcerpt(sample);
+            state.OutputExcerpt = BuildOutputExcerpt(definition, sample, effectiveStatus);
             state.LastRunAt = occurredAt;
             state.LastRunId = runId;
             state.TotalRuns++;
@@ -659,8 +660,43 @@ public sealed class SensorIngestionService(
         return SensorJson.WriteSparkline(sparkline);
     }
 
-    private static string? BuildOutputExcerpt(AgentSensorResultDto sample)
+    private static Dictionary<string, string>? FilterDeclaredMeta(
+        SensorDefinition definition,
+        IReadOnlyDictionary<string, string>? providedMeta)
     {
+        if (providedMeta is null || providedMeta.Count == 0) return null;
+        var allowed = SensorJson.ParseChannels(definition.ChannelsJson)
+            .Where(c => c.Store && c.DataType is SensorFieldDataType.String or SensorFieldDataType.DateTime or SensorFieldDataType.Enum)
+            .Select(c => c.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (allowed.Count == 0) return null;
+
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in providedMeta)
+        {
+            if (!allowed.Contains(key)) continue;
+            if (value is null) continue;
+            var trimmed = value.Trim();
+            if (trimmed.Length == 0) continue;
+            result[key] = trimmed.Length <= 256 ? trimmed : trimmed[..256];
+        }
+        return result.Count == 0 ? null : result;
+    }
+
+    private static string? BuildOutputExcerpt(
+        SensorDefinition definition,
+        AgentSensorResultDto sample,
+        SensorStatus effectiveStatus)
+    {
+        var captureMode = SensorScriptResolver.ResolveCaptureOutputMode(definition.OptionsJson);
+        if (captureMode == "none") return null;
+        if (captureMode == "onfailure"
+            && effectiveStatus == SensorStatus.Passing
+            && string.IsNullOrWhiteSpace(sample.Error))
+        {
+            return null;
+        }
+
         var combined = string.Join("\n", new[] { sample.Measure.Stdout, sample.Measure.Stderr }
             .Where(s => !string.IsNullOrWhiteSpace(s)));
 
