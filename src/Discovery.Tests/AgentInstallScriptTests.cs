@@ -275,6 +275,8 @@ public class AgentInstallScriptTests
             Assert.That(script, Does.Contain("O servico headless discovery-agent ja esta instalado e em execucao."));
             Assert.That(script, Does.Contain("gtk-update-icon-cache"));
             Assert.That(script, Does.Contain("update-desktop-database"));
+            Assert.That(script, Does.Contain("| bash -s -- --enrollment="));
+            Assert.That(script, Does.Contain("bash como root ou sudo bash"));
             Assert.That(script, Does.Not.Contain("\r\n"));
         });
     }

@@ -32,10 +32,10 @@ public static class AgentInstallScriptLinux
 set -euo pipefail
 
 # Discovery RMM Agent - Linux Installer (Headless / systemd)
-# Uso:
-#   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --enrollment='<TOKEN>@<SERVER>'
-#   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --token='<DEPLOY_TOKEN>'
-#   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --auto-provisioning
+# Uso (como root, ou prefixe com sudo bash se usar usuário comum):
+#   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | bash -s -- --enrollment='<TOKEN>@<SERVER>'
+#   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | bash -s -- --token='<DEPLOY_TOKEN>'
+#   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | bash -s -- --auto-provisioning
 #   curl -fsSL <SERVER>/api/v1/agent-install/install.sh | sudo bash -s -- --enrollment='<TOKEN>@<SERVER>' --with-desktop
 
 SERVER_URL='__SERVER_URL__'
@@ -89,7 +89,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
-  echo "[discovery] Erro: execute como root (ex.: sudo bash)." >&2
+  echo "[discovery] Erro: execute como root (ex.: bash como root ou sudo bash)." >&2
   exit 1
 fi
 
