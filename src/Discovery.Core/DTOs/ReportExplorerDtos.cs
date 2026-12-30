@@ -49,6 +49,8 @@ public sealed record ReportExploreWidgetSpec
     public int? ColSpan { get; init; }
     public int? RowSpan { get; init; }
     public int? Order { get; init; }
+    /// <summary>Filtros individuais do widget (mesclados sobre os globais; nunca sobrescrevem clientId/siteId de segurança).</summary>
+    public Dictionary<string, object?>? Filters { get; init; }
     public Dictionary<string, object?>? Options { get; init; }
 }
 
@@ -193,6 +195,11 @@ public sealed record ReportExplorerAiUnresolvedFilter
     public string Message { get; init; } = string.Empty;
 }
 
+public sealed record ReportExplorerAiHistoryTurn(
+    string Role,
+    string Summary,
+    DateTime? Timestamp = null);
+
 public sealed record ReportExplorerAiAssistRequest
 {
     public string Prompt { get; init; } = string.Empty;
@@ -201,6 +208,10 @@ public sealed record ReportExplorerAiAssistRequest
     public List<ReportDatasetType>? ActiveDatasets { get; init; }
     public List<ReportExploreWidgetSpec>? CurrentWidgets { get; init; }
     public ReportExploreRequest? CurrentQuery { get; init; }
+    /// <summary>Últimos turnos (máx. 6) da conversa atual — estritamente Metadata-Only.</summary>
+    public List<ReportExplorerAiHistoryTurn>? ConversationHistory { get; init; }
+    /// <summary>auto | refine | replace (default: auto).</summary>
+    public string? Mode { get; init; }
 }
 
 public sealed record ReportExplorerAiProposal
@@ -213,6 +224,7 @@ public sealed record ReportExplorerAiProposal
     public List<ReportExploreWidgetSpec> Widgets { get; init; } = [];
     public string? SuggestedGroupBy { get; init; }
     public string? DateWindow { get; init; }
+    public List<string> ChangeSummary { get; init; } = [];
     public List<string> Warnings { get; init; } = [];
 }
 

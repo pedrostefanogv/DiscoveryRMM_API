@@ -144,7 +144,7 @@ public sealed class ReportExplorerService(
         var truncated = rawRows.Count > sampleLimit;
         var previewRows = rawRows.Take(sampleLimit).ToList();
 
-        // 7. Agregacao SQL server-side
+        // 7. Agregacao SQL server-side (passa sampleRows para fallback/filtros dinamicos/widget)
         Dictionary<string, ReportExploreAggregationResult> aggregations;
         try
         {

@@ -44,7 +44,8 @@ public sealed record ReportExplorerAiPlanValidationResult(
     JsonElement? SanitizedLayout,
     JsonElement? SanitizedQueryDefinition,
     IReadOnlyList<AiValidatedWidget> Widgets,
-    IReadOnlyList<AiEntityFilterIntent> EntityFilterIntents);
+    IReadOnlyList<AiEntityFilterIntent> EntityFilterIntents,
+    IReadOnlyList<string>? ChangeSummary = null);
 
 /// <summary>
 /// Validador determinístico e sanitizador de planos JSON gerados pelo Assistente de IA
@@ -260,6 +261,18 @@ public sealed partial class ReportExplorerAiPlanValidator
         var sanitizedLayoutElement = JsonSerializer.SerializeToElement(layoutObj, WriteOptions);
         var sanitizedQueryElement = JsonSerializer.SerializeToElement(queryObj, WriteOptions);
 
+        // Extrai e sanitiza changeSummary (máx. 8 itens curtos em texto plano)
+        var changeSummary = new List<string>();
+        if (rootObj["changeSummary"] is JsonArray changeArr)
+        {
+            foreach (var item in changeArr.Take(8))
+            {
+                var cleaned = SanitizeText(item?.GetValue<string>(), 160);
+                if (!string.IsNullOrWhiteSpace(cleaned))
+                    changeSummary.Add(cleaned);
+            }
+        }
+
         return new ReportExplorerAiPlanValidationResult(
             IsValid: true,
             Errors: [],
@@ -268,7 +281,8 @@ public sealed partial class ReportExplorerAiPlanValidator
             SanitizedLayout: sanitizedLayoutElement,
             SanitizedQueryDefinition: sanitizedQueryElement,
             Widgets: widgets,
-            EntityFilterIntents: intents);
+            EntityFilterIntents: intents,
+            ChangeSummary: changeSummary);
     }
 
     private static ReportExplorerAiPlanValidationResult Invalid(IReadOnlyList<string> errors, IReadOnlyList<string> warnings)

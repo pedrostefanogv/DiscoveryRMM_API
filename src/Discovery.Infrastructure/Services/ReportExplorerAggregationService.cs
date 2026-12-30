@@ -98,7 +98,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             }
 
             var sqlResult = await AggregateSingleDatasetSqlAsync(
-                targetDataset, widget, widgetId, scope, effectiveFrom, effectiveTo, request.Filters, cancellationToken);
+                targetDataset, widget, widgetId, scope, effectiveFrom, effectiveTo, request.Filters, sampleRows, cancellationToken);
             results[widgetId] = sqlResult;
         }
 
@@ -113,6 +113,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         DateTime? from,
         DateTime? to,
         Dictionary<string, object?>? filters,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> sampleRows,
         CancellationToken ct)
     {
         var agg = NormalizeAgg(widget.Aggregation);
@@ -145,7 +146,22 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             };
         }
 
-        var rows = await ProjectForAggregationAsync(datasetType, scope, from, to, filters, groupBy, metric, ct);
+        var mergedFilters = MergeWidgetFilters(filters, widget.Filters);
+        var hasCustomOrWidgetFilters = HasCustomOrWidgetFilters(mergedFilters, widget.Filters);
+
+        // Quando ha filtros dinamicos / cross-filters / filtros de widget (ex.: status, priority, osName, agentId),
+        // aplica os filtros de widget sobre sampleRows (que ja vem filtrada pelos filtros globais e cross-filters)
+        // para garantir 100% de consistencia entre KPIs, graficos e tabela.
+        if (hasCustomOrWidgetFilters)
+        {
+            var filteredSample = FilterSampleRows(sampleRows, widget.Filters);
+            var sampleResult = AggregateOverSample(widget, widgetId, datasetType, filteredSample);
+            if (warnings.Count > 0)
+                sampleResult.Warnings.AddRange(warnings);
+            return sampleResult;
+        }
+
+        var rows = await ProjectForAggregationAsync(datasetType, scope, from, to, mergedFilters, groupBy, metric, ct);
 
         if (datasetType == ReportDatasetType.TicketCsat)
         {
@@ -233,6 +249,107 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
     }
 
     private sealed record AggRow(string? GroupKey, DateTime? GroupDate, double? NumericValue, string? MetricKey);
+
+    private static Dictionary<string, object?>? MergeWidgetFilters(
+        Dictionary<string, object?>? globalFilters,
+        Dictionary<string, object?>? widgetFilters)
+    {
+        if (widgetFilters is null || widgetFilters.Count == 0)
+            return globalFilters;
+
+        var merged = globalFilters is null
+            ? new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object?>(globalFilters, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (key, value) in widgetFilters)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+                continue;
+            // Nunca permite que filtro de widget sobrescreva escopo de segurança ou limite
+            if (string.Equals(key, "clientId", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, "siteId", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, "allRows", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, "limit", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            merged[key] = value;
+        }
+
+        return merged;
+    }
+
+    private static readonly HashSet<string> StandardScopeOrMetaKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "clientId", "siteId", "from", "to", "limit", "allRows", "orderBy", "descending", "__exploreMode", "__userScope"
+    };
+
+    private static bool HasCustomOrWidgetFilters(
+        Dictionary<string, object?>? mergedFilters,
+        Dictionary<string, object?>? widgetFilters)
+    {
+        if (widgetFilters is { Count: > 0 })
+            return true;
+
+        if (mergedFilters is null || mergedFilters.Count == 0)
+            return false;
+
+        foreach (var (key, value) in mergedFilters)
+        {
+            if (StandardScopeOrMetaKeys.Contains(key))
+                continue;
+            if (value is not null && !string.IsNullOrWhiteSpace(value.ToString()))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static IReadOnlyList<IReadOnlyDictionary<string, object?>> FilterSampleRows(
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> rows,
+        Dictionary<string, object?>? widgetFilters)
+    {
+        if (widgetFilters is null || widgetFilters.Count == 0 || rows.Count == 0)
+            return rows;
+
+        var active = widgetFilters
+            .Where(kv => !string.IsNullOrWhiteSpace(kv.Key)
+                && !StandardScopeOrMetaKeys.Contains(kv.Key)
+                && kv.Value is not null
+                && !string.IsNullOrWhiteSpace(kv.Value.ToString()))
+            .ToList();
+
+        if (active.Count == 0)
+            return rows;
+
+        return rows.Where(row =>
+        {
+            foreach (var (key, expected) in active)
+            {
+                var actual = GetRowValueCaseInsensitive(row, key);
+                var expectedStr = expected?.ToString()?.Trim() ?? string.Empty;
+                var actualStr = actual?.ToString()?.Trim() ?? string.Empty;
+                if (!string.Equals(actualStr, expectedStr, StringComparison.OrdinalIgnoreCase)
+                    && !actualStr.Contains(expectedStr, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }).ToList();
+    }
+
+    private static object? GetRowValueCaseInsensitive(IReadOnlyDictionary<string, object?> row, string key)
+    {
+        if (row.TryGetValue(key, out var direct))
+            return direct;
+        foreach (var kv in row)
+        {
+            if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)
+                || kv.Key.EndsWith("." + key, StringComparison.OrdinalIgnoreCase))
+                return kv.Value;
+        }
+        return null;
+    }
 
     private async Task<List<AggRow>> ProjectForAggregationAsync(
         ReportDatasetType datasetType,

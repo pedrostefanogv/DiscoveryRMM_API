@@ -223,6 +223,31 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
                 sw.ElapsedMilliseconds);
         }
 
+        // 1b. Defesa contra Prompt Injection no histórico conversacional (máx. 6 turnos recentes)
+        var sanitizedHistory = new List<ReportExplorerAiHistoryTurn>();
+        if (request.ConversationHistory is { Count: > 0 })
+        {
+            foreach (var turn in request.ConversationHistory.TakeLast(6))
+            {
+                var role = string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "assistant" : "user";
+                var (cleanTurn, turnUnicode) = EmailPromptInjectionGuard.StripInvisibleUnicode(turn.Summary ?? string.Empty);
+                if (string.IsNullOrWhiteSpace(cleanTurn)) continue;
+                var clipped = cleanTurn.Length > 400 ? cleanTurn[..400] : cleanTurn;
+                var turnCheck = EmailPromptInjectionGuard.Analyze(clipped, suspiciousUnicodeDetected: turnUnicode);
+                if (turnCheck.IsSuspicious)
+                {
+                    _logger.LogWarning(
+                        "Report Explorer AI bloqueado por prompt injection no histórico (user={UserId}, role={Role}, risk={Risk})",
+                        userId, role, turnCheck.RiskScore);
+                    return Failure(
+                        "prompt_injection_blocked",
+                        "O histórico da conversa contém conteúdo bloqueado pelas proteções de segurança.",
+                        sw.ElapsedMilliseconds);
+                }
+                sanitizedHistory.Add(new ReportExplorerAiHistoryTurn(role, clipped, turn.Timestamp));
+            }
+        }
+
         // 2. Resolução de configuração de IA sem exigir siteId
         var (settings, credential, model, billingClientId, billingSiteId) =
             await ResolveAiSettingsAsync(scope, ct);
@@ -265,10 +290,29 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
 
             var llmOptions = BuildLlmOptions(settings, provider, baseUrl, apiKey, model, maxTokens: 1800);
 
-            // 5. Seleção em 2 estágios dos datasets (Estágio 1: lexical PT/EN; fallback: router compacto)
+            // 5. Seleção em 2 estágios dos datasets (preservando datasets já ativos em CurrentQuery para refinamento!)
+            var combinedActive = new HashSet<ReportDatasetType>();
+            if (request.ActiveDatasets is { Count: > 0 })
+            {
+                foreach (var ds in request.ActiveDatasets)
+                    combinedActive.Add(ds);
+            }
+            if (request.CurrentQuery is not null)
+            {
+                if (request.CurrentQuery.DataSources is { Count: > 0 })
+                {
+                    foreach (var src in request.CurrentQuery.DataSources)
+                        combinedActive.Add(src.DatasetType);
+                }
+                else
+                {
+                    combinedActive.Add(request.CurrentQuery.DatasetType);
+                }
+            }
+
             var (selectedDatasets, usedRouter) = await SelectDatasetsAsync(
                 cleanedPrompt,
-                request.ActiveDatasets,
+                combinedActive.Count > 0 ? combinedActive.ToList() : null,
                 allowedCatalog,
                 llmOptions with { MaxTokens = 300 },
                 ct);
@@ -280,9 +324,9 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
                 totalTokens += selectedDatasets.RouterTokens;
             }
 
-            // 6. Estágio 2: Geração do plano JSON usando APENAS schema compacto campo:tipo dos Top 6-8 datasets
+            // 6. Estágio 2: Geração do plano JSON usando APENAS schema compacto campo:tipo + layout atual (Metadata-Only) + histórico
             var systemPrompt = BuildGenerationSystemPrompt();
-            var userMessage = BuildMetadataOnlyUserMessage(cleanedPrompt, selectedDatasets.Datasets, request);
+            var userMessage = BuildMetadataOnlyUserMessage(cleanedPrompt, selectedDatasets.Datasets, request, sanitizedHistory);
 
             llmInvoked = true;
             var genResponse = await _llmProvider.CompleteAsync(
@@ -600,12 +644,14 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
         3. Nunca inclua clientId, siteId ou allRows em filtros. Se o usuário mencionar um cliente, site, agente ou técnico por nome, coloque em "entityFilterIntents".
         4. Use no máximo 3 dataSources (2 joins) e limit <= 100.
         5. Use apenas datasetTypes e campos exatos dos schemas fornecidos.
-        6. Escreva "explanation" e títulos em Português do Brasil (PT-BR), concisos e sem HTML.
+        6. Escreva "explanation", "changeSummary" e títulos em Português do Brasil (PT-BR), concisos e sem HTML.
+        7. MODO REFINAMENTO INCREMENTAL: Quando "Layout atual" e/ou "Widgets atuais" forem fornecidos e o modo não for "replace", preserve as fontes, joins, filtros e widgets existentes que o usuário NÃO pediu para remover ou alterar. Aplique apenas os ajustes pedidos e liste cada mudança objetivamente em "changeSummary".
 
         Formato JSON esperado:
         {
           "title": "Título curto do dashboard",
-          "explanation": "Explicação objetiva em PT-BR do que foi montado.",
+          "explanation": "Explicação objetiva em PT-BR do que foi montado ou ajustado.",
+          "changeSummary": ["+ KPI: Patches Críticos", "~ Agrupamento alterado para siteName"],
           "datasetType": 25,
           "queryDefinition": {
             "datasetType": 25,
@@ -632,7 +678,8 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
     private static string BuildMetadataOnlyUserMessage(
         string cleanedPrompt,
         IReadOnlyList<ReportDatasetCatalogItemDto> selectedDatasets,
-        ReportExplorerAiAssistRequest request)
+        ReportExplorerAiAssistRequest request,
+        IReadOnlyList<ReportExplorerAiHistoryTurn> sanitizedHistory)
     {
         var nonce = CreateNonce();
         var sb = new StringBuilder();
@@ -644,12 +691,65 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
             sb.AppendLine($"- [{ds.DatasetType}] {ds.Key} ({ds.Name}): {compactFields} | filtros: {filters}");
         }
 
-        if (request.CurrentWidgets is { Count: > 0 })
+        var mode = string.IsNullOrWhiteSpace(request.Mode) ? "auto" : request.Mode.Trim().ToLowerInvariant();
+        if (mode != "replace" && request.CurrentQuery is not null)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"Modo solicitado: {mode}");
+            sb.AppendLine("Layout atual (Metadata-Only — preserve o que não for pedido para alterar):");
+            sb.AppendLine($"- datasetTypePrincipal: {(int)request.CurrentQuery.DatasetType} ({request.CurrentQuery.DatasetType})");
+            if (request.CurrentQuery.DataSources is { Count: > 0 })
+            {
+                var srcSummary = string.Join("; ", request.CurrentQuery.DataSources.Select(s =>
+                    $"{s.Alias}:{(int)s.DatasetType}({s.DatasetType})" +
+                    (string.IsNullOrWhiteSpace(s.JoinKey) ? "" : $" join={s.JoinType ?? "left"}:{s.JoinKey}")));
+                sb.AppendLine($"- dataSources: {srcSummary}");
+            }
+            if (request.CurrentQuery.DateFrom.HasValue || request.CurrentQuery.DateTo.HasValue)
+            {
+                var days = request.CurrentQuery.DateFrom.HasValue && request.CurrentQuery.DateTo.HasValue
+                    ? Math.Max(1, (int)Math.Ceiling((request.CurrentQuery.DateTo.Value - request.CurrentQuery.DateFrom.Value).TotalDays))
+                    : 30;
+                sb.AppendLine($"- janelaDatas: ~{days}d");
+            }
+            if (!string.IsNullOrWhiteSpace(request.CurrentQuery.SortBy))
+            {
+                sb.AppendLine($"- ordenacao: {request.CurrentQuery.SortBy} ({(request.CurrentQuery.SortDesc == false ? "asc" : "desc")})");
+            }
+            if (request.CurrentQuery.Filters is { Count: > 0 })
+            {
+                // Redige valores textuais livres para garantir fronteira Metadata-Only (envia apenas as chaves!)
+                var filterKeys = string.Join(", ", request.CurrentQuery.Filters.Keys
+                    .Where(k => !string.Equals(k, "clientId", StringComparison.OrdinalIgnoreCase)
+                             && !string.Equals(k, "siteId", StringComparison.OrdinalIgnoreCase)
+                             && !string.Equals(k, "from", StringComparison.OrdinalIgnoreCase)
+                             && !string.Equals(k, "to", StringComparison.OrdinalIgnoreCase)));
+                if (!string.IsNullOrWhiteSpace(filterKeys))
+                    sb.AppendLine($"- chavesFiltrosAtivos: {filterKeys} (valores omitidos por privacidade)");
+            }
+        }
+
+        if (mode != "replace" && request.CurrentWidgets is { Count: > 0 })
         {
             sb.AppendLine();
             sb.AppendLine("Widgets atuais (apenas metadados de estrutura):");
-            foreach (var w in request.CurrentWidgets.Take(10))
-                sb.AppendLine($"- id={w.Id} type={w.Type} groupBy={w.GroupBy ?? "-"} metric={w.MetricField ?? "-"} agg={w.Aggregation ?? "-"}");
+            foreach (var w in request.CurrentWidgets.Take(12))
+            {
+                var cols = w.Options is not null && w.Options.TryGetValue("columns", out var colVal) && colVal is not null
+                    ? $" cols={colVal}"
+                    : "";
+                sb.AppendLine($"- id={w.Id} type={w.Type} title=\"{w.Title}\" colSpan={w.ColSpan ?? 6} groupBy={w.GroupBy ?? "-"} dateBucket={w.DateBucket ?? "-"} metric={w.MetricField ?? "-"} agg={w.Aggregation ?? "-"}{cols}");
+            }
+        }
+
+        if (mode != "replace" && sanitizedHistory.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Histórico recente da conversa (resumo Metadata-Only):");
+            sb.AppendLine($"<conversation_history_{nonce}>");
+            foreach (var turn in sanitizedHistory)
+                sb.AppendLine($"[{turn.Role}] {EmailPromptInjectionGuard.EscapeForDelimiter(turn.Summary, $"conversation_history_{nonce}")}");
+            sb.AppendLine($"</conversation_history_{nonce}>");
         }
 
         sb.AppendLine();
@@ -910,6 +1010,7 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
             Filters = resolvedFilters,
             Widgets = widgets,
             SuggestedGroupBy = suggestedGroupBy,
+            ChangeSummary = validation.ChangeSummary?.ToList() ?? [],
             Warnings = warnings
         };
     }
