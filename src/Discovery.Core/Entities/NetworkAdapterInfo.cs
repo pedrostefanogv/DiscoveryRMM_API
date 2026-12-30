@@ -35,13 +35,26 @@ public class NetworkAdapterInfo
             var match = System.Text.RegularExpressions.Regex.Match(s, @"[\d.,]+");
             if (!match.Success) return null;
             var numText = match.Value.Replace(',', '.');
-            return decimal.TryParse(
+            if (!decimal.TryParse(
                 numText,
                 System.Globalization.NumberStyles.AllowDecimalPoint,
                 System.Globalization.CultureInfo.InvariantCulture,
-                out var value)
-                ? (int)Math.Round(value * multiplier)
-                : null;
+                out var value))
+            {
+                return null;
+            }
+
+            try
+            {
+                var scaled = Math.Round(value * multiplier);
+                if (scaled < 0 || scaled > int.MaxValue)
+                    return null;
+                return (int)scaled;
+            }
+            catch (OverflowException)
+            {
+                return null;
+            }
         }
     }
     public bool IsDefault => false;
