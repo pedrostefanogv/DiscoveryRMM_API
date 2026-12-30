@@ -94,10 +94,22 @@ public class ReportScheduleRepository : IReportScheduleRepository
 
     public async Task<bool> DeleteAsync(Guid id, Guid? clientId = null)
     {
-        var deleted = await _db.ReportSchedules
+        var scheduleQuery = _db.ReportSchedules
             .Where(s => s.Id == id)
-            .Where(s => !clientId.HasValue || s.ClientId == clientId.Value)
-            .ExecuteDeleteAsync();
+            .Where(s => !clientId.HasValue || s.ClientId == clientId.Value);
+
+        if (!await scheduleQuery.AnyAsync())
+            return false;
+
+        // Desvincula execucoes historicas antes de remover o agendamento para
+        // preservar o historico mesmo em bancos onde a FK ainda nao foi atualizada.
+        await _db.ReportExecutions
+            .Where(e => e.ScheduleId == id)
+            .Where(e => !clientId.HasValue || e.ClientId == clientId.Value)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(e => e.ScheduleId, (Guid?)null));
+
+        var deleted = await scheduleQuery.ExecuteDeleteAsync();
 
         return deleted > 0;
     }
