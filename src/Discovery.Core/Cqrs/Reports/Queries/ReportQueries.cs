@@ -193,4 +193,6 @@ public sealed record ReportDatasetCatalogItemDto(
     IReadOnlyList<ReportDatasetFilterDto> Filters,
     IReadOnlyList<ReportDatasetJoinCapabilityDto> JoinCapabilities,
     string DefaultFormat,
-    IReadOnlyList<string> SupportedFormats);
+    IReadOnlyList<string> SupportedFormats,
+    bool IsGlobalOnly = false,
+    string ScopeTier = "TenantScoped");

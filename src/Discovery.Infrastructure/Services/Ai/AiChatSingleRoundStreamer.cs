@@ -483,7 +483,11 @@ public class AiChatSingleRoundStreamer
                             // do multi-round): se o agent não devolver ToolResults
                             // dentro do TTL, o próximo multi-round desta sessão
                             // injeta nota de expiração.
-                            _memoryCache.Set($"pending_round:{session.Id}", DateTime.UtcNow, AiChatConstants.PendingRoundTtl);
+                            _memoryCache.Set($"pending_round:{session.Id}", DateTime.UtcNow, new MemoryCacheEntryOptions
+                            {
+                                AbsoluteExpirationRelativeToNow = AiChatConstants.PendingRoundTtl,
+                                Size = 1
+                            });
                             stopwatch.Stop();
                             // B3: persistir ANTES de emitir round_end — se o client
                             // cair logo após receber round_end, o enumerator é

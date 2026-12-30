@@ -188,13 +188,21 @@ public class ObjectStorageProviderFactory : IObjectStorageProviderFactory
                     "Object storage não está configurado. Operações de storage serão indisponíveis. Erros: {Errors}",
                     string.Join("; ", errors));
                 var notConfigured = new NotConfiguredObjectStorageProvider(errors);
-                _cache.Set(CacheKey, notConfigured, TimeSpan.FromSeconds(15));
+                _cache.Set(CacheKey, notConfigured, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(15),
+                    Size = 1
+                });
                 return notConfigured;
             }
 
             _logger.LogInformation("Creating ObjectStorageService using MinIO S3-compatible provider");
             var service = CreateMinioStorageService(settings);
-            _cache.Set(CacheKey, service, TimeSpan.FromMinutes(5));
+            _cache.Set(CacheKey, service, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5),
+                Size = 1
+            });
             return service;
         }
         finally

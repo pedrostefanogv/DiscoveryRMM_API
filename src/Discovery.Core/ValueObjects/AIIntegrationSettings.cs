@@ -277,6 +277,9 @@ public class AIIntegrationSettings
     /// <summary>Modelo econômico dedicado para resumos executivos (null = usa ChatModel efetivo).</summary>
     public string? ExecutiveSummaryModelOverride { get; set; } = null;
 
+    /// <summary>Modelo opcional dedicado ao Assistente de IA da Consulta Interativa / BI (null = usa ChatModel efetivo).</summary>
+    public string? ReportExplorerModelOverride { get; set; } = null;
+
     /// <summary>Percentual máximo do orçamento diário de tokens reservado a resumos automáticos em segundo plano (5..100).</summary>
     public int ExecutiveSummaryDailyBudgetPercent { get; set; } = 20;
 

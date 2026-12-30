@@ -65,7 +65,11 @@ public sealed class TunnelTicketService : ITunnelTicketService
         {
             lock (_memoryLock)
             {
-                _memoryCache.Set(key, principal, TimeSpan.FromSeconds(DefaultTtlSeconds));
+                _memoryCache.Set(key, principal, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(DefaultTtlSeconds),
+                    Size = 1
+                });
             }
         }
 

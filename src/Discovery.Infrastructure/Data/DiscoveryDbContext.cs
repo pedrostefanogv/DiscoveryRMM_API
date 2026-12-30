@@ -64,6 +64,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<ReportTemplateHistory> ReportTemplateHistories => Set<ReportTemplateHistory>();
     public DbSet<ReportExecution> ReportExecutions => Set<ReportExecution>();
     public DbSet<ReportSchedule> ReportSchedules => Set<ReportSchedule>();
+    public DbSet<ReportExplorer> ReportExplorers => Set<ReportExplorer>();
     public DbSet<AppNotification> AppNotifications => Set<AppNotification>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
 
@@ -268,6 +269,33 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
 
         // Portal do Cliente & SSO
         ConfigurePortal(modelBuilder);
+
+        modelBuilder.Entity<ReportExplorer>(entity =>
+        {
+            entity.ToTable("report_explorers");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(e => e.OwnerUserId).HasColumnName("owner_user_id");
+            entity.Property(e => e.Visibility).HasColumnName("visibility").HasMaxLength(16).IsRequired().HasDefaultValue(ReportExplorer.VisibilityPrivate);
+            entity.Property(e => e.Name).HasColumnName("name").HasMaxLength(200).IsRequired();
+            entity.Property(e => e.Description).HasColumnName("description").HasMaxLength(2000);
+            entity.Property(e => e.QueryDefinitionJson).HasColumnName("query_definition_json").HasColumnType("jsonb").IsRequired().HasDefaultValue("{}");
+            entity.Property(e => e.WidgetsJson).HasColumnName("widgets_json").HasColumnType("jsonb").IsRequired().HasDefaultValue("[]");
+            entity.Property(e => e.LinkedTemplateId).HasColumnName("linked_template_id");
+            entity.Property(e => e.IsArchived).HasColumnName("is_archived").HasDefaultValue(false);
+            entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+            entity.Property(e => e.UpdatedByUserId).HasColumnName("updated_by_user_id");
+
+            entity.HasOne<ReportTemplate>()
+                .WithMany()
+                .HasForeignKey(e => e.LinkedTemplateId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasIndex(e => new { e.OwnerUserId, e.UpdatedAt }).HasDatabaseName("ix_report_explorers_owner_updated");
+            entity.HasIndex(e => new { e.Visibility, e.UpdatedAt }).HasDatabaseName("ix_report_explorers_visibility_updated");
+            entity.HasIndex(e => e.LinkedTemplateId).HasDatabaseName("ix_report_explorers_linked_template");
+        });
 
         modelBuilder.Entity<EmailOutboxMessage>(b =>
         {

@@ -49,8 +49,36 @@ public partial class ReportDatasetQueryService : IReportDatasetQueryService
         if (layout.DataSources is { Count: > 1 })
             return await QueryMultiSourceAsync(layout.DataSources, filtersJson, cancellationToken);
 
-        var filters = ParseFilters(filtersJson);
+        var rawFilters = ParseFilters(filtersJson);
+        var isExploreMode = GetBool(rawFilters, "__exploreMode") is true;
+        var effectiveFiltersJson = filtersJson;
+        if (isExploreMode)
+        {
+            (effectiveFiltersJson, _, _, _) = ApplyDefaultExploreDateWindow(template.DatasetType, filtersJson);
+        }
+
+        var filters = isExploreMode ? ParseFilters(effectiveFiltersJson) : rawFilters;
         var clientId = GetGuid(filters, "clientId");
+
+        if (isExploreMode)
+        {
+            var userScopeKey = ResolveUserScopeCacheKey(filters);
+            var cacheKey = BuildCanonicalCacheKey(template.DatasetType, clientId, effectiveFiltersJson, userScopeKey);
+            if (_cache.TryGetValue(cacheKey, out ReportQueryResult? cached) && cached is not null)
+                return cached;
+
+            var result = await QuerySingleDatasetAsync(template.DatasetType, clientId, filters, cancellationToken);
+            if (result.Rows.Count <= QueryCacheMaxRows)
+            {
+                _cache.Set(cacheKey, result, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = ExploreCacheTtl,
+                    Size = 1
+                });
+            }
+
+            return result;
+        }
 
         return await QuerySingleDatasetAsync(template.DatasetType, clientId, filters, cancellationToken);
     }

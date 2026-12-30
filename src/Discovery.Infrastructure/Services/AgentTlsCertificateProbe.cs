@@ -104,7 +104,11 @@ public sealed class AgentTlsCertificateProbe : IAgentTlsCertificateProbe
             var hashBytes = SHA256.HashData(capturedCert.RawData);
             var hash = Convert.ToHexString(hashBytes).ToLowerInvariant();
 
-            _cache.Set(cacheKey, hash, CacheDuration);
+            _cache.Set(cacheKey, hash, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = CacheDuration,
+                Size = 1
+            });
             return hash;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)

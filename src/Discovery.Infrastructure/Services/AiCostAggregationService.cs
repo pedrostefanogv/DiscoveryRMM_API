@@ -66,7 +66,9 @@ public class AiCostCockpitQueryHandler(DiscoveryDbContext db)
         {
             var ticketAiLogs = await db.Logs.AsNoTracking()
                 .Where(l => l.Type == LogType.AiChat
-                    && (l.Message == "ticket_executive_summary" || l.Message == "ticket_suggest_reply")
+                    && (l.Message == "ticket_executive_summary"
+                        || l.Message == "ticket_suggest_reply"
+                        || l.Message == "report_explorer_ai")
                     && l.CreatedAt >= from
                     && l.CreatedAt <= to
                     && l.ClientId != null
@@ -113,7 +115,9 @@ public class AiCostCockpitQueryHandler(DiscoveryDbContext db)
 
                 return new AiCostClientDto(
                     clientId,
-                    clientNames.TryGetValue(clientId, out var name) ? name : clientId.ToString(),
+                    clientNames.TryGetValue(clientId, out var name)
+                        ? name
+                        : (clientId == Guid.Empty ? "Global" : clientId.ToString()),
                     reqs,
                     inTok,
                     outTok,
@@ -176,7 +180,9 @@ public class AiCostCockpitQueryHandler(DiscoveryDbContext db)
                     .Where(l => l.CreatedAt >= monthStart
                         && l.ClientId == clientId
                         && l.Type == LogType.AiChat
-                        && (l.Message == "ticket_executive_summary" || l.Message == "ticket_suggest_reply"))
+                        && (l.Message == "ticket_executive_summary"
+                            || l.Message == "ticket_suggest_reply"
+                            || l.Message == "report_explorer_ai"))
                     .Select(l => l.DataJson)
                     .ToListAsync(ct);
 

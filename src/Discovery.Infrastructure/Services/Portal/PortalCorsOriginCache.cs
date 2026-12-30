@@ -88,7 +88,11 @@ public sealed class PortalCorsOriginCache(
             }
         }
 
-        memoryCache.Set(CacheKey, hosts, CacheTtl);
+        memoryCache.Set(CacheKey, hosts, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = CacheTtl,
+            Size = 1
+        });
         return hosts;
     }
 }

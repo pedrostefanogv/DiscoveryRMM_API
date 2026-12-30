@@ -572,7 +572,11 @@ public class UserAuthService : IUserAuthService
                 new Claim(RoleClaimType, string.Join(' ', roleNames))
             ];
 
-            _cache.Set(cacheKey, claims, TimeSpan.FromSeconds(60));
+            _cache.Set(cacheKey, claims, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60),
+                Size = 1
+            });
             return claims;
         }
         catch (Exception ex)

@@ -16,6 +16,21 @@ public sealed class ReportDatasetCatalogProvider : IReportDatasetCatalogProvider
 {
     private static readonly string[] AllFormats = ["xlsx", "csv", "markdown"];
 
+    private static readonly HashSet<string> GlobalOnlyDatasetKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "technicianMetrics",
+        "aiCostUsage",
+        "configurationAudit",
+        "logs",
+        "p2pTelemetry",
+        "automaticLabelRules",
+        "automationScripts",
+        "softwareCatalog",
+        "appPackages",
+        "autoTicketExecutions",
+        "knowledgeBase",
+    };
+
     private static readonly string[] JoinAgent = ["agentId"];
     private static readonly string[] JoinAgentClientSite = ["agentId", "clientId", "siteId"];
     private static readonly string[] JoinClientSite = ["clientId", "siteId"];
@@ -65,6 +80,7 @@ public sealed class ReportDatasetCatalogProvider : IReportDatasetCatalogProvider
                 .Select(f => new ReportDatasetFilterDto(f, InferFilterType(f), Required: false, Label: FormatLabel(f)))
                 .ToList();
 
+            var isGlobalOnly = GlobalOnlyDatasetKeys.Contains(key);
             items.Add(new ReportDatasetCatalogItemDto(
                 Key: key,
                 Type: key,
@@ -78,7 +94,9 @@ public sealed class ReportDatasetCatalogProvider : IReportDatasetCatalogProvider
                 // dependem de TODOS os datasets já estarem no catálogo.
                 JoinCapabilities: [],
                 DefaultFormat: "xlsx",
-                SupportedFormats: AllFormats));
+                SupportedFormats: AllFormats,
+                IsGlobalOnly: isGlobalOnly,
+                ScopeTier: isGlobalOnly ? "GlobalOnly" : "TenantScoped"));
         }
 
         Add("softwareInventory", 0, "Inventário de Software",

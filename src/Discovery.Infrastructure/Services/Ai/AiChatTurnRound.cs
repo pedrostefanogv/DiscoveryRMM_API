@@ -66,7 +66,11 @@ internal static class AiChatTurnRound
         var key = BuildKey(sessionId);
         var round = hasToolResults && cache.TryGetValue(key, out int previous) ? previous + 1 : 1;
         // Sempre Set: sem renovar, o TTL expiraria no meio de uma tool chain longa.
-        cache.Set(key, round, AiChatConstants.TurnRoundTtl);
+        cache.Set(key, round, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = AiChatConstants.TurnRoundTtl,
+            Size = 1
+        });
         return round;
     }
 

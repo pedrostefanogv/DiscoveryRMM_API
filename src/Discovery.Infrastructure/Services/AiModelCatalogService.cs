@@ -141,7 +141,11 @@ public class AiModelCatalogService : IAiModelCatalogService
         // Atualiza cache
         var now = DateTime.UtcNow;
         _cache[cacheKey] = (now, models);
-        _memoryCache?.Set(memCacheKey, (now, models), DefaultCacheTtl);
+        _memoryCache?.Set(memCacheKey, (now, models), new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = DefaultCacheTtl,
+            Size = 1
+        });
 
         var result = FilterAndSearch(models, request);
         return new AiModelCatalogResponse(result, result.Count, provider, now, false);
@@ -618,7 +622,11 @@ public class AiModelCatalogService : IAiModelCatalogService
         );
 
         _openRouterCache = (now, response);
-        _memoryCache?.Set(openRouterMemKey, (now, response), OpenRouterCacheTtl);
+        _memoryCache?.Set(openRouterMemKey, (now, response), new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = OpenRouterCacheTtl,
+            Size = 1
+        });
         return response;
     }
 

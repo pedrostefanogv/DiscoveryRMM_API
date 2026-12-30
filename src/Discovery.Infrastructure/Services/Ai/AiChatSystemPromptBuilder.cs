@@ -518,7 +518,11 @@ Leia code, scope e retryable SEMPRE que uma ferramenta retornar erro. A resposta
             kbSection.AppendLine("*Caso as informações acima não sejam suficientes, utilize a function call nativa `knowledge_search` para buscar mais artigos.*");
 
             var kbText = kbSection.ToString();
-            _cache.Set(ragCacheKey, (kbText, injected), AiChatConstants.RagCacheTtl);
+            _cache.Set(ragCacheKey, (kbText, injected), new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = AiChatConstants.RagCacheTtl,
+                Size = 1
+            });
 
             return (basePrompt + kbText, injected);
         }

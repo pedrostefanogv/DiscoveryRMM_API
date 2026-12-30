@@ -190,7 +190,11 @@ public class AiChatToolOrchestrator
         }).ToList();
 
         var cacheKey = $"agent_tools_{agentId}";
-        _cache.Set(cacheKey, llmTools, AiChatConstants.AgentToolsCacheTtl);
+        _cache.Set(cacheKey, llmTools, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = AiChatConstants.AgentToolsCacheTtl,
+            Size = 1
+        });
         _logger.LogInformation("[AgentTools] {Count} tools registradas para AgentId={AgentId}", llmTools.Count, agentId);
 
         // Governança: garante uma política GLOBAL para cada tool do agente para

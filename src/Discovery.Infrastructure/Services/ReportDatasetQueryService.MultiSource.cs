@@ -46,6 +46,17 @@ public partial class ReportDatasetQueryService
         var normalizedSources = dataSources.ToList();
 
         var globalFilters = ParseJsonObject(runtimeFiltersJson);
+        var globalFiltersElement = ParseFilters(runtimeFiltersJson);
+        var isExploreMode = GetBool(globalFiltersElement, "__exploreMode") is true;
+        var joinHardLimit = isExploreMode ? ExploreJoinHardLimit : HardLimit;
+
+        if (isExploreMode && normalizedSources.Count > ExploreMaxSources)
+        {
+            throw new InvalidOperationException(
+                $"No modo interativo, o máximo permitido são {ExploreMaxSources} fontes de dados ({ExploreMaxJoins} joins). " +
+                $"Recebidas {normalizedSources.Count} fontes.");
+        }
+
         var sourceResults = new List<MultiSourceResult>(normalizedSources.Count);
 
         foreach (var source in normalizedSources)
@@ -54,12 +65,17 @@ public partial class ReportDatasetQueryService
             // must never be overridden or cleared by per-source LayoutJson filters.
             var mergedFilters = MergeJsonObjects(ParseJsonObject(source.Filters), globalFilters);
             var mergedFiltersJson = mergedFilters?.ToJsonString();
+            if (isExploreMode && source.DatasetType.HasValue)
+            {
+                (mergedFiltersJson, _, _, _) = ApplyDefaultExploreDateWindow(source.DatasetType.Value, mergedFiltersJson);
+            }
+
             var mergedFiltersElement = ParseFilters(mergedFiltersJson);
             var clientId = GetGuid(mergedFiltersElement, "clientId");
+            var userScopeKey = ResolveUserScopeCacheKey(mergedFiltersElement);
 
-            // Chave com o JSON completo: GetHashCode() pode colidir (devolvendo o
-            // resultado de outro conjunto de filtros) e muda a cada processo.
-            var cacheKey = $"report_query:{source.DatasetType}:{clientId}:{mergedFiltersJson}";
+            // Chave canônica com escopo do usuário + JSON normalizado (chaves ordenadas).
+            var cacheKey = BuildCanonicalCacheKey(source.DatasetType!.Value, clientId, mergedFiltersJson, userScopeKey);
             if (!_cache.TryGetValue(cacheKey, out ReportQueryResult? cachedResult))
             {
                 cachedResult = await QuerySingleDatasetAsync(source.DatasetType!.Value, clientId, mergedFiltersElement, cancellationToken);
@@ -71,7 +87,7 @@ public partial class ReportDatasetQueryService
                 {
                     _cache.Set(cacheKey, cachedResult, new MemoryCacheEntryOptions
                     {
-                        AbsoluteExpirationRelativeToNow = QueryCacheTtl,
+                        AbsoluteExpirationRelativeToNow = isExploreMode ? ExploreCacheTtl : QueryCacheTtl,
                         Size = 1
                     });
                 }
@@ -183,16 +199,24 @@ public partial class ReportDatasetQueryService
                         ? targetValue
                         : left.TryGetValue(targetKey, out var plainValue) ? plainValue : null;
 
+                    // B3: checar teto de linhas DENTRO do loop de join para abortar produto cartesiano antes de exaurir RAM.
+                    if (nextRows.Count >= joinHardLimit)
+                    {
+                        throw new InvalidOperationException(
+                            $"O join '{joinAlias}.{targetKey}' = '{alias}.{sourceKey}' ultrapassou o limite de {joinHardLimit} linhas. " +
+                            $"Refine os filtros dos datasets '{joinAlias}' e '{alias}' para reduzir o cruzamento.");
+                    }
+
                     nextRows.Add(merged);
                 }
             }
 
             // B3: teto do produto cartesiano com ERRO explicito, nunca truncar em silencio.
-            if (nextRows.Count > HardLimit)
+            if (nextRows.Count > joinHardLimit)
             {
                 throw new InvalidOperationException(
                     $"O join '{joinAlias}.{targetKey}' = '{alias}.{sourceKey}' produziu {nextRows.Count} linhas " +
-                    $"(limite {HardLimit}). Refine os filtros dos datasets '{joinAlias}' e '{alias}' para reduzir o cruzamento.");
+                    $"(limite {joinHardLimit}). Refine os filtros dos datasets '{joinAlias}' e '{alias}' para reduzir o cruzamento.");
             }
 
             // B4: nenhum match entre a base e a fonte com linhas:

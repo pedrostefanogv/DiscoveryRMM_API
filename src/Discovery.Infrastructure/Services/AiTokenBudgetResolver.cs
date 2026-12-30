@@ -102,8 +102,11 @@ public class AiTokenBudgetResolver(
 
         // Cacheia inclusive quando não encontrou: evita repetir a consulta em
         // cada chamado para um id inválido/retirado.
-        cache.Set(key, new ModelCacheEntry(model),
-            model is null ? NegativeCacheTtl : ModelCacheTtl);
+        cache.Set(key, new ModelCacheEntry(model), new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = model is null ? NegativeCacheTtl : ModelCacheTtl,
+            Size = 1
+        });
         return model;
     }
 

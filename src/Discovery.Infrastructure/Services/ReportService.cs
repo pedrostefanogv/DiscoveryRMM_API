@@ -190,9 +190,17 @@ public class ReportService : IReportService
                 ?? throw new InvalidOperationException($"Report execution {executionId} not found after processing.");
 
             // Cache for 1 hour to avoid repeated DB queries for downloads
-            _cache.Set(BuildExecutionCacheKey(executionId, clientId), completed, TimeSpan.FromHours(1));
+            _cache.Set(BuildExecutionCacheKey(executionId, clientId), completed, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1),
+                Size = 1
+            });
             if (effectiveClientId != clientId)
-                _cache.Set(BuildExecutionCacheKey(executionId, effectiveClientId), completed, TimeSpan.FromHours(1));
+                _cache.Set(BuildExecutionCacheKey(executionId, effectiveClientId), completed, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1),
+                    Size = 1
+                });
 
             // Notificacao fica em try/catch dedicado: falha ao notificar NUNCA
             // pode reverter uma execucao ja concluida (Completed -> Failed).
@@ -502,7 +510,11 @@ public class ReportService : IReportService
                 execution.Status == ReportExecutionStatus.Completed &&
                 !string.IsNullOrWhiteSpace(execution.StorageObjectKey))
             {
-                _cache.Set(cacheKey, execution, TimeSpan.FromHours(1));
+                _cache.Set(cacheKey, execution, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1),
+                    Size = 1
+                });
             }
         }
 

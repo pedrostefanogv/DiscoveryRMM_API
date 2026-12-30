@@ -713,7 +713,11 @@ public class AiChatMultiRoundStreamer
                                     _memoryCache.Set(
                                         AiChatConstants.BudgetRenewalKey(session.Id),
                                         pendingSummary,
-                                        AiChatConstants.BudgetRenewalTtl);
+                                        new MemoryCacheEntryOptions
+                                        {
+                                            AbsoluteExpirationRelativeToNow = AiChatConstants.BudgetRenewalTtl,
+                                            Size = 1
+                                        });
                                 }
                                 // Fecha as tool_calls já presentes em llmMessages (a
                                 // delegação ao agent foi abortada) — sem isso o round
@@ -756,7 +760,11 @@ public class AiChatMultiRoundStreamer
                             // Registra round pendente para o watchdog: se o agent não
                             // devolver ToolResults dentro do TTL, o próximo multi-round
                             // desta sessão injeta nota de expiração.
-                            _memoryCache.Set(pendingKey, DateTime.UtcNow, AiChatConstants.PendingRoundTtl);
+                            _memoryCache.Set(pendingKey, DateTime.UtcNow, new MemoryCacheEntryOptions
+                            {
+                                AbsoluteExpirationRelativeToNow = AiChatConstants.PendingRoundTtl,
+                                Size = 1
+                            });
                             try
                             {
                                 await _messageRepository.CreateAsync(new AiChatMessage

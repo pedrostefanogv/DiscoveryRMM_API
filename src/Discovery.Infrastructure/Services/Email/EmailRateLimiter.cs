@@ -120,10 +120,15 @@ public sealed class EmailRateLimiter
             var count = _cache.GetOrCreate(key, entry =>
             {
                 entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(SecondsUntilNextMinute(now));
+                entry.Size = 1;
                 return 0L;
             });
             count++;
-            _cache.Set(key, count, TimeSpan.FromSeconds(SecondsUntilNextMinute(now)));
+            _cache.Set(key, count, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(SecondsUntilNextMinute(now)),
+                Size = 1
+            });
 
             if (count > limit)
             {

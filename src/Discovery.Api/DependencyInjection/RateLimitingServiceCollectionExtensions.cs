@@ -52,6 +52,10 @@ public static class RateLimitingServiceCollectionExtensions
         var agentAdAssertWindow = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:AgentAdAssert:WindowSeconds") ?? 60);
         var agentAdAssertQueue = Math.Max(0, configuration.GetValue<int?>("Security:RateLimiting:AgentAdAssert:QueueLimit") ?? 0);
 
+        var reportsExplorePermit = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:ReportsExplore:PermitLimit") ?? 30);
+        var reportsExploreWindow = Math.Max(1, configuration.GetValue<int?>("Security:RateLimiting:ReportsExplore:WindowSeconds") ?? 60);
+        var reportsExploreQueue = Math.Max(0, configuration.GetValue<int?>("Security:RateLimiting:ReportsExplore:QueueLimit") ?? 0);
+
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -65,6 +69,26 @@ public static class RateLimitingServiceCollectionExtensions
                     new { error = "Too many requests. Try again later." },
                     cancellationToken: token);
             };
+
+            options.AddPolicy("ReportsExplore", httpContext =>
+            {
+                var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                    ?? httpContext.User?.FindFirst("sub")?.Value;
+                var partitionKey = !string.IsNullOrWhiteSpace(userId)
+                    ? $"reports-explore:user:{userId.Trim()}"
+                    : $"reports-explore:ip:{ResolveClientIp(httpContext)}";
+
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: partitionKey,
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = reportsExplorePermit,
+                        Window = TimeSpan.FromSeconds(reportsExploreWindow),
+                        QueueLimit = reportsExploreQueue,
+                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                        AutoReplenishment = true
+                    });
+            });
 
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
             {

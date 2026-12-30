@@ -156,6 +156,15 @@ builder.Services.AddSingleton<IChatUserNameResolver, ChatUserNameResolver>();
 // Static catalog of report datasets (singleton — content is fixed)
 builder.Services.AddSingleton<IReportDatasetCatalogProvider, ReportDatasetCatalogProvider>();
 
+// Reports Explorer / BI (Fase 0-3)
+builder.Services.AddScoped<IReportExplorerRepository, ReportExplorerRepository>();
+builder.Services.AddSingleton<ReportExploreConcurrencyGuard>();
+builder.Services.AddScoped<IReportExplorerAggregationService, ReportExplorerAggregationService>();
+builder.Services.AddScoped<IReportExplorerService, ReportExplorerService>();
+builder.Services.AddSingleton<ReportExplorerHtmlComposer>();
+builder.Services.AddSingleton<ReportExplorerAiPlanValidator>();
+builder.Services.AddScoped<IReportExplorerAiService, ReportExplorerAiService>();
+
 // Remote access (acesso remoto nativo)
 builder.Services.AddScoped<IRemoteSessionManager, RemoteSessionManager>();
 builder.Services.AddScoped<IRemoteSessionRepository, RemoteSessionRepository>();
@@ -396,8 +405,11 @@ builder.Services.Configure<PushOptions>(
 builder.Services.Configure<P2pOptions>(
     builder.Configuration.GetSection(P2pOptions.SectionName));
 
-// IMemoryCache (para ConfigurationResolver)
-builder.Services.AddMemoryCache();
+// IMemoryCache (para ConfigurationResolver e cache de queries do Reports Explorer)
+builder.Services.AddMemoryCache(options =>
+{
+    options.SizeLimit = 1024;
+});
 
 // Configuração de logging automático
 builder.Services.Configure<AutomaticLoggingOptions>(

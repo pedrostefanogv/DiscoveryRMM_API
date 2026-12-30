@@ -75,7 +75,11 @@ public sealed class ObjectStorageHealthService(
 
             var snapshot = await ProbeAsync(ct).ConfigureAwait(false);
             var ttl = snapshot.NextCheckAfterUtc - DateTime.UtcNow;
-            cache.Set(CacheKey, snapshot, ttl > TimeSpan.Zero ? ttl : TimeSpan.FromSeconds(5));
+            cache.Set(CacheKey, snapshot, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = ttl > TimeSpan.Zero ? ttl : TimeSpan.FromSeconds(5),
+                Size = 1
+            });
             return snapshot;
         }
         finally
@@ -98,7 +102,11 @@ public sealed class ObjectStorageHealthService(
 
             var snapshot = await ProbeAsync(ct).ConfigureAwait(false);
             var ttl = snapshot.NextCheckAfterUtc - DateTime.UtcNow;
-            cache.Set(CacheKey, snapshot, ttl > TimeSpan.Zero ? ttl : TimeSpan.FromSeconds(5));
+            cache.Set(CacheKey, snapshot, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = ttl > TimeSpan.Zero ? ttl : TimeSpan.FromSeconds(5),
+                Size = 1
+            });
             return snapshot;
         }
         finally

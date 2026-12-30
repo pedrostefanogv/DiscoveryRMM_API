@@ -1,0 +1,1045 @@
+using System.Globalization;
+using Discovery.Core.DTOs;
+using Discovery.Core.Enums;
+using Discovery.Core.Interfaces;
+using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+
+namespace Discovery.Infrastructure.Services;
+
+/// <summary>
+/// Agregacao SQL server-side para o Explorer de Relatorios (/reports/explorer).
+/// Executa COUNT, COUNT DISTINCT, SUM, AVG, MIN, MAX, GROUP BY e buckets temporais
+/// (hour|day|week|month) diretamente via EF Core AsNoTracking() sem trazer todas as linhas.
+/// </summary>
+public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IReportExplorerAggregationService
+{
+    private const int DefaultBucketLimit = 20;
+    private const int MaxBucketLimit = 50;
+
+    private static readonly HashSet<string> PercentageFieldsInTechnicianMetrics = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "slaBreachRate",
+        "reopenRate",
+        "csatAverage",
+        "difficultyAverage",
+        "avgFirstResponseMinutes",
+        "avgResolutionMinutes",
+        "p90ResolutionMinutes"
+    };
+
+    private static readonly HashSet<ReportDatasetType> SqlSupportedDatasets =
+    [
+        ReportDatasetType.Agents,
+        ReportDatasetType.AgentHardware,
+        ReportDatasetType.Tickets,
+        ReportDatasetType.TicketWorklogs,
+        ReportDatasetType.TicketCsat,
+        ReportDatasetType.PatchCompliance,
+        ReportDatasetType.WindowsUpdates,
+        ReportDatasetType.SensorRollups,
+        ReportDatasetType.AgentSensors,
+        ReportDatasetType.RemoteSessions,
+        ReportDatasetType.AutomationExecutions,
+        ReportDatasetType.AgentMonitoringEvents,
+        ReportDatasetType.AutoTicketExecutions,
+        ReportDatasetType.AiCostUsage,
+        ReportDatasetType.TechnicianMetrics
+    ];
+
+    public static bool SupportsSqlAggregation(ReportDatasetType datasetType)
+        => SqlSupportedDatasets.Contains(datasetType);
+
+    public async Task<Dictionary<string, ReportExploreAggregationResult>> AggregateAsync(
+        ReportExploreRequest request,
+        ReportScopeResolution scope,
+        DateTime? effectiveFrom,
+        DateTime? effectiveTo,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> sampleRows,
+        CancellationToken cancellationToken = default)
+    {
+        var results = new Dictionary<string, ReportExploreAggregationResult>(StringComparer.OrdinalIgnoreCase);
+        var widgets = request.Widgets;
+        if (widgets is null || widgets.Count == 0)
+            return results;
+
+        var isMultiSource = request.DataSources is { Count: > 1 };
+
+        foreach (var widget in widgets)
+        {
+            var widgetId = string.IsNullOrWhiteSpace(widget.Id)
+                ? $"widget_{results.Count + 1}"
+                : widget.Id.Trim();
+
+            if (string.Equals(widget.Type, "table", StringComparison.OrdinalIgnoreCase))
+            {
+                results[widgetId] = new ReportExploreAggregationResult
+                {
+                    WidgetId = widgetId,
+                    Type = "table",
+                    AggregationMode = "sample",
+                    Count = sampleRows.Count
+                };
+                continue;
+            }
+
+            var targetDataset = widget.DatasetType ?? request.DatasetType;
+
+            if (isMultiSource || !SqlSupportedDatasets.Contains(targetDataset))
+            {
+                var fallback = AggregateOverSample(widget, widgetId, targetDataset, sampleRows);
+                if (isMultiSource)
+                    fallback.Warnings.Add("Consulta multi-source complexa: agregacao executada sobre a amostra retornada (aggregationMode = 'sample').");
+                else
+                    fallback.Warnings.Add($"Dataset '{targetDataset}' sem agregacao SQL dedicada; exibindo calculo sobre a amostra.");
+                results[widgetId] = fallback;
+                continue;
+            }
+
+            var sqlResult = await AggregateSingleDatasetSqlAsync(
+                targetDataset, widget, widgetId, scope, effectiveFrom, effectiveTo, request.Filters, cancellationToken);
+            results[widgetId] = sqlResult;
+        }
+
+        return results;
+    }
+
+    private async Task<ReportExploreAggregationResult> AggregateSingleDatasetSqlAsync(
+        ReportDatasetType datasetType,
+        ReportExploreWidgetSpec widget,
+        string widgetId,
+        ReportScopeResolution scope,
+        DateTime? from,
+        DateTime? to,
+        Dictionary<string, object?>? filters,
+        CancellationToken ct)
+    {
+        var agg = NormalizeAgg(widget.Aggregation);
+        var groupBy = widget.GroupBy?.Trim();
+        var metric = widget.MetricField?.Trim();
+        var dateBucket = widget.DateBucket?.Trim().ToLowerInvariant();
+        var limit = Math.Clamp(widget.Limit ?? DefaultBucketLimit, 1, MaxBucketLimit);
+        var sortDesc = widget.SortDesc ?? true;
+        var warnings = new List<string>();
+
+        if (datasetType == ReportDatasetType.P2pTelemetry && !string.IsNullOrWhiteSpace(metric) &&
+            metric.EndsWith("Cumulative", StringComparison.OrdinalIgnoreCase) &&
+            agg is "sum")
+        {
+            warnings.Add($"Atencao: '{metric}' e um contador cumulativo; prefira MAX ou colunas incrementais em p2pTelemetry.");
+        }
+
+        if (datasetType == ReportDatasetType.TechnicianMetrics && !string.IsNullOrWhiteSpace(metric) &&
+            PercentageFieldsInTechnicianMetrics.Contains(metric) &&
+            agg is "avg" or "sum")
+        {
+            warnings.Add($"Média/soma simples sobre '{metric}' em technicianMetrics não é ponderada; use o valor individual por técnico/janela.");
+            return new ReportExploreAggregationResult
+            {
+                WidgetId = widgetId,
+                Type = widget.Type,
+                AggregationMode = "sql",
+                ScalarValue = null,
+                Warnings = warnings
+            };
+        }
+
+        var rows = await ProjectForAggregationAsync(datasetType, scope, from, to, filters, groupBy, metric, ct);
+
+        if (datasetType == ReportDatasetType.TicketCsat)
+        {
+            warnings.Add("CSAT ignora avaliacoes nulas (null != 0).");
+        }
+
+        var isScalar = string.Equals(widget.Type, "kpi", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(groupBy);
+        if (isScalar)
+        {
+            var count = rows.Count;
+            var distinct = rows.Select(r => r.MetricKey).Where(v => v is not null).Distinct().Count();
+            var numericValues = rows
+                .Select(r => r.NumericValue)
+                .Where(v => v.HasValue)
+                .Select(v => v!.Value)
+                .ToList();
+
+            double? sum = numericValues.Count > 0 ? numericValues.Sum() : null;
+            double? avg = numericValues.Count > 0 ? numericValues.Average() : null;
+            double? min = numericValues.Count > 0 ? numericValues.Min() : null;
+            double? max = numericValues.Count > 0 ? numericValues.Max() : null;
+
+            double? scalar = agg switch
+            {
+                "count_distinct" => distinct,
+                "sum" => sum,
+                "avg" => avg,
+                "min" => min,
+                "max" => max,
+                _ => count
+            };
+
+            return new ReportExploreAggregationResult
+            {
+                WidgetId = widgetId,
+                Type = widget.Type,
+                AggregationMode = "sql",
+                ScalarValue = scalar.HasValue ? Math.Round(scalar.Value, 2) : null,
+                Count = count,
+                DistinctCount = distinct,
+                Sum = sum.HasValue ? Math.Round(sum.Value, 2) : null,
+                Avg = avg.HasValue ? Math.Round(avg.Value, 2) : null,
+                Min = min.HasValue ? Math.Round(min.Value, 2) : null,
+                Max = max.HasValue ? Math.Round(max.Value, 2) : null,
+                Warnings = warnings
+            };
+        }
+
+        var grouped = rows
+            .GroupBy(r => FormatGroupLabel(r.GroupKey, r.GroupDate, dateBucket))
+            .Select(g =>
+            {
+                var nums = g.Select(x => x.NumericValue).Where(v => v.HasValue).Select(v => v!.Value).ToList();
+                var value = agg switch
+                {
+                    "count_distinct" => (double)g.Select(x => x.MetricKey).Where(v => v is not null).Distinct().Count(),
+                    "sum" => nums.Count > 0 ? nums.Sum() : 0d,
+                    "avg" => nums.Count > 0 ? nums.Average() : 0d,
+                    "min" => nums.Count > 0 ? nums.Min() : 0d,
+                    "max" => nums.Count > 0 ? nums.Max() : 0d,
+                    _ => (double)g.Count()
+                };
+                return new ReportExploreAggregationBucket(
+                    Label: g.Key,
+                    Value: Math.Round(value, 2),
+                    Count: g.Count());
+            });
+
+        var isTemporal = !string.IsNullOrWhiteSpace(dateBucket);
+        var buckets = isTemporal
+            ? grouped.OrderBy(b => b.Label, StringComparer.Ordinal).Take(limit).ToList()
+            : (sortDesc
+                ? grouped.OrderByDescending(b => b.Value).ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase).Take(limit).ToList()
+                : grouped.OrderBy(b => b.Value).ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase).Take(limit).ToList());
+
+        return new ReportExploreAggregationResult
+        {
+            WidgetId = widgetId,
+            Type = widget.Type,
+            AggregationMode = "sql",
+            Count = rows.Count,
+            Buckets = buckets,
+            Warnings = warnings
+        };
+    }
+
+    private sealed record AggRow(string? GroupKey, DateTime? GroupDate, double? NumericValue, string? MetricKey);
+
+    private async Task<List<AggRow>> ProjectForAggregationAsync(
+        ReportDatasetType datasetType,
+        ReportScopeResolution scope,
+        DateTime? from,
+        DateTime? to,
+        Dictionary<string, object?>? filters,
+        string? groupBy,
+        string? metric,
+        CancellationToken ct)
+    {
+        var gKey = (groupBy ?? string.Empty).Trim().ToLowerInvariant();
+        var mKey = (metric ?? string.Empty).Trim().ToLowerInvariant();
+        var allowedClients = scope.AllowedClientIds;
+        var hasClientFilter = !scope.IsGlobal && scope.ClientId.HasValue;
+        var effectiveClientId = scope.ClientId;
+        var effectiveSiteId = scope.SiteId;
+
+        return datasetType switch
+        {
+            ReportDatasetType.Agents => await ProjectAgentsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.AgentHardware => await ProjectAgentHardwareAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, gKey, mKey, ct),
+            ReportDatasetType.Tickets => await ProjectTicketsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.TicketWorklogs => await ProjectTicketWorklogsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.TicketCsat => await ProjectTicketCsatAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.PatchCompliance => await ProjectPatchComplianceAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, gKey, mKey, ct),
+            ReportDatasetType.WindowsUpdates => await ProjectWindowsUpdatesAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.SensorRollups => await ProjectSensorRollupsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.AgentSensors => await ProjectAgentSensorsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, gKey, mKey, ct),
+            ReportDatasetType.RemoteSessions => await ProjectRemoteSessionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.AutomationExecutions => await ProjectAutomationExecutionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.AgentMonitoringEvents => await ProjectMonitoringEventsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.AutoTicketExecutions => await ProjectAutoTicketExecutionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.AiCostUsage => await ProjectAiCostUsageAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
+            ReportDatasetType.TechnicianMetrics => await ProjectTechnicianMetricsAsync(scope, effectiveClientId, from, to, gKey, mKey, ct),
+            _ => []
+        };
+    }
+
+    private async Task<List<AggRow>> ProjectAgentsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from a in db.Agents.AsNoTracking()
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                where a.DeletedAt == null
+                select new { a, s, c };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.a.LastSeenAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.a.LastSeenAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.a.Id,
+            ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            Status = x.a.Status.ToString(),
+            OsName = x.a.OperatingSystem,
+            PendingReboot = x.a.PendingReboot,
+            LastSeenAt = x.a.LastSeenAt,
+            CreatedAt = x.a.CreatedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => x.ClientName,
+                "sitename" or "siteid" => x.SiteName,
+                "osname" => x.OsName ?? "Desconhecido",
+                "pendingreboot" => x.PendingReboot ? "Sim" : "Não",
+                _ => x.Status
+            },
+            GroupDate: g is "lastseenat" ? x.LastSeenAt : g is "createdat" ? x.CreatedAt : null,
+            NumericValue: m is "pendingreboot" ? (x.PendingReboot ? 1d : 0d) : 1d,
+            MetricKey: m is "clientid" or "clientname" ? x.ClientName : m is "siteid" or "sitename" ? x.SiteName : x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectAgentHardwareAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, string g, string m, CancellationToken ct)
+    {
+        var q = from hw in db.AgentHardwareInfos.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on hw.AgentId equals a.Id
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                where a.DeletedAt == null
+                select new { hw, a, s, c };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.hw.AgentId,
+            ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            x.hw.OsName,
+            x.hw.Manufacturer,
+            x.hw.Model,
+            x.hw.MachineType,
+            x.hw.IsServer,
+            x.hw.IsLaptop,
+            x.hw.TotalMemoryBytes,
+            x.hw.ProcessorCores,
+            x.hw.MachineScore,
+            x.hw.CollectedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => x.ClientName,
+                "sitename" or "siteid" => x.SiteName,
+                "manufacturer" => x.Manufacturer ?? "Desconhecido",
+                "model" => x.Model ?? "Desconhecido",
+                "machinetype" => x.MachineType ?? "Desconhecido",
+                "isserver" => x.IsServer == true ? "Servidor" : "Estação",
+                "islaptop" => x.IsLaptop == true ? "Notebook" : "Desktop/Servidor",
+                _ => x.OsName ?? "Desconhecido"
+            },
+            GroupDate: g is "collectedat" ? x.CollectedAt : null,
+            NumericValue: m switch
+            {
+                "totalmemorybytes" => x.TotalMemoryBytes,
+                "processorcores" => x.ProcessorCores,
+                "machinescore" => x.MachineScore,
+                _ => 1d
+            },
+            MetricKey: x.AgentId.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectTicketsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = db.Tickets.AsNoTracking().Where(t => t.DeletedAt == null);
+
+        if (clientId.HasValue) q = q.Where(t => t.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(t => allowedClients.Contains(t.ClientId));
+        if (siteId.HasValue) q = q.Where(t => t.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(t => t.CreatedAt >= from.Value);
+        if (to.HasValue) q = q.Where(t => t.CreatedAt <= to.Value);
+
+        var items = await q.Select(t => new
+        {
+            t.Id,
+            t.ClientId,
+            t.SiteId,
+            t.Category,
+            Priority = t.Priority.ToString(),
+            t.SlaBreached,
+            t.Rating,
+            t.SlaPausedSeconds,
+            t.CreatedAt,
+            t.ClosedAt,
+            t.AssignedToUserId
+        }).ToListAsync(ct);
+
+        var nowUtc = DateTime.UtcNow;
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientid" or "clientname" => x.ClientId.ToString(),
+                "siteid" or "sitename" => x.SiteId?.ToString() ?? "Sem site",
+                "category" => string.IsNullOrWhiteSpace(x.Category) ? "Sem categoria" : x.Category,
+                "slabreached" => x.SlaBreached ? "Violado" : "Dentro do SLA",
+                "agingbucket" => ReportDatasetQueryService.ComputeAgingBucket(x.CreatedAt, x.ClosedAt, nowUtc),
+                "assignedtouserid" => x.AssignedToUserId?.ToString() ?? "Não atribuído",
+                "rating" => x.Rating.HasValue ? $"{x.Rating.Value}★" : "Sem avaliação",
+                _ => x.Priority
+            },
+            GroupDate: g is "createdat" ? x.CreatedAt : g is "closedat" ? x.ClosedAt : null,
+            NumericValue: m switch
+            {
+                // CSAT null != 0: so inclui valores realmente avaliados.
+                "rating" => x.Rating.HasValue ? (double?)x.Rating.Value : null,
+                "slapausedseconds" => x.SlaPausedSeconds,
+                "slabreached" => x.SlaBreached ? 1d : 0d,
+                _ => 1d
+            },
+            MetricKey: m is "rating" ? x.Rating?.ToString() : x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectTicketWorklogsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from w in db.TicketWorklogs.AsNoTracking()
+                join t in db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null) on w.TicketId equals t.Id
+                join c in db.Clients.AsNoTracking() on t.ClientId equals c.Id into cj
+                from c in cj.DefaultIfEmpty()
+                join u in db.Users.AsNoTracking() on w.UserId equals u.Id into uj
+                from u in uj.DefaultIfEmpty()
+                select new { w, t, ClientName = c != null ? c.Name : "", UserName = u != null ? (u.FullName ?? u.Login) : "" };
+
+        if (clientId.HasValue) q = q.Where(x => x.t.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.t.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.t.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.w.WorkDate >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.w.WorkDate <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.w.Id,
+            x.w.TicketId,
+            x.w.Minutes,
+            x.w.IsBillable,
+            x.w.WorkDate,
+            x.ClientName,
+            x.UserName
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => string.IsNullOrWhiteSpace(x.ClientName) ? "Sem cliente" : x.ClientName,
+                "username" or "userid" => string.IsNullOrWhiteSpace(x.UserName) ? "Desconhecido" : x.UserName,
+                "isbillable" => x.IsBillable ? "Faturável" : "Não faturável",
+                _ => string.IsNullOrWhiteSpace(x.ClientName) ? "Sem cliente" : x.ClientName
+            },
+            GroupDate: g is "workdate" or "createdat" ? x.WorkDate : null,
+            NumericValue: m is "hours" ? x.Minutes / 60d : x.Minutes,
+            MetricKey: m is "ticketid" ? x.TicketId.ToString() : x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectTicketCsatAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        // Estritamente Rating != null (null != 0)
+        var q = from t in db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null && x.Rating != null)
+                join c in db.Clients.AsNoTracking() on t.ClientId equals c.Id into cj
+                from c in cj.DefaultIfEmpty()
+                join u in db.Users.AsNoTracking() on t.AssignedToUserId equals u.Id into uj
+                from u in uj.DefaultIfEmpty()
+                select new { t, ClientName = c != null ? c.Name : "", UserName = u != null ? (u.FullName ?? u.Login) : "" };
+
+        if (clientId.HasValue) q = q.Where(x => x.t.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.t.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.t.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.t.RatedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.t.RatedAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.t.Id,
+            Rating = x.t.Rating!.Value,
+            x.t.RatedAt,
+            Priority = x.t.Priority.ToString(),
+            x.ClientName,
+            x.UserName
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => string.IsNullOrWhiteSpace(x.ClientName) ? "Sem cliente" : x.ClientName,
+                "assignedtousername" or "assignedtouserid" => string.IsNullOrWhiteSpace(x.UserName) ? "Não atribuído" : x.UserName,
+                "priority" => x.Priority,
+                _ => $"{x.Rating}★"
+            },
+            GroupDate: g is "ratedat" or "createdat" ? x.RatedAt : null,
+            NumericValue: x.Rating,
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectPatchComplianceAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, string g, string m, CancellationToken ct)
+    {
+        var q = from u in db.AgentWindowsUpdates.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on u.AgentId equals a.Id
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                where u.IsPresent && a.DeletedAt == null
+                select new { u, a, s, c };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.u.AgentId,
+            ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            x.u.Severity,
+            x.u.IsPending,
+            x.u.IsInstalled,
+            x.u.RequiresReboot,
+            Status = x.u.Status.ToString()
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "sitename" or "siteid" => x.SiteName,
+                "severity" => x.Severity ?? "Sem severidade",
+                "status" => x.Status,
+                "requiresreboot" => x.RequiresReboot ? "Requer reinício" : "OK",
+                _ => x.ClientName
+            },
+            GroupDate: null,
+            NumericValue: m switch
+            {
+                "ispending" or "pendingcount" => x.IsPending ? 1d : 0d,
+                "isinstalled" or "installedcount" => x.IsInstalled ? 1d : 0d,
+                "requiresreboot" => x.RequiresReboot ? 1d : 0d,
+                _ => 1d
+            },
+            MetricKey: x.AgentId.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectWindowsUpdatesAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from u in db.AgentWindowsUpdates.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on u.AgentId equals a.Id
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                where u.IsPresent && a.DeletedAt == null
+                select new { u, a, s, c };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.u.ReportedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.u.ReportedAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.u.AgentId,
+            ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            x.u.Severity,
+            x.u.Classification,
+            x.u.IsPending,
+            x.u.IsInstalled,
+            x.u.RequiresReboot,
+            ApprovalState = x.u.ApprovalState.ToString(),
+            Status = x.u.Status.ToString(),
+            x.u.ReportedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => x.ClientName,
+                "sitename" or "siteid" => x.SiteName,
+                "classification" => x.Classification ?? "Sem classificação",
+                "approvalstate" => x.ApprovalState,
+                "status" => x.Status,
+                _ => x.Severity ?? "Sem severidade"
+            },
+            GroupDate: g is "reportedat" ? x.ReportedAt : null,
+            NumericValue: m switch
+            {
+                "ispending" => x.IsPending ? 1d : 0d,
+                "isinstalled" => x.IsInstalled ? 1d : 0d,
+                "requiresreboot" => x.RequiresReboot ? 1d : 0d,
+                _ => 1d
+            },
+            MetricKey: x.AgentId.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectSensorRollupsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from r in db.AgentSensorRollups.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on r.AgentId equals a.Id
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                where a.DeletedAt == null
+                select new { r, a, s, c };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.r.BucketStart >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.r.BucketStart <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.r.Id,
+            ClientName = x.c.Name,
+            x.r.Channel,
+            x.r.BucketStart,
+            x.r.Avg,
+            x.r.Min,
+            x.r.Max,
+            x.r.Last,
+            x.r.Samples,
+            x.r.Failures
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => x.ClientName,
+                _ => x.Channel ?? "default"
+            },
+            GroupDate: g is "bucketstart" or "createdat" ? x.BucketStart : null,
+            NumericValue: m switch
+            {
+                "avg" => x.Avg,
+                "min" => x.Min,
+                "max" => x.Max,
+                "last" => x.Last,
+                "samples" => x.Samples,
+                "failures" => x.Failures,
+                _ => x.Avg ?? x.Samples
+            },
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectAgentSensorsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, string g, string m, CancellationToken ct)
+    {
+        var q = from st in db.AgentSensorStates.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on st.AgentId equals a.Id
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                where a.DeletedAt == null
+                select new { st, a, s, c };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.st.Id,
+            ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            Status = x.st.Status.ToString(),
+            Severity = x.st.Severity.HasValue ? x.st.Severity.Value.ToString() : "Sem severidade"
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => x.ClientName,
+                "sitename" or "siteid" => x.SiteName,
+                "severity" => x.Severity,
+                _ => x.Status
+            },
+            GroupDate: null,
+            NumericValue: 1d,
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectRemoteSessionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from rs in db.RemoteSessions.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on rs.AgentId equals a.Id
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                where a.DeletedAt == null
+                select new { rs, a, s, c };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.rs.StartedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.rs.StartedAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.rs.Id,
+            ClientName = x.c.Name,
+            Kind = x.rs.Kind.ToString(),
+            x.rs.Status,
+            x.rs.DurationSeconds,
+            x.rs.BytesSent,
+            x.rs.StartedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "clientname" or "clientid" => x.ClientName,
+                "status" => x.Status ?? "Desconhecido",
+                _ => x.Kind
+            },
+            GroupDate: g is "startedat" or "createdat" ? x.StartedAt : null,
+            NumericValue: m switch
+            {
+                "durationseconds" => x.DurationSeconds,
+                "bytessent" => x.BytesSent,
+                _ => 1d
+            },
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectAutomationExecutionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from aer in db.AutomationExecutionReports.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on aer.AgentId equals a.Id
+                join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                where a.DeletedAt == null
+                select new { aer, s };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.Id == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.aer.CreatedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.aer.CreatedAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.aer.Id,
+            Status = x.aer.Status.ToString(),
+            SourceType = x.aer.SourceType.ToString(),
+            x.aer.ExitCode,
+            x.aer.CreatedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "sourcetype" => x.SourceType,
+                "exitcode" => x.ExitCode?.ToString() ?? "N/A",
+                _ => x.Status
+            },
+            GroupDate: g is "createdat" ? x.CreatedAt : null,
+            NumericValue: m is "exitcode" ? x.ExitCode : 1d,
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectMonitoringEventsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = db.AgentMonitoringEvents.AsNoTracking().AsQueryable();
+
+        if (clientId.HasValue) q = q.Where(x => x.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.OccurredAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.OccurredAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.Id,
+            Severity = x.Severity.ToString(),
+            Source = x.Source.ToString(),
+            x.AlertCode,
+            x.MetricValue,
+            x.OccurredAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "source" => x.Source,
+                "alertcode" => x.AlertCode ?? "N/A",
+                _ => x.Severity
+            },
+            GroupDate: g is "occurredat" or "createdat" ? x.OccurredAt : null,
+            NumericValue: m is "metricvalue" ? (double?)x.MetricValue : 1d,
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectAutoTicketExecutionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from ex in db.AutoTicketRuleExecutions.AsNoTracking()
+                join a in db.Agents.AsNoTracking() on ex.AgentId equals a.Id into aj
+                from a in aj.DefaultIfEmpty()
+                join s in db.Sites.AsNoTracking() on (a != null ? a.SiteId : (Guid?)null) equals s.Id into sj
+                from s in sj.DefaultIfEmpty()
+                select new { ex, ClientId = s != null ? (Guid?)s.ClientId : null, SiteId = s != null ? (Guid?)s.Id : null };
+
+        if (clientId.HasValue) q = q.Where(x => x.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => x.ClientId != null && allowedClients.Contains(x.ClientId.Value));
+        if (siteId.HasValue) q = q.Where(x => x.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.ex.EvaluatedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.ex.EvaluatedAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.ex.Id,
+            Decision = x.ex.Decision.ToString(),
+            x.ex.DedupHit,
+            x.ex.EvaluatedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "deduphit" => x.DedupHit ? "Deduplicado" : "Avaliado",
+                _ => x.Decision
+            },
+            GroupDate: g is "evaluatedat" or "createdat" ? x.EvaluatedAt : null,
+            NumericValue: m is "deduphit" ? (x.DedupHit ? 1d : 0d) : 1d,
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectAiCostUsageAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from msg in db.AiChatMessages.AsNoTracking()
+                join s in db.AiChatSessions.AsNoTracking().Where(x => x.DeletedAt == null) on msg.SessionId equals s.Id
+                select new { msg, s };
+
+        if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.s.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.msg.CreatedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.msg.CreatedAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.msg.Id,
+            x.msg.ModelVersion,
+            x.msg.Role,
+            x.msg.TokensUsed,
+            x.msg.LatencyMs,
+            x.msg.CreatedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "role" => x.Role ?? "unknown",
+                _ => x.ModelVersion ?? "default"
+            },
+            GroupDate: g is "createdat" ? x.CreatedAt : null,
+            NumericValue: m switch
+            {
+                "latencyms" => x.LatencyMs,
+                _ => x.TokensUsed
+            },
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private async Task<List<AggRow>> ProjectTechnicianMetricsAsync(ReportScopeResolution scope, Guid? clientId, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    {
+        var q = from snap in db.TechnicianMetricsSnapshots.AsNoTracking()
+                join u in db.Users.AsNoTracking() on snap.UserId equals u.Id into uj
+                from u in uj.DefaultIfEmpty()
+                select new { snap, UserName = u != null ? (u.FullName ?? u.Login) : snap.UserId.ToString() };
+
+        if (clientId.HasValue) q = q.Where(x => x.snap.ClientId == clientId.Value);
+        else if (scope.IsGlobal) q = q.Where(x => x.snap.ClientId == null);
+        else return [];
+
+        if (from.HasValue) q = q.Where(x => x.snap.ComputedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.snap.ComputedAt <= to.Value);
+
+        var items = await q.Select(x => new
+        {
+            x.snap.Id,
+            x.UserName,
+            x.snap.WindowDays,
+            x.snap.AssignedTotal,
+            x.snap.ResolvedTotal,
+            x.snap.OpenNow,
+            x.snap.ComputedAt
+        }).ToListAsync(ct);
+
+        return items.Select(x => new AggRow(
+            GroupKey: g switch
+            {
+                "windowdays" => $"{x.WindowDays}d",
+                _ => x.UserName
+            },
+            GroupDate: g is "computedat" ? x.ComputedAt : null,
+            NumericValue: m switch
+            {
+                "assignedtotal" => x.AssignedTotal,
+                "opennow" => x.OpenNow,
+                _ => x.ResolvedTotal
+            },
+            MetricKey: x.Id.ToString()
+        )).ToList();
+    }
+
+    private static ReportExploreAggregationResult AggregateOverSample(
+        ReportExploreWidgetSpec widget,
+        string widgetId,
+        ReportDatasetType datasetType,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> sampleRows)
+    {
+        var agg = NormalizeAgg(widget.Aggregation);
+        var groupBy = widget.GroupBy?.Trim();
+        var metric = widget.MetricField?.Trim();
+        var limit = Math.Clamp(widget.Limit ?? DefaultBucketLimit, 1, MaxBucketLimit);
+
+        if (string.Equals(widget.Type, "kpi", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(groupBy))
+        {
+            var nums = ExtractNumbers(sampleRows, metric);
+            double? scalar = agg switch
+            {
+                "count_distinct" => string.IsNullOrWhiteSpace(metric)
+                    ? sampleRows.Count
+                    : sampleRows.Select(r => GetValue(r, metric)?.ToString()).Where(s => s is not null).Distinct().Count(),
+                "sum" => nums.Count > 0 ? nums.Sum() : null,
+                "avg" => nums.Count > 0 ? nums.Average() : null,
+                "min" => nums.Count > 0 ? nums.Min() : null,
+                "max" => nums.Count > 0 ? nums.Max() : null,
+                _ => sampleRows.Count
+            };
+
+            return new ReportExploreAggregationResult
+            {
+                WidgetId = widgetId,
+                Type = widget.Type,
+                AggregationMode = "sample",
+                ScalarValue = scalar.HasValue ? Math.Round(scalar.Value, 2) : null,
+                Count = sampleRows.Count,
+                Sum = nums.Count > 0 ? Math.Round(nums.Sum(), 2) : null,
+                Avg = nums.Count > 0 ? Math.Round(nums.Average(), 2) : null,
+                Min = nums.Count > 0 ? Math.Round(nums.Min(), 2) : null,
+                Max = nums.Count > 0 ? Math.Round(nums.Max(), 2) : null
+            };
+        }
+
+        var buckets = sampleRows
+            .GroupBy(r => GetValue(r, groupBy)?.ToString() ?? "N/A")
+            .Select(g =>
+            {
+                var nums = ExtractNumbers(g, metric);
+                var val = agg switch
+                {
+                    "count_distinct" => string.IsNullOrWhiteSpace(metric)
+                        ? g.Count()
+                        : g.Select(r => GetValue(r, metric)?.ToString()).Where(s => s is not null).Distinct().Count(),
+                    "sum" => nums.Count > 0 ? nums.Sum() : 0d,
+                    "avg" => nums.Count > 0 ? nums.Average() : 0d,
+                    "min" => nums.Count > 0 ? nums.Min() : 0d,
+                    "max" => nums.Count > 0 ? nums.Max() : 0d,
+                    _ => g.Count()
+                };
+                return new ReportExploreAggregationBucket(g.Key, Math.Round(val, 2), g.Count());
+            })
+            .OrderByDescending(b => b.Value)
+            .Take(limit)
+            .ToList();
+
+        return new ReportExploreAggregationResult
+        {
+            WidgetId = widgetId,
+            Type = widget.Type,
+            AggregationMode = "sample",
+            Count = sampleRows.Count,
+            Buckets = buckets
+        };
+    }
+
+    private static string NormalizeAgg(string? aggregation)
+        => (aggregation ?? "count").Trim().ToLowerInvariant() switch
+        {
+            "count_distinct" or "countdistinct" or "distinct" => "count_distinct",
+            "sum" => "sum",
+            "avg" or "average" => "avg",
+            "min" => "min",
+            "max" => "max",
+            _ => "count"
+        };
+
+    private static string FormatGroupLabel(string? groupKey, DateTime? groupDate, string? dateBucket)
+    {
+        if (groupDate.HasValue && !string.IsNullOrWhiteSpace(dateBucket))
+        {
+            var dt = groupDate.Value;
+            return dateBucket switch
+            {
+                "hour" => dt.ToString("yyyy-MM-dd HH:00", CultureInfo.InvariantCulture),
+                "week" => $"{ISOWeek.GetYear(dt)}-W{ISOWeek.GetWeekOfYear(dt):00}",
+                "month" => dt.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                _ => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            };
+        }
+
+        return string.IsNullOrWhiteSpace(groupKey) ? "N/A" : groupKey;
+    }
+
+    private static object? GetValue(IReadOnlyDictionary<string, object?> row, string key)
+    {
+        if (row.TryGetValue(key, out var val))
+            return val;
+
+        var kv = row.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));
+        return kv.Key is null ? null : kv.Value;
+    }
+
+    private static List<double> ExtractNumbers(IEnumerable<IReadOnlyDictionary<string, object?>> rows, string? field)
+    {
+        var list = new List<double>();
+        if (string.IsNullOrWhiteSpace(field))
+            return list;
+
+        foreach (var row in rows)
+        {
+            var raw = GetValue(row, field);
+            if (raw is null) continue;
+            if (raw is bool b) list.Add(b ? 1d : 0d);
+            else if (raw is double d && !double.IsNaN(d) && !double.IsInfinity(d)) list.Add(d);
+            else if (raw is float f && !float.IsNaN(f) && !float.IsInfinity(f)) list.Add(f);
+            else if (raw is int i) list.Add(i);
+            else if (raw is long l) list.Add(l);
+            else if (raw is decimal dec) list.Add((double)dec);
+            else if (double.TryParse(raw.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed) && !double.IsNaN(parsed) && !double.IsInfinity(parsed))
+                list.Add(parsed);
+        }
+
+        return list;
+    }
+}

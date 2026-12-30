@@ -1,10 +1,13 @@
 using Discovery.Api.Filters;
 using Discovery.Core.Cqrs.Reports.Queries;
+using Discovery.Core.DTOs;
 using Discovery.Core.Enums.Identity;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
+using Discovery.Infrastructure.Services;
 using Mediator;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 using Discovery.Api;
 
@@ -16,7 +19,10 @@ public class ReportsController(
     IMediator mediator,
     IReportService reportService,
     IReportScopeResolver scopeResolver,
-    IReportExecutionQueue? executionQueue = null) : ControllerBase
+    IReportExecutionQueue? executionQueue = null,
+    IReportExplorerService? explorerService = null,
+    IReportExplorerAiService? explorerAiService = null,
+    ReportExploreConcurrencyGuard? exploreConcurrencyGuard = null) : ControllerBase
 {
     /// <summary>
     /// Identidade do usuario autenticado para auditoria. Vem do token/contexto,
@@ -434,6 +440,268 @@ public class ReportsController(
             failure: errors => errors[0].Code == "NotFound"
                 ? NotFound(new { errors = errors.Select(e => new { e.Code, e.Message }) })
                 : BadRequest(new { errors = errors.Select(e => new { e.Code, e.Message, e.Field }) }));
+    }
+
+    private Guid? CurrentUserGuid()
+        => HttpContext.Items["UserId"] is Guid userId ? userId : (Guid.TryParse(User.Identity?.Name, out var parsed) ? parsed : null);
+
+    // --- Explorer (Consulta Interativa / BI) ---
+
+    [HttpPost("explore")]
+    [EnableRateLimiting("ReportsExplore")]
+    [RequirePermission(ResourceType.Reports, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> Explore([FromBody] ReportExploreRequest request, CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de Consulta Interativa indisponível." });
+
+        var scope = await ResolveScopeAsync(ActionType.View, request.ClientId, request.SiteId, allowMultipleClients: false);
+        if (!scope.Allowed)
+            return AccessDenied(scope.Error);
+
+        var userId = CurrentUserGuid();
+        IDisposable? lease = null;
+        if (exploreConcurrencyGuard is not null)
+        {
+            var acquired = await exploreConcurrencyGuard.TryAcquireAsync(userId ?? Guid.Empty, TimeSpan.FromMilliseconds(200), cancellationToken);
+            if (!acquired.Acquired)
+                return StatusCode(StatusCodes.Status429TooManyRequests, new { message = "Limite de consultas interativas simultâneas atingido. Tente novamente em instantes." });
+            lease = acquired.Lease;
+        }
+
+        using (lease)
+        {
+            try
+            {
+                var response = await explorerService.ExploreAsync(request, scope, userId, cancellationToken);
+                return Ok(response);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return AccessDenied(ex.Message);
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (TimeoutException ex)
+            {
+                return StatusCode(StatusCodes.Status504GatewayTimeout, new { message = ex.Message });
+            }
+        }
+    }
+
+    [HttpPost("explore/export")]
+    [EnableRateLimiting("ReportsExplore")]
+    [RequirePermission(ResourceType.Reports, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ExportExplore([FromBody] ReportExploreExportRequest request, CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de exportação indisponível." });
+
+        var query = request.Query ?? new ReportExploreRequest();
+        var scope = await ResolveScopeAsync(ActionType.View, query.ClientId, query.SiteId, allowMultipleClients: false);
+        if (!scope.Allowed)
+            return AccessDenied(scope.Error);
+
+        var userId = CurrentUserGuid();
+        IDisposable? lease = null;
+        if (exploreConcurrencyGuard is not null)
+        {
+            var acquired = await exploreConcurrencyGuard.TryAcquireAsync(userId ?? Guid.Empty, TimeSpan.FromMilliseconds(200), cancellationToken);
+            if (!acquired.Acquired)
+                return StatusCode(StatusCodes.Status429TooManyRequests, new { message = "Limite de consultas interativas simultâneas atingido. Tente novamente em instantes." });
+            lease = acquired.Lease;
+        }
+
+        using (lease)
+        {
+            try
+            {
+                var exported = await explorerService.ExportAsync(request, scope, userId, cancellationToken);
+                return File(exported.Content, exported.ContentType, exported.FileName);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return AccessDenied(ex.Message);
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (TimeoutException ex)
+            {
+                return StatusCode(StatusCodes.Status504GatewayTimeout, new { message = ex.Message });
+            }
+        }
+    }
+
+    [HttpGet("explorers")]
+    [RequirePermission(ResourceType.Reports, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ListExplorers(
+        [FromQuery] string? visibility = null,
+        [FromQuery] bool includeArchived = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de Consulta Interativa indisponível." });
+
+        var userId = CurrentUserGuid();
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        var items = await explorerService.ListAsync(userId.Value, visibility, includeArchived, cancellationToken);
+        return Ok(items);
+    }
+
+    [HttpGet("explorers/{id:guid}")]
+    [RequirePermission(ResourceType.Reports, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetExplorerById(Guid id, CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de Consulta Interativa indisponível." });
+
+        var userId = CurrentUserGuid();
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        var item = await explorerService.GetByIdAsync(id, userId.Value, cancellationToken);
+        return item is null ? NotFound() : Ok(item);
+    }
+
+    [HttpPost("explorers")]
+    [RequirePermission(ResourceType.Reports, ActionType.Create, ScopeSource.AccessList)]
+    public async Task<IActionResult> CreateExplorer([FromBody] CreateReportExplorerRequest request, CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de Consulta Interativa indisponível." });
+
+        var userId = CurrentUserGuid();
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        try
+        {
+            var created = await explorerService.CreateAsync(request, userId.Value, cancellationToken);
+            return CreatedAtAction(nameof(GetExplorerById), new { id = created.Id }, created);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPut("explorers/{id:guid}")]
+    [RequirePermission(ResourceType.Reports, ActionType.Edit, ScopeSource.AccessList)]
+    public async Task<IActionResult> UpdateExplorer(Guid id, [FromBody] UpdateReportExplorerRequest request, CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de Consulta Interativa indisponível." });
+
+        var userId = CurrentUserGuid();
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        try
+        {
+            var updated = await explorerService.UpdateAsync(id, request, userId.Value, cancellationToken);
+            return updated is null ? NotFound() : Ok(updated);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return AccessDenied(ex.Message);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpDelete("explorers/{id:guid}")]
+    [RequirePermission(ResourceType.Reports, ActionType.Delete, ScopeSource.AccessList)]
+    public async Task<IActionResult> DeleteExplorer(Guid id, CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de Consulta Interativa indisponível." });
+
+        var userId = CurrentUserGuid();
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        try
+        {
+            var deleted = await explorerService.DeleteAsync(id, userId.Value, cancellationToken);
+            return deleted ? NoContent() : NotFound();
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return AccessDenied(ex.Message);
+        }
+    }
+
+    [HttpPost("explorers/{id:guid}/save-as-template")]
+    [RequirePermission(ResourceType.Reports, ActionType.Create, ScopeSource.AccessList)]
+    public async Task<IActionResult> SaveExplorerAsTemplate(Guid id, [FromBody] SaveExplorerAsTemplateRequest request, CancellationToken cancellationToken = default)
+    {
+        if (explorerService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Serviço de Consulta Interativa indisponível." });
+
+        var userId = CurrentUserGuid();
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        var scope = await ResolveScopeAsync(ActionType.Create, request.ClientId, null, allowMultipleClients: request.ClientId is null);
+        if (!scope.Allowed)
+            return AccessDenied(scope.Error);
+
+        try
+        {
+            var result = await explorerService.SaveAsTemplateAsync(id, request, scope, userId.Value, CurrentUserId(), cancellationToken);
+            return result is null ? NotFound() : Ok(result);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return AccessDenied(ex.Message);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpGet("explorer/ai-status")]
+    [RequirePermission(ResourceType.Reports, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> GetExplorerAiStatus([FromQuery] Guid? clientId = null, [FromQuery] Guid? siteId = null, CancellationToken cancellationToken = default)
+    {
+        if (explorerAiService is null)
+            return Ok(new ReportExplorerAiStatusResponse { Enabled = false, Reason = "Assistente de IA não registrado." });
+
+        var scope = await ResolveScopeAsync(ActionType.View, clientId, siteId, allowMultipleClients: clientId is null);
+        if (!scope.Allowed)
+            return AccessDenied(scope.Error);
+
+        var status = await explorerAiService.GetStatusAsync(scope, cancellationToken);
+        return Ok(status);
+    }
+
+    [HttpPost("explorer/ai-assist")]
+    [EnableRateLimiting("ReportsExplore")]
+    [RequirePermission(ResourceType.Reports, ActionType.View, ScopeSource.AccessList)]
+    public async Task<IActionResult> ExplorerAiAssist([FromBody] ReportExplorerAiAssistRequest request, CancellationToken cancellationToken = default)
+    {
+        if (explorerAiService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Assistente de IA não disponível." });
+
+        var userId = CurrentUserGuid();
+        if (!userId.HasValue)
+            return Unauthorized();
+
+        var scope = await ResolveScopeAsync(ActionType.View, request.ClientId, request.SiteId, allowMultipleClients: request.ClientId is null);
+        if (!scope.Allowed)
+            return AccessDenied(scope.Error);
+
+        var response = await explorerAiService.AssistAsync(request, scope, userId.Value, cancellationToken);
+        return Ok(response);
     }
 
     // --- Preview ---
