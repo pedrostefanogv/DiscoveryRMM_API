@@ -473,10 +473,9 @@ public static partial class ReportLayoutValidator
 
             if (!value.StartsWith("data:image/png", StringComparison.OrdinalIgnoreCase) &&
                 !value.StartsWith("data:image/jpeg", StringComparison.OrdinalIgnoreCase) &&
-                !value.StartsWith("data:image/svg+xml", StringComparison.OrdinalIgnoreCase) &&
                 !value.StartsWith("data:image/webp", StringComparison.OrdinalIgnoreCase))
             {
-                errors.Add($"{fieldName} data URL must be PNG, JPEG, SVG or WEBP.");
+                errors.Add($"{fieldName} data URL must be PNG, JPEG or WEBP (SVG data URLs are not allowed).");
             }
 
             return;

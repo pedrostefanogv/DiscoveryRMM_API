@@ -28,6 +28,7 @@ public class ReportService : IReportService
     private readonly IMemoryCache _cache;
     private readonly ReportingOptions _options;
     private readonly IServiceScopeFactory? _scopeFactory;
+    private readonly IReportDeliveryService? _deliveryService;
     
     // Cache key pattern for report results. O escopo do cliente faz parte da
     // chave: sem isso uma execucao cacheada por um cliente podia ser devolvida
@@ -47,7 +48,8 @@ public class ReportService : IReportService
         IOptions<ReportingOptions> options,
         ILogger<ReportService> logger,
         IReportDatasetCatalogProvider? datasetCatalog = null,
-        IServiceScopeFactory? scopeFactory = null)
+        IServiceScopeFactory? scopeFactory = null,
+        IReportDeliveryService? deliveryService = null)
     {
         _executionRepository = executionRepository;
         _serverConfigurationRepository = serverConfigurationRepository;
@@ -61,6 +63,7 @@ public class ReportService : IReportService
         _options = options.Value;
         _logger = logger;
         _scopeFactory = scopeFactory;
+        _deliveryService = deliveryService;
 
         _renderers = renderers.ToDictionary(renderer => renderer.Format);
     }
@@ -156,7 +159,8 @@ public class ReportService : IReportService
             var document = await RenderDocumentAsync(template, execution.Format, data, timeoutCts.Token);
 
             var fileName = $"report-{executionId:N}.{document.FileExtension}";
-            var objectKey = ComposeReportObjectKey(clientId, executionId, fileName);
+            var effectiveClientId = execution.ClientId ?? clientId;
+            var objectKey = ComposeReportObjectKey(effectiveClientId, executionId, fileName);
 
             var storageService = await _storageProviderFactory.CreateObjectStorageServiceAsync(timeoutCts.Token);
             await using var contentStream = new MemoryStream(document.Content, writable: false);
@@ -187,35 +191,68 @@ public class ReportService : IReportService
 
             // Cache for 1 hour to avoid repeated DB queries for downloads
             _cache.Set(BuildExecutionCacheKey(executionId, clientId), completed, TimeSpan.FromHours(1));
+            if (effectiveClientId != clientId)
+                _cache.Set(BuildExecutionCacheKey(executionId, effectiveClientId), completed, TimeSpan.FromHours(1));
 
-            await _notificationService.PublishAsync(new NotificationPublishRequest(
-                EventType: "report.completed",
-                Topic: "reports",
-                Title: "Relatorio concluido",
-                Message: $"O relatorio '{template.Name}' foi gerado com sucesso.",
-                Severity: NotificationSeverity.Informational,
-                Payload: new
+            // Notificacao fica em try/catch dedicado: falha ao notificar NUNCA
+            // pode reverter uma execucao ja concluida (Completed -> Failed).
+            try
+            {
+                await _notificationService.PublishAsync(new NotificationPublishRequest(
+                    EventType: "report.completed",
+                    Topic: "reports",
+                    Title: "Relatorio concluido",
+                    Message: $"O relatorio '{template.Name}' foi gerado com sucesso.",
+                    Severity: NotificationSeverity.Informational,
+                    Payload: new
+                    {
+                        executionId,
+                        templateId = template.Id,
+                        templateName = template.Name,
+                        status = ReportExecutionStatus.Completed,
+                        rowCount = data.Rows.Count,
+                        format = execution.Format,
+                        downloadPath = effectiveClientId.HasValue
+                            ? $"/api/v1/reports/executions/{executionId}/download?clientId={effectiveClientId}"
+                            : $"/api/v1/reports/executions/{executionId}/download"
+                    },
+                    RecipientUserId: ParseRecipientUserId(createdBy),
+                    RecipientKey: createdBy,
+                    CreatedBy: "ReportService"),
+                    CancellationToken.None);
+            }
+            catch (Exception notifyEx)
+            {
+                _logger.LogWarning(notifyEx, "Failed to publish completion notification for report execution {ExecutionId}.", executionId);
+            }
+
+            // Entrega pos-Completed (email/webhook) tambem isolada: falha na entrega
+            // NUNCA pode reverter o status Completed da execucao.
+            if (completed.ScheduleId.HasValue && _deliveryService is not null)
+            {
+                try
                 {
-                    executionId,
-                    templateId = template.Id,
-                    templateName = template.Name,
-                    status = ReportExecutionStatus.Completed,
-                    rowCount = data.Rows.Count,
-                    format = execution.Format,
-                    downloadPath = clientId.HasValue
-                        ? $"/api/v1/reports/executions/{executionId}/download?clientId={clientId}"
-                        : $"/api/v1/reports/executions/{executionId}/download"
-                },
-                RecipientUserId: ParseRecipientUserId(createdBy),
-                RecipientKey: createdBy,
-                CreatedBy: "ReportService"),
-                cancellationToken);
+                    await _deliveryService.DeliverScheduledReportAsync(completed, template, CancellationToken.None);
+                }
+                catch (Exception deliveryEx)
+                {
+                    _logger.LogWarning(deliveryEx, "Failed to deliver scheduled report execution {ExecutionId}.", executionId);
+                }
+            }
 
             return completed;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning("Report execution {ExecutionId} cancelled due to host/caller cancellation.", executionId);
+            _logger.LogWarning("Report execution {ExecutionId} cancelled due to host/caller cancellation; returning to Pending.", executionId);
+            try
+            {
+                await _executionRepository.UpdateStatusAsync(executionId, clientId, ReportExecutionStatus.Pending, null);
+            }
+            catch (Exception statusEx)
+            {
+                _logger.LogWarning(statusEx, "Failed to return cancelled execution {ExecutionId} back to Pending.", executionId);
+            }
             throw;
         }
         catch (OperationCanceledException ex)
@@ -261,9 +298,12 @@ public class ReportService : IReportService
         => Guid.TryParse(createdBy, out var userId) ? userId : null;
 
     private static string SanitizeFailureMessage(Exception ex)
-        => ex is InvalidOperationException or ArgumentException
+    {
+        var raw = ex is InvalidOperationException or ArgumentException
             ? ex.Message
             : "Erro interno ao gerar o relatorio. Consulte os logs do servidor para detalhes.";
+        return raw.Length > 2000 ? raw[..1997] + "..." : raw;
+    }
 
     private async Task PublishFailureNotificationAsync(Guid executionId, string? createdBy, string errorMessage, CancellationToken ct)
     {
@@ -456,7 +496,11 @@ public class ReportService : IReportService
         if (!_cache.TryGetValue(cacheKey, out ReportExecution? execution))
         {
             execution = await _executionRepository.GetByIdAsync(executionId, clientId);
-            if (execution is not null)
+            // Cacheia SOMENTE execucoes finalizadas com arquivo: antes, consultar
+            // /download enquanto Pending envenenava o cache com 404 por 1 hora.
+            if (execution is not null &&
+                execution.Status == ReportExecutionStatus.Completed &&
+                !string.IsNullOrWhiteSpace(execution.StorageObjectKey))
             {
                 _cache.Set(cacheKey, execution, TimeSpan.FromHours(1));
             }
@@ -634,31 +678,7 @@ public class ReportService : IReportService
 
     private async Task<ReportingOptions> GetEffectiveReportingOptionsAsync()
     {
-        var fallback = _options;
         var server = await _serverConfigurationRepository.GetOrCreateDefaultAsync();
-
-        if (string.IsNullOrWhiteSpace(server.ReportingSettingsJson))
-            return fallback;
-
-        try
-        {
-            var persisted = JsonSerializer.Deserialize<ReportingOptions>(server.ReportingSettingsJson, JsonSerializerOptions.Web);
-            if (persisted is null)
-                return fallback;
-
-            return new ReportingOptions
-            {
-                ProcessingTimeoutSeconds = persisted.ProcessingTimeoutSeconds > 0 ? persisted.ProcessingTimeoutSeconds : fallback.ProcessingTimeoutSeconds,
-                FileDownloadTimeoutSeconds = persisted.FileDownloadTimeoutSeconds > 0 ? persisted.FileDownloadTimeoutSeconds : fallback.FileDownloadTimeoutSeconds,
-                MaxConcurrentExecutions = persisted.MaxConcurrentExecutions > 0 ? persisted.MaxConcurrentExecutions : fallback.MaxConcurrentExecutions,
-                DatabaseRetentionDays = persisted.DatabaseRetentionDays > 0 ? persisted.DatabaseRetentionDays : fallback.DatabaseRetentionDays,
-                FileRetentionDays = persisted.FileRetentionDays > 0 ? persisted.FileRetentionDays : fallback.FileRetentionDays,
-                AllowedRetentionDays = persisted.AllowedRetentionDays is { Length: > 0 } ? persisted.AllowedRetentionDays : fallback.AllowedRetentionDays
-            };
-        }
-        catch
-        {
-            return fallback;
-        }
+        return ReportingOptionsMerger.Merge(server.ReportingSettingsJson, _options);
     }
 }

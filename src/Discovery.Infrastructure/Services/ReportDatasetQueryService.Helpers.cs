@@ -129,10 +129,15 @@ public partial class ReportDatasetQueryService
         if (uniqueAgentIds.Count == 0)
             return new Dictionary<Guid, string>();
 
-        var labels = await _db.AgentLabels
-            .AsNoTracking()
-            .Where(item => uniqueAgentIds.Contains(item.AgentId) && item.SourceType == AgentLabelSourceType.Automatic)
-            .ToListAsync(cancellationToken);
+        var labels = new List<Discovery.Core.Entities.AgentLabel>();
+        foreach (var chunk in uniqueAgentIds.Chunk(1000))
+        {
+            var chunkLabels = await _db.AgentLabels
+                .AsNoTracking()
+                .Where(item => chunk.Contains(item.AgentId) && item.SourceType == AgentLabelSourceType.Automatic)
+                .ToListAsync(cancellationToken);
+            labels.AddRange(chunkLabels);
+        }
 
         return labels
             .GroupBy(item => item.AgentId)

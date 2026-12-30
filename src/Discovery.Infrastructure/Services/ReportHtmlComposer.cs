@@ -29,7 +29,8 @@ public class ReportHtmlComposer : IReportHtmlComposer
         var generatedAtUtc = DateTime.UtcNow;
         var generatedFooterText = BuildGeneratedFooterText(data.Rows.Count, generatedAtUtc, brandName);
         var generatedFooterHtml = BuildGeneratedFooter(generatedFooterText);
-        var logoUrl = FirstNonEmpty(layout.LogoUrl, layout.Style?.LogoUrl, brandLogo);
+        var rawLogoUrl = FirstNonEmpty(layout.LogoUrl, layout.Style?.LogoUrl, brandLogo);
+        var logoUrl = BrandingSettingsValidator.IsSafeAssetOrExternalUrl(rawLogoUrl) ? rawLogoUrl : null;
         var style = layout.Style ?? new ReportLayoutStyleDefinition();
         var alternateRowBackground = ResolveAlternateRowBackground(style);
 
@@ -82,7 +83,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
                     }
 
                     @page {
-                        size: A4 {{layout.Orientation ?? "portrait"}};
+                        size: A4 {{(string.Equals(layout.Orientation, "landscape", StringComparison.OrdinalIgnoreCase) ? "landscape" : "portrait")}};
                         margin: 20mm 15mm 25mm 15mm;
                         @top-center { content: {{pageHeaderCssContent}}; font-size: 10px; color: var(--report-muted); }
                         @bottom-center { content: {{pageFooterCssContent}}; font-size: 9px; color: var(--report-muted); }
@@ -376,7 +377,11 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
         for (var pageIndex = 0; pageIndex < totalPages; pageIndex++)
         {
-            var chunk = rows.Skip(pageIndex * safeRowsPerPage).Take(safeRowsPerPage).ToList();
+            var start = pageIndex * safeRowsPerPage;
+            var pageSize = Math.Min(safeRowsPerPage, rows.Count - start);
+            var chunk = new List<IReadOnlyDictionary<string, object?>>(pageSize);
+            for (var i = 0; i < pageSize; i++)
+                chunk.Add(rows[start + i]);
             var caption = baseCaption;
             if (totalPages > 1)
             {
@@ -487,10 +492,12 @@ public class ReportHtmlComposer : IReportHtmlComposer
             if (EvaluateCondition(rule.Operator, value, rule.Value))
             {
                 var parts = new List<string>();
-                if (!string.IsNullOrWhiteSpace(rule.BackgroundColor))
-                    parts.Add($"background-color:{rule.BackgroundColor}");
-                if (!string.IsNullOrWhiteSpace(rule.TextColor))
-                    parts.Add($"color:{rule.TextColor}");
+                var bg = BrandingSettingsValidator.NormalizeHexOrNull(rule.BackgroundColor);
+                if (bg is not null)
+                    parts.Add($"background-color:{bg}");
+                var fg = BrandingSettingsValidator.NormalizeHexOrNull(rule.TextColor);
+                if (fg is not null)
+                    parts.Add($"color:{fg}");
                 return parts.Count > 0 ? string.Join(";", parts) : null;
             }
         }
@@ -619,7 +626,10 @@ public class ReportHtmlComposer : IReportHtmlComposer
         var value = string.IsNullOrWhiteSpace(key) ? "Nao informado" : key;
         if (!string.IsNullOrWhiteSpace(layout.GroupTitleTemplate))
         {
-            return layout.GroupTitleTemplate!.Replace("{value}", value, StringComparison.OrdinalIgnoreCase)
+            return layout.GroupTitleTemplate!
+                .Replace("{{value}}", value, StringComparison.OrdinalIgnoreCase)
+                .Replace("{{count}}", count.ToString(), StringComparison.OrdinalIgnoreCase)
+                .Replace("{value}", value, StringComparison.OrdinalIgnoreCase)
                 .Replace("{count}", count.ToString(), StringComparison.OrdinalIgnoreCase);
         }
 
@@ -724,7 +734,8 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
         var title = string.IsNullOrWhiteSpace(layout.CoverPage.Title) ? context.Title : layout.CoverPage.Title;
         var subtitle = layout.CoverPage.Subtitle ?? context.Subtitle ?? "";
-        var coverLogoUrl = FirstNonEmpty(layout.CoverPage.LogoUrl, logoUrl);
+        var rawCoverLogoUrl = FirstNonEmpty(layout.CoverPage.LogoUrl, logoUrl);
+        var coverLogoUrl = BrandingSettingsValidator.IsSafeAssetOrExternalUrl(rawCoverLogoUrl) ? rawCoverLogoUrl : null;
         var logoHtml = string.IsNullOrWhiteSpace(coverLogoUrl)
             ? string.Empty
             : $"<img class=\"report-cover-logo\" src=\"{HtmlAttributeEscape(coverLogoUrl)}\" alt=\"logo\" />";
@@ -793,7 +804,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
     private static IReadOnlyList<IReadOnlyDictionary<string, object?>> BuildComputedRows(ReportLayoutDefinition layout, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows)
         => ReportComputedFieldEvaluator.Enrich(layout, rows);
 
-    // Charts (QuickChart.io integration)
+    // Charts (inline SVG renderer)
 
     private static string BuildChartsSection(ReportLayoutDefinition layout, ReportQueryResult data)
     {
@@ -878,14 +889,17 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
             if (aggregate == "compliancepercent")
             {
-                var total = rows.Count;
-                if (total == 0) return 0;
-                var compliant = rows.Count(r =>
+                var total = 0;
+                var compliant = 0;
+                foreach (var r in rows)
                 {
-                    if (!r.TryGetValue(chart.GroupField, out var v)) return true;
-                    return v is not bool b || !b;
-                });
-                return Math.Round((decimal)compliant / total * 100, 1);
+                    if (r.TryGetValue(chart.GroupField, out var v) && v is bool b)
+                    {
+                        total++;
+                        if (!b) compliant++;
+                    }
+                }
+                return total > 0 ? Math.Round((decimal)compliant / total * 100, 1) : 0;
             }
 
             if (aggregate is "avg" or "sum" && !string.IsNullOrWhiteSpace(valueField))
@@ -905,23 +919,6 @@ public class ReportHtmlComposer : IReportHtmlComposer
         }
 
         return null;
-    }
-
-    private static string GetGaugeNeedleColor(IReadOnlyList<ReportLayoutChartThreshold>? thresholds, double value)
-    {
-        if (thresholds is not { Count: > 0 })
-            return "#22c55e";
-
-        string? color = null;
-        foreach (var t in thresholds.OrderBy(t => t.Value))
-        {
-            if (value <= t.Value)
-            {
-                color = t.Color;
-                break;
-            }
-        }
-        return string.IsNullOrWhiteSpace(color) ? thresholds.Last().Color ?? "#22c55e" : color!;
     }
 
     private sealed record ChartDataSeries(List<string> Labels, List<double> Values);
@@ -1135,16 +1132,15 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
     private static string? ResolveWatermarkImageUrl(ReportLayoutDefinition layout, ReportLayoutWatermarkDefinition watermark, string? brandLogoUrl)
     {
+        string? candidate = null;
         if (!string.IsNullOrWhiteSpace(watermark.LogoUrl))
-            return watermark.LogoUrl;
+            candidate = watermark.LogoUrl;
+        else if (!string.IsNullOrWhiteSpace(watermark.ImageUrl))
+            candidate = watermark.ImageUrl;
+        else if (watermark.UseLogo)
+            candidate = FirstNonEmpty(layout.LogoUrl, layout.Style?.LogoUrl, brandLogoUrl);
 
-        if (!string.IsNullOrWhiteSpace(watermark.ImageUrl))
-            return watermark.ImageUrl;
-
-        if (watermark.UseLogo)
-            return FirstNonEmpty(layout.LogoUrl, layout.Style?.LogoUrl, brandLogoUrl);
-
-        return null;
+        return BrandingSettingsValidator.IsSafeAssetOrExternalUrl(candidate) ? candidate : null;
     }
 
     private static string? FirstNonEmpty(params string?[] values)

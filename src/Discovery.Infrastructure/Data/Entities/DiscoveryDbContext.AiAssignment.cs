@@ -14,10 +14,18 @@ public partial class DiscoveryDbContext
         {
             entity.ToTable("technician_metrics_snapshots");
             entity.HasKey(snapshot => snapshot.Id);
-            entity.HasIndex(snapshot => snapshot.UserId).IsUnique().HasDatabaseName("ux_technician_metrics_snapshots_user");
+            entity.HasIndex(snapshot => snapshot.UserId)
+                .IsUnique()
+                .HasFilter("client_id IS NULL")
+                .HasDatabaseName("ux_technician_metrics_snapshots_user_global");
+            entity.HasIndex(snapshot => new { snapshot.UserId, snapshot.ClientId })
+                .IsUnique()
+                .HasFilter("client_id IS NOT NULL")
+                .HasDatabaseName("ux_technician_metrics_snapshots_user_client");
 
             entity.Property(snapshot => snapshot.Id).HasColumnName("id").ValueGeneratedNever();
             entity.Property(snapshot => snapshot.UserId).HasColumnName("user_id");
+            entity.Property(snapshot => snapshot.ClientId).HasColumnName("client_id");
             entity.Property(snapshot => snapshot.WindowDays).HasColumnName("window_days");
             entity.Property(snapshot => snapshot.ComputedAt).HasColumnName("computed_at").HasColumnType("timestamptz");
             entity.Property(snapshot => snapshot.AssignedTotal).HasColumnName("assigned_total");

@@ -130,6 +130,14 @@ public partial class ReportDatasetQueryService
                 hw.ProcessorFrequencyGhz,
                 hw.ProcessorSocket,
                 hw.ProcessorTdpWatts,
+                hw.ProcessorReleaseDate,
+                // Identidade / formato
+                hw.IsServer,
+                hw.MachineType,
+                hw.IsLaptop,
+                hw.Domain,
+                hw.PartOfDomain,
+                hw.MachineScore,
                 // Memória
                 hw.TotalMemoryBytes,
                 // GPU
@@ -204,6 +212,14 @@ public partial class ReportDatasetQueryService
                 ["processorFrequencyGhz"] = x.ProcessorFrequencyGhz,
                 ["processorSocket"] = x.ProcessorSocket,
                 ["processorTdpWatts"] = x.ProcessorTdpWatts,
+                ["processorReleaseDate"] = x.ProcessorReleaseDate,
+                // Identidade / formato
+                ["isServer"] = x.IsServer,
+                ["machineType"] = x.MachineType,
+                ["isLaptop"] = x.IsLaptop,
+                ["domain"] = x.Domain,
+                ["partOfDomain"] = x.PartOfDomain,
+                ["machineScore"] = x.MachineScore,
                 // Memory Info
                 ["totalMemoryGB"] = x.TotalMemoryBytes.HasValue ? decimal.Round(x.TotalMemoryBytes.Value / 1024m / 1024m / 1024m, 2) : (object?)null,
                 ["totalMemoryBytes"] = x.TotalMemoryBytes,
@@ -234,7 +250,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["clientName", "siteName", "agentId", "agentHostname", "automaticLabels", "osName", "osVersion", "osBuild", "osArchitecture", "processor", "processorCores", "processorThreads", "processorArchitecture", "processorFrequencyGhz", "processorSocket", "processorTdpWatts", "totalMemoryGB", "totalMemoryBytes", "gpuModel", "gpuMemoryGB", "gpuDriverVersion", "totalDisksCount", "manufacturer", "model", "serialNumber", "motherboardManufacturer", "motherboardModel", "motherboardSerialNumber", "biosVersion", "biosManufacturer", "biosDate", "biosSerialNumber", "inventorySchemaVersion", "inventoryCollectedAt", "collectedAt"],
+            Columns = ["clientName", "siteName", "agentId", "agentHostname", "automaticLabels", "osName", "osVersion", "osBuild", "osArchitecture", "processor", "processorCores", "processorThreads", "processorArchitecture", "processorFrequencyGhz", "processorSocket", "processorTdpWatts", "processorReleaseDate", "isServer", "machineType", "isLaptop", "domain", "partOfDomain", "machineScore", "totalMemoryGB", "totalMemoryBytes", "gpuModel", "gpuMemoryGB", "gpuDriverVersion", "totalDisksCount", "manufacturer", "model", "serialNumber", "motherboardManufacturer", "motherboardModel", "motherboardSerialNumber", "biosVersion", "biosManufacturer", "biosDate", "biosSerialNumber", "inventorySchemaVersion", "inventoryCollectedAt", "collectedAt"],
             Rows = rows
         };
     }
@@ -514,12 +530,12 @@ public partial class ReportDatasetQueryService
         if (!string.IsNullOrWhiteSpace(processName))
         {
             var processFilter = processName;
-            entries = entries.Where(entry => entry.Port.ProcessName != null && entry.Port.ProcessName.Contains(processFilter));
+            entries = entries.Where(entry => entry.Port.ProcessName != null && entry.Port.ProcessName.Contains(processFilter, StringComparison.OrdinalIgnoreCase));
         }
         if (!string.IsNullOrWhiteSpace(state))
         {
             var stateFilter = state;
-            entries = entries.Where(entry => entry.Port.State != null && entry.Port.State.Contains(stateFilter));
+            entries = entries.Where(entry => entry.Port.State != null && entry.Port.State.Contains(stateFilter, StringComparison.OrdinalIgnoreCase));
         }
 
         var ordered = descending
@@ -602,18 +618,12 @@ public partial class ReportDatasetQueryService
         var rows = rowsRaw.Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
             ["id"] = x.Id, ["name"] = x.Name, ["publisher"] = x.Publisher,
-            // Report fields — colunas ainda não existem no banco; retornar null até migração
-            ["category"] = (object?)null,
-            ["latestVersion"] = (object?)null,
-            ["eolDate"] = (object?)null,
-            ["isEol"] = (object?)null,
-            ["licenseType"] = (object?)null,
             ["updatedAt"] = x.UpdatedAt
         }).ToList();
 
         return new ReportQueryResult
         {
-            Columns = ["id", "name", "publisher", "category", "latestVersion", "eolDate", "isEol", "licenseType", "updatedAt"],
+            Columns = ["id", "name", "publisher", "updatedAt"],
             Rows = rows
         };
     }

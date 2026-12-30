@@ -74,7 +74,7 @@ public sealed class ListReportTemplatesQueryHandler(IReportTemplateRepository re
             ? (ReportDatasetType)q.DatasetType.Value
             : (ReportDatasetType?)null;
 
-        var templates = await repo.GetAllAsync(q.ClientId, datasetType, q.IsActive);
+        var templates = await repo.GetAllAsync(q.ClientId, datasetType, q.IsActive, q.ForcedClientIds);
         var items = templates.Select(Map).ToList().AsReadOnly();
         return Result<IReadOnlyList<ReportTemplateDto>>.Success(items);
     }

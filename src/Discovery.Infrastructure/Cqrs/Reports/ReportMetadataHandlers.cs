@@ -163,6 +163,13 @@ public sealed class GetReportTemplateHistoryQueryHandler(IReportTemplateReposito
                 return Result<IReadOnlyList<ReportTemplateHistoryDto>>.Failure(
                     Error.NotFound($"ReportTemplate {q.TemplateId} not found"));
         }
+        else if (q.ForcedClientIds is { Count: > 0 })
+        {
+            var template = await repo.GetByIdAsync(q.TemplateId, null);
+            if (template is null || (template.ClientId.HasValue && !q.ForcedClientIds.Contains(template.ClientId.Value)))
+                return Result<IReadOnlyList<ReportTemplateHistoryDto>>.Failure(
+                    Error.NotFound($"ReportTemplate {q.TemplateId} not found"));
+        }
 
         var history = await repo.GetHistoryAsync(q.TemplateId, q.Limit);
         return Result<IReadOnlyList<ReportTemplateHistoryDto>>.Success(history.Select(Map).ToList());

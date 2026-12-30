@@ -10,6 +10,12 @@ public class TechnicianMetricsSnapshot
 
     public Guid UserId { get; set; }
 
+    /// <summary>
+    /// Escopo de cliente opcional. Null representa snapshot global (usado pela triagem por IA).
+    /// Preenchido permite segregação multi-tenant real em relatórios por cliente.
+    /// </summary>
+    public Guid? ClientId { get; set; }
+
     /// <summary>Janela (em dias) considerada no cálculo.</summary>
     public int WindowDays { get; set; } = 90;
 

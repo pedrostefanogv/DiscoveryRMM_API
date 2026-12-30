@@ -43,12 +43,14 @@ public class ReportScheduleRepository : IReportScheduleRepository
             .ToListAsync();
     }
 
-    public async Task<IReadOnlyList<ReportSchedule>> GetAllAsync(Guid? clientId = null, bool? isActive = true)
+    public async Task<IReadOnlyList<ReportSchedule>> GetAllAsync(Guid? clientId = null, bool? isActive = true, IReadOnlyCollection<Guid>? forcedClientIds = null)
     {
         var query = _db.ReportSchedules.AsNoTracking();
 
         if (clientId.HasValue)
             query = query.Where(s => s.ClientId == clientId.Value);
+        else if (forcedClientIds is { Count: > 0 })
+            query = query.Where(s => s.ClientId != null && forcedClientIds.Contains(s.ClientId.Value));
         if (isActive.HasValue)
             query = query.Where(s => s.IsActive == isActive.Value);
 
@@ -68,6 +70,19 @@ public class ReportScheduleRepository : IReportScheduleRepository
             .OrderBy(s => s.NextTriggerAt)
             .Take(safeLimit)
             .ToListAsync();
+    }
+
+    public async Task<bool> TryClaimDueScheduleAsync(Guid id, DateTime utcNow, DateTime nextTriggerAtUtc)
+    {
+        var updated = await _db.ReportSchedules
+            .Where(s => s.Id == id && s.IsActive)
+            .Where(s => s.NextTriggerAt == null || s.NextTriggerAt <= utcNow)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.LastTriggeredAt, utcNow)
+                .SetProperty(s => s.NextTriggerAt, nextTriggerAtUtc)
+                .SetProperty(s => s.UpdatedAt, utcNow));
+
+        return updated == 1;
     }
 
     public async Task UpdateAsync(ReportSchedule schedule)

@@ -30,6 +30,7 @@ public sealed class ReportScheduleDispatchJob : IJob
         var templateRepo = scope.ServiceProvider.GetRequiredService<IReportTemplateRepository>();
         var executionRepo = scope.ServiceProvider.GetRequiredService<IReportExecutionRepository>();
         var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
+        var executionQueue = scope.ServiceProvider.GetService<IReportExecutionQueue>();
 
         try
         {
@@ -48,7 +49,7 @@ public sealed class ReportScheduleDispatchJob : IJob
                 // Cron invalido produziria NextTriggerAt nulo para sempre — e como
                 // "nulo" era tratado como vencido, o agendamento disparava a cada
                 // tick (60 s) criando execucoes sem parar. Desativa e avisa.
-                var nextTrigger = ComputeNextTriggerUtc(schedule.CronExpression, schedule.TimeZoneId, utcNow);
+                var nextTrigger = ComputeNextTriggerUtc(schedule.CronExpression, schedule.TimeZoneId, utcNow, logger);
                 if (nextTrigger is null)
                 {
                     logger.LogWarning(
@@ -61,16 +62,21 @@ public sealed class ReportScheduleDispatchJob : IJob
                     continue;
                 }
 
+                // Claim atomico: evita disparo duplicado com multiplas replicas
+                // e impede sobrescrever edicoes concorrentes do usuario.
+                var claimed = await scheduleRepo.TryClaimDueScheduleAsync(schedule.Id, utcNow, nextTrigger.Value);
+                if (!claimed)
+                {
+                    logger.LogDebug("Report schedule {ScheduleId} was already claimed by another replica.", schedule.Id);
+                    continue;
+                }
+
                 var template = await templateRepo.GetByIdAsync(schedule.TemplateId, schedule.ClientId);
                 if (template is null || !template.IsActive)
                 {
                     logger.LogWarning(
                         "Report schedule {ScheduleId} ({Label}) skipped: template {TemplateId} not found or inactive.",
                         schedule.Id, schedule.ScheduleLabel, schedule.TemplateId);
-
-                    schedule.LastTriggeredAt = utcNow;
-                    schedule.NextTriggerAt = nextTrigger;
-                    await scheduleRepo.UpdateAsync(schedule);
                     continue;
                 }
 
@@ -90,11 +96,7 @@ public sealed class ReportScheduleDispatchJob : IJob
                 };
 
                 await executionRepo.CreateAsync(execution);
-
-                // nextTrigger ja foi validado no inicio do loop.
-                schedule.LastTriggeredAt = utcNow;
-                schedule.NextTriggerAt = nextTrigger;
-                await scheduleRepo.UpdateAsync(schedule);
+                executionQueue?.TryEnqueue(execution.Id, execution.ClientId);
 
                 logger.LogInformation(
                     "Schedule {ScheduleId} ({Label}) triggered execution {ExecutionId} (next: {NextTrigger:O}, delivery: {DeliveryMode})",
@@ -128,7 +130,7 @@ public sealed class ReportScheduleDispatchJob : IJob
     /// Computes the next trigger time from a Quartz-compatible cron expression
     /// respecting the schedule's TimeZoneId (defaults to UTC, never OS local time).
     /// </summary>
-    private static DateTime? ComputeNextTriggerUtc(string cronExpression, string? timeZoneId, DateTime utcNow)
+    private static DateTime? ComputeNextTriggerUtc(string cronExpression, string? timeZoneId, DateTime utcNow, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(cronExpression))
             return null;
@@ -136,7 +138,7 @@ public sealed class ReportScheduleDispatchJob : IJob
         try
         {
             var trigger = (ICronTrigger)TriggerBuilder.Create()
-                .WithCronSchedule(cronExpression, x => x.InTimeZone(ResolveTimeZone(timeZoneId)))
+                .WithCronSchedule(cronExpression, x => x.InTimeZone(ResolveTimeZone(timeZoneId, logger)))
                 .Build();
             var next = trigger.GetFireTimeAfter(new DateTimeOffset(DateTime.SpecifyKind(utcNow, DateTimeKind.Utc), TimeSpan.Zero));
             return next?.UtcDateTime;
@@ -147,7 +149,7 @@ public sealed class ReportScheduleDispatchJob : IJob
         }
     }
 
-    private static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
+    private static TimeZoneInfo ResolveTimeZone(string? timeZoneId, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(timeZoneId) ||
             string.Equals(timeZoneId, "UTC", StringComparison.OrdinalIgnoreCase))
@@ -161,6 +163,7 @@ public sealed class ReportScheduleDispatchJob : IJob
         }
         catch
         {
+            logger.LogWarning("Invalid TimeZoneId '{TimeZoneId}' on report schedule; falling back to UTC.", timeZoneId);
             return TimeZoneInfo.Utc;
         }
     }

@@ -117,6 +117,8 @@ var autoRegisteredServices = builder.Services.AddDiscoveryAutoRegisteredServices
 builder.Services.AddScoped<IReportRenderer, XlsxReportRenderer>();
 builder.Services.AddScoped<IReportRenderer, CsvReportRenderer>();
 builder.Services.AddScoped<IReportRenderer, MarkdownReportRenderer>();
+builder.Services.AddSingleton<PlaywrightPdfReportRenderer>();
+builder.Services.AddSingleton<IReportRenderer>(sp => sp.GetRequiredService<PlaywrightPdfReportRenderer>());
 
 // Implemented in Discovery.Api (outside Discovery.Infrastructure auto-scan)
 builder.Services.AddScoped<INotificationService, NotificationService>();

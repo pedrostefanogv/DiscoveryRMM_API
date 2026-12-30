@@ -34,5 +34,17 @@ public enum ReportDatasetType
     // Inventário/estado dos agentes (fonte que faltava para relatórios de frota).
     Agents = 28,
     // Sensores de monitoramento: estado corrente por agente/sensor/alvo.
-    AgentSensors = 29
+    AgentSensors = 29,
+    // Datasets estendidos (Fase 3): worklogs, IA, métricas, acesso remoto, CSAT, baterias, sensores históricos, auto-ticket, aprovações e políticas de patch.
+    TicketWorklogs = 30,
+    AiCostUsage = 31,
+    TechnicianMetrics = 32,
+    RemoteSessions = 33,
+    TicketCsat = 34,
+    AgentBatteries = 35,
+    SensorRollups = 36,
+    SensorEvents = 37,
+    AutoTicketExecutions = 38,
+    TicketApprovals = 39,
+    PatchPolicies = 40
 }

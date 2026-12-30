@@ -58,7 +58,11 @@ public sealed record ReportExecutionDto(
 /// IsActive nulo = todos (inclui inativos); true = somente ativos. O default
 /// passou de true para null para que a UI consiga expressar "mostrar inativos".
 /// </summary>
-public sealed record ListReportTemplatesQuery(Guid? ClientId = null, bool? IsActive = null, int? DatasetType = null) : IQuery<Result<IReadOnlyList<ReportTemplateDto>>>;
+public sealed record ListReportTemplatesQuery(
+    Guid? ClientId = null,
+    bool? IsActive = null,
+    int? DatasetType = null,
+    IReadOnlyList<Guid>? ForcedClientIds = null) : IQuery<Result<IReadOnlyList<ReportTemplateDto>>>;
 public sealed record GetReportTemplateByIdQuery(Guid Id, Guid? ClientId = null) : IQuery<Result<ReportTemplateDto>>;
 public sealed record CreateReportTemplateCommand(
     Guid? ClientId,

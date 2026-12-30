@@ -40,6 +40,10 @@ public static class ReportFormatResolver
         if (string.Equals(raw, "excel", StringComparison.OrdinalIgnoreCase))
             return ReportFormat.Xlsx;
 
+        if (string.Equals(raw, "pdf", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(raw, "pdfv2", StringComparison.OrdinalIgnoreCase))
+            return ReportFormat.PdfV2;
+
         return null;
     }
 

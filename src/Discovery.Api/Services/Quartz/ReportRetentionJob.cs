@@ -1,8 +1,8 @@
 using Discovery.Core.Configuration;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Microsoft.Extensions.Options;
 using Quartz;
-using System.Text.Json;
 
 namespace Discovery.Api.Services.Quartz;
 
@@ -16,7 +16,6 @@ public sealed class ReportRetentionJob : IJob
 {
     public static readonly JobKey Key = new("report-retention", "maintenance");
     private const int DefaultRetentionDays = 90;
-    private static readonly int[] DefaultAllowedDays = [30, 60, 90];
 
     public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken)
     {
@@ -30,9 +29,9 @@ public sealed class ReportRetentionJob : IJob
 
         var serverRepo = scope.ServiceProvider.GetRequiredService<IServerConfigurationRepository>();
         var server = await serverRepo.GetOrCreateDefaultAsync();
-        var options = ResolveEffectiveOptions(server.ReportingSettingsJson, fallback);
-        var dbRetentionDays = ValidateRetentionDays(options.DatabaseRetentionDays, options.AllowedRetentionDays);
-        var fileRetentionDays = ValidateRetentionDays(options.FileRetentionDays, options.AllowedRetentionDays);
+        var options = ReportingOptionsMerger.Merge(server.ReportingSettingsJson, fallback);
+        var dbRetentionDays = ValidateRetentionDays(options.DatabaseRetentionDays, options.MaxRetentionDays, logger, "DatabaseRetentionDays");
+        var fileRetentionDays = ValidateRetentionDays(options.FileRetentionDays, options.MaxRetentionDays, logger, "FileRetentionDays");
 
         var dbCutoff = DateTime.UtcNow.AddDays(-dbRetentionDays);
         var fileCutoff = DateTime.UtcNow.AddDays(-fileRetentionDays);
@@ -40,60 +39,77 @@ public sealed class ReportRetentionJob : IJob
         var reportRepo = scope.ServiceProvider.GetRequiredService<IReportExecutionRepository>();
         var templateRepo = scope.ServiceProvider.GetRequiredService<IReportTemplateRepository>();
         var storageFactory = scope.ServiceProvider.GetRequiredService<IObjectStorageProviderFactory>();
+
+        // Historico de template nao depende do object storage: limpa SEMPRE.
+        var historyRetentionDays = options.TemplateHistoryRetentionDays > 0 ? options.TemplateHistoryRetentionDays : 365;
+        var historyCutoff = DateTime.UtcNow.AddDays(-historyRetentionDays);
+        var historyDeleted = await templateRepo.DeleteHistoryOlderThanAsync(historyCutoff);
+
         var storageValidationErrors = await storageFactory.ValidateConfigurationAsync();
         if (storageValidationErrors.Count > 0)
         {
-            logger.LogWarning("Report retention skipped: object storage misconfigured. {Errors}", storageValidationErrors);
+            logger.LogWarning("Report file/row retention skipped: object storage misconfigured. {Errors}. Purged {HistoryCount} template history rows.",
+                storageValidationErrors, historyDeleted);
+            context.Result = new { dbDeleted = 0, filesDeleted = 0, filesFailed = 0, historyDeleted };
             return;
         }
 
-        // Busca UMA vez com o MAIOR corte (data mais recente = menor prazo de retencao)
-        // para cobrir tanto arquivos expirados quanto linhas expiradas.
+        // Loop limitado para drenar backlog > 1000 sem travar o scheduler.
+        const int batchSize = 1000;
+        const int maxBatches = 10;
         var candidateCutoff = fileCutoff >= dbCutoff ? fileCutoff : dbCutoff;
-        var candidates = await reportRepo.GetExpiredAsync(candidateCutoff, 1000);
         var storage = await storageFactory.CreateObjectStorageServiceAsync(ct);
 
         var filesDeleted = 0;
         var filesFailed = 0;
-        var idsToDelete = new List<Guid>(candidates.Count);
+        var dbDeleted = 0;
 
-        foreach (var execution in candidates)
+        for (var batch = 0; batch < maxBatches; batch++)
         {
             ct.ThrowIfCancellationRequested();
+            var candidates = await reportRepo.GetExpiredAsync(candidateCutoff, batchSize);
+            if (candidates.Count == 0)
+                break;
 
-            var rowExpired = execution.CreatedAt <= dbCutoff;
-            var fileExpired = execution.CreatedAt <= fileCutoff;
-            var fileRemoved = !fileExpired || string.IsNullOrWhiteSpace(execution.StorageObjectKey);
+            var idsToDelete = new List<Guid>(candidates.Count);
 
-            if (fileExpired && !string.IsNullOrWhiteSpace(execution.StorageObjectKey))
+            foreach (var execution in candidates)
             {
-                try
+                ct.ThrowIfCancellationRequested();
+
+                var rowExpired = execution.CreatedAt <= dbCutoff;
+                var fileExpired = execution.CreatedAt <= fileCutoff;
+                var fileRemoved = !fileExpired || string.IsNullOrWhiteSpace(execution.StorageObjectKey);
+
+                if (fileExpired && !string.IsNullOrWhiteSpace(execution.StorageObjectKey))
                 {
-                    await storage.DeleteAsync(execution.StorageObjectKey, ct);
-                    filesDeleted++;
-                    fileRemoved = true;
-                    if (!rowExpired)
-                        await reportRepo.ClearStorageFieldsAsync(execution.Id);
+                    try
+                    {
+                        await storage.DeleteAsync(execution.StorageObjectKey, ct);
+                        filesDeleted++;
+                        fileRemoved = true;
+                        if (!rowExpired)
+                            await reportRepo.ClearStorageFieldsAsync(execution.Id);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Failed to delete report file {Key}", execution.StorageObjectKey);
+                        filesFailed++;
+                    }
                 }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex, "Failed to delete report file {Key}", execution.StorageObjectKey);
-                    filesFailed++;
-                }
+
+                // Mantem a linha quando o arquivo ainda nao foi removido para a
+                // proxima execucao tentar de novo (evita orfao sem rastro).
+                if (rowExpired && fileRemoved)
+                    idsToDelete.Add(execution.Id);
             }
 
-            // Mantem a linha quando o arquivo ainda nao foi removido para a
-            // proxima execucao tentar de novo (evita orfao sem rastro).
-            if (rowExpired && fileRemoved)
-                idsToDelete.Add(execution.Id);
+            if (idsToDelete.Count > 0)
+                dbDeleted += await reportRepo.DeleteByIdsAsync(idsToDelete);
+
+            if (candidates.Count < batchSize || idsToDelete.Count == 0)
+                break;
         }
-
-        var dbDeleted = idsToDelete.Count > 0 ? await reportRepo.DeleteByIdsAsync(idsToDelete) : 0;
-
-        // Historico de template tambem e limpo: sem isso a tabela cresce para sempre.
-        var historyRetentionDays = options.TemplateHistoryRetentionDays > 0 ? options.TemplateHistoryRetentionDays : 365;
-        var historyCutoff = DateTime.UtcNow.AddDays(-historyRetentionDays);
-        var historyDeleted = await templateRepo.DeleteHistoryOlderThanAsync(historyCutoff);
 
         logger.LogInformation(
             "Report retention: purged {Count} DB records (>={DbDays}d), deleted {FileCount} files (>={FileDays}d), {Failed} failures, purged {HistoryCount} template history rows (>={HistoryDays}d).",
@@ -101,25 +117,14 @@ public sealed class ReportRetentionJob : IJob
         context.Result = new { dbDeleted, filesDeleted, filesFailed, historyDeleted };
     }
 
-    private static ReportingOptions ResolveEffectiveOptions(string? settingsJson, ReportingOptions fallback)
+    private static int ValidateRetentionDays(int value, int maxRetentionDays, ILogger logger, string settingName)
     {
-        if (string.IsNullOrWhiteSpace(settingsJson))
-            return fallback;
+        var max = maxRetentionDays > 0 ? maxRetentionDays : 3650;
+        if (value >= 1 && value <= max)
+            return value;
 
-        try
-        {
-            var server = JsonSerializer.Deserialize<ReportingOptions>(settingsJson, JsonSerializerOptions.Web);
-            return server ?? fallback;
-        }
-        catch
-        {
-            return fallback;
-        }
-    }
-
-    private static int ValidateRetentionDays(int value, int[]? allowedValues)
-    {
-        var allowed = allowedValues is { Length: > 0 } ? allowedValues : DefaultAllowedDays;
-        return allowed.Contains(value) ? value : DefaultRetentionDays;
+        logger.LogWarning("Report retention setting {SettingName}={Value} is invalid (allowed range: 1..{Max}); falling back to {Fallback} days.",
+            settingName, value, max, DefaultRetentionDays);
+        return DefaultRetentionDays;
     }
 }

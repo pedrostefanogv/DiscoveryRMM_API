@@ -508,9 +508,8 @@ public class TicketRepository : ITicketRepository
         var frtTotalCount = frtCandidates.Count;
         var frtAchievedCount = frtCandidates.Count(t =>
         {
-            var clockNow = SlaHold.GetClockNow(t.ClosedAt);
-            var effectiveExpiry = SlaHold.GetEffectiveExpiry(
-                t.SlaFirstResponseExpiresAt, t.SlaPausedSeconds, t.SlaHoldStartedAt, clockNow);
+            var effectiveExpiry = SlaHold.GetEffectiveFrtExpiry(
+                t.SlaFirstResponseExpiresAt, t.FirstRespondedAt, t.SlaPausedSeconds, t.SlaHoldStartedAt, t.ClosedAt);
             return effectiveExpiry.HasValue && t.FirstRespondedAt!.Value <= effectiveExpiry.Value;
         });
 

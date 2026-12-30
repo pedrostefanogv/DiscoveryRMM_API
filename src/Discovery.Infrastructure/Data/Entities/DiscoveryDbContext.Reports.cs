@@ -7,6 +7,8 @@ namespace Discovery.Infrastructure.Data;
 
 public partial class DiscoveryDbContext
 {
+    public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
+
     static partial void ConfigureReports(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ReportTemplate>(entity =>
@@ -67,6 +69,10 @@ public partial class DiscoveryDbContext
             entity.Property(e => e.CreatedBy).HasColumnName("created_by").HasMaxLength(256);
             entity.Property(e => e.ScheduleId).HasColumnName("schedule_id");
             entity.Property(e => e.AttemptCount).HasColumnName("attempt_count").HasDefaultValue(0);
+            entity.Property(e => e.LegalHold).HasColumnName("legal_hold").HasDefaultValue(false);
+            entity.Property(e => e.LegalHoldReason).HasColumnName("legal_hold_reason").HasMaxLength(500);
+            entity.Property(e => e.LegalHoldBy).HasColumnName("legal_hold_by").HasMaxLength(256);
+            entity.Property(e => e.LegalHoldAt).HasColumnName("legal_hold_at").HasColumnType("timestamptz");
 
             entity.HasOne<ReportTemplate>().WithMany().HasForeignKey(e => e.TemplateId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Client>().WithMany().HasForeignKey(e => e.ClientId).OnDelete(DeleteBehavior.SetNull);
@@ -115,6 +121,8 @@ public partial class DiscoveryDbContext
             entity.Property(s => s.CreatedBy).HasColumnName("created_by").HasMaxLength(256);
             entity.Property(s => s.UpdatedBy).HasColumnName("updated_by").HasMaxLength(256);
             entity.Property(s => s.DeliveryMode).HasColumnName("delivery_mode").HasMaxLength(20);
+            entity.Property(s => s.EmailDeliveryMode).HasColumnName("email_delivery_mode").HasMaxLength(32).HasDefaultValue("default");
+            entity.Property(s => s.RetentionDaysOverride).HasColumnName("retention_days_override");
             entity.Property(s => s.Recipients).HasColumnName("recipients").HasMaxLength(4000);
             entity.Property(s => s.WebhookUrl).HasColumnName("webhook_url").HasMaxLength(2048);
 
@@ -135,6 +143,27 @@ public partial class DiscoveryDbContext
             entity.Property(p => p.FiltersJson).HasColumnName("filters_json").HasColumnType("jsonb");
             entity.Property(p => p.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(p => p.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+        });
+
+        modelBuilder.Entity<ReportDelivery>(entity =>
+        {
+            entity.ToTable("report_deliveries");
+            entity.HasKey(d => d.Id);
+            entity.HasIndex(d => d.ExecutionId).HasDatabaseName("ix_report_deliveries_execution_id");
+            entity.HasIndex(d => d.ScheduleId).HasDatabaseName("ix_report_deliveries_schedule_id");
+
+            entity.Property(d => d.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(d => d.ExecutionId).HasColumnName("execution_id");
+            entity.Property(d => d.ScheduleId).HasColumnName("schedule_id");
+            entity.Property(d => d.Channel).HasColumnName("channel").HasMaxLength(32).IsRequired();
+            entity.Property(d => d.Recipient).HasColumnName("recipient").HasMaxLength(512).IsRequired();
+            entity.Property(d => d.DeliveryMode).HasColumnName("delivery_mode").HasMaxLength(32).IsRequired();
+            entity.Property(d => d.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
+            entity.Property(d => d.FileShareLinkId).HasColumnName("file_share_link_id");
+            entity.Property(d => d.ErrorMessage).HasColumnName("error_message").HasMaxLength(2000);
+            entity.Property(d => d.Attempts).HasColumnName("attempts").HasDefaultValue(1);
+            entity.Property(d => d.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(d => d.SentAt).HasColumnName("sent_at").HasColumnType("timestamptz");
         });
     }
 }

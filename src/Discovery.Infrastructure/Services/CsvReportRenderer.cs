@@ -163,11 +163,23 @@ public class CsvReportRenderer : IReportRenderer
             return value;
 
         var first = value[0];
-        if (first is '=' or '+' or '@' or '\t' or '\r')
+        if (first is '=' or '+' or '@' or '\t' or '\r' or '\n')
             return "'" + value;
 
-        if (first == '-' && !decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out _))
-            return "'" + value;
+        var trimmedStart = value.TrimStart();
+        if (trimmedStart.Length > 0)
+        {
+            var effectiveFirst = trimmedStart[0];
+            if (effectiveFirst is '=' or '+' or '@')
+                return "'" + value;
+
+            if (effectiveFirst == '-' && !decimal.TryParse(
+                trimmedStart,
+                NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture,
+                out _))
+                return "'" + value;
+        }
 
         return value;
     }

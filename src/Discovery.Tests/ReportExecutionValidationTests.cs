@@ -79,7 +79,7 @@ public class ReportExecutionValidationTests
         public Task<ReportTemplate> CreateAsync(ReportTemplate t) => Task.FromResult(t);
         public Task<ReportTemplate?> GetByIdAsync(Guid id, Guid? clientId = null)
             => Task.FromResult<ReportTemplate?>(template);
-        public Task<IReadOnlyList<ReportTemplate>> GetAllAsync(Guid? clientId = null, ReportDatasetType? datasetType = null, bool? isActive = true)
+        public Task<IReadOnlyList<ReportTemplate>> GetAllAsync(Guid? clientId = null, ReportDatasetType? datasetType = null, bool? isActive = true, IReadOnlyCollection<Guid>? forcedClientIds = null)
             => Task.FromResult<IReadOnlyList<ReportTemplate>>([template]);
         public Task<IReadOnlyList<ReportTemplateHistory>> GetHistoryAsync(Guid templateId, int limit = 50)
             => Task.FromResult<IReadOnlyList<ReportTemplateHistory>>([]);

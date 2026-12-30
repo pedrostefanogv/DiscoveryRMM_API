@@ -39,7 +39,7 @@ public class TechnicianMetricsService(
         var metricsSettings = await ResolveMetricsSettingsAsync(clientScope, ct);
 
         var snapshot = await db.TechnicianMetricsSnapshots.AsNoTracking()
-            .FirstOrDefaultAsync(s => s.UserId == userId, ct);
+            .FirstOrDefaultAsync(s => s.UserId == userId && s.ClientId == null, ct);
 
         if (snapshot is not null)
             return Map(snapshot);
@@ -65,7 +65,7 @@ public class TechnicianMetricsService(
         var metricsSettings = await ResolveMetricsSettingsAsync(clientScope, ct);
 
         var snapshots = await db.TechnicianMetricsSnapshots.AsNoTracking()
-            .Where(s => ids.Contains(s.UserId))
+            .Where(s => ids.Contains(s.UserId) && s.ClientId == null)
             .ToListAsync(ct);
 
         var result = snapshots.ToDictionary(s => s.UserId, Map);
@@ -369,7 +369,7 @@ public class TechnicianMetricsService(
 
         var ids = metrics.Select(m => m.UserId).ToList();
         var existing = await db.TechnicianMetricsSnapshots
-            .Where(s => ids.Contains(s.UserId))
+            .Where(s => ids.Contains(s.UserId) && s.ClientId == null)
             .ToListAsync(ct);
 
         db.TechnicianMetricsSnapshots.RemoveRange(existing);
@@ -509,7 +509,7 @@ public class TechnicianMetricsService(
         if (userIds.Count == 0) return [];
 
         var rows = await db.TechnicianMetricsSnapshots.AsNoTracking()
-            .Where(s => userIds.Contains(s.UserId))
+            .Where(s => userIds.Contains(s.UserId) && s.ClientId == null)
             .Select(s => new { s.UserId, s.ComputedAt })
             .ToListAsync(ct);
 

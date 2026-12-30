@@ -211,22 +211,29 @@ public partial class ReportDatasetQueryService
     private async Task<ReportQueryResult> QueryAgentAlertsAsync(Guid? clientId, JsonElement filters, CancellationToken cancellationToken)
     {
         var limit = GetLimit(filters);
+        var severity = GetString(filters, "severity");
         var descending = GetSortDescending(filters, defaultValue: false);
 
         var query = _db.AgentAlertDefinitions.AsNoTracking().AsQueryable();
-        if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
+        if (clientId.HasValue) query = query.Where(x => x.ScopeClientId == clientId.Value);
+        if (!string.IsNullOrWhiteSpace(severity))
+        {
+            var normalized = severity.Trim().ToLowerInvariant();
+            query = query.Where(x => x.Icon.ToLower() == normalized);
+        }
 
         query = descending
-            ? query.OrderByDescending(x => x.Name)
-            : query.OrderBy(x => x.Name);
+            ? query.OrderByDescending(x => x.Title)
+            : query.OrderBy(x => x.Title);
 
         var rowsRaw = await query.Take(limit).ToListAsync(cancellationToken);
 
         var rows = rowsRaw.Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
-            ["id"] = x.Id, ["clientId"] = x.ClientId, ["name"] = x.Name,
-            ["severity"] = x.Severity.ToString(), ["enabled"] = x.IsEnabled,
-            ["metricKey"] = x.MetricKey, ["threshold"] = x.Threshold,
+            ["id"] = x.Id, ["clientId"] = x.ScopeClientId, ["name"] = x.Title,
+            ["severity"] = x.Icon,
+            ["enabled"] = x.Status != AlertDefinitionStatus.Cancelled && x.Status != AlertDefinitionStatus.Expired,
+            ["metricKey"] = (string?)null, ["threshold"] = (double?)null,
             ["scopeType"] = x.ScopeType.ToString(), ["createdAt"] = x.CreatedAt, ["updatedAt"] = x.UpdatedAt
         }).ToList();
 

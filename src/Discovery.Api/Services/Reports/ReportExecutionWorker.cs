@@ -43,31 +43,57 @@ public sealed class ReportExecutionWorker(
 
         var concurrency = Math.Clamp(options.Value.MaxConcurrentExecutions, 1, 16);
         using var semaphore = new SemaphoreSlim(concurrency, concurrency);
+        var inFlight = new List<Task>();
 
-        await foreach (var item in concreteQueue.Reader.ReadAllAsync(stoppingToken))
+        try
         {
-            await semaphore.WaitAsync(stoppingToken);
-            _ = Task.Run(async () =>
+            await foreach (var item in concreteQueue.Reader.ReadAllAsync(stoppingToken))
             {
+                await semaphore.WaitAsync(stoppingToken);
+                var task = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var reportService = scope.ServiceProvider.GetRequiredService<IReportService>();
+                        await reportService.ProcessExecutionAsync(item.ExecutionId, item.ClientId, stoppingToken);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        // Shutdown normal: ReportService devolve execucao para Pending.
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "Erro ao processar execucao de relatorio {ExecutionId} no worker.", item.ExecutionId);
+                    }
+                    finally
+                    {
+                        semaphore.Release();
+                    }
+                }, CancellationToken.None);
+
+                inFlight.RemoveAll(t => t.IsCompleted);
+                inFlight.Add(task);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Shutdown normal.
+        }
+        finally
+        {
+            if (inFlight.Count > 0)
+            {
+                logger.LogInformation("Aguardando drain de {Count} execucao(oes) de relatorio em voo...", inFlight.Count);
                 try
                 {
-                    await using var scope = scopeFactory.CreateAsyncScope();
-                    var reportService = scope.ServiceProvider.GetRequiredService<IReportService>();
-                    await reportService.ProcessExecutionAsync(item.ExecutionId, item.ClientId, stoppingToken);
+                    await Task.WhenAll(inFlight).WaitAsync(TimeSpan.FromSeconds(15));
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (TimeoutException)
                 {
-                    // Shutdown normal
+                    logger.LogWarning("Timeout ao aguardar drain de execucoes de relatorio no shutdown.");
                 }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Erro ao processar execucao de relatorio {ExecutionId} no worker.", item.ExecutionId);
-                }
-                finally
-                {
-                    semaphore.Release();
-                }
-            }, stoppingToken);
+            }
         }
     }
 }

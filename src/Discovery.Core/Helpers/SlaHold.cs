@@ -88,7 +88,53 @@ public static class SlaHold
     public static DateTime? GetEffectiveSlaExpiry(Ticket ticket)
         => GetEffectiveExpiry(ticket.SlaExpiresAt, ticket, GetClockNow(ticket));
 
+    /// <summary>
+    /// Relógio do SLA de primeira resposta (FRT): congela em <c>FirstRespondedAt</c>
+    /// quando o ticket já foi respondido; caso contrário usa o relógio padrão (congelado em <c>ClosedAt</c>).
+    /// </summary>
+    public static DateTime GetFrtClockNow(DateTime? firstRespondedAt, DateTime? closedAt)
+    {
+        if (firstRespondedAt is { } responded)
+            return responded.Kind == DateTimeKind.Utc ? responded : DateTime.SpecifyKind(responded, DateTimeKind.Utc);
+        return GetClockNow(closedAt);
+    }
+
+    /// <summary>
+    /// Expiração efetiva do SLA de primeira resposta (FRT).
+    /// Quando o ticket já foi respondido (<paramref name="firstRespondedAt"/> != null),
+    /// o relógio congela em <c>FirstRespondedAt</c> e qualquer pausa em aberto iniciada
+    /// em ou após <c>FirstRespondedAt</c> é ignorada para evitar que um hold posterior
+    /// apague retroativamente uma violação de FRT.
+    /// <para>
+    /// Limitação conhecida: <c>SlaPausedSeconds</c> é um contador cumulativo único no ticket,
+    /// sem histórico por intervalo nem snapshot pré-FRT. Pausas que já foram encerradas e
+    /// somadas em <c>SlaPausedSeconds</c> após <c>FirstRespondedAt</c> não podem ser separadas
+    /// retroativamente sem mudança de schema.
+    /// </para>
+    /// </summary>
+    public static DateTime? GetEffectiveFrtExpiry(
+        DateTime? slaFirstResponseExpiresAt,
+        DateTime? firstRespondedAt,
+        int slaPausedSeconds,
+        DateTime? slaHoldStartedAt,
+        DateTime? closedAt)
+    {
+        if (!slaFirstResponseExpiresAt.HasValue) return null;
+
+        var clockNow = GetFrtClockNow(firstRespondedAt, closedAt);
+        var effectiveHoldStart = slaHoldStartedAt.HasValue && slaHoldStartedAt.Value < clockNow
+            ? slaHoldStartedAt
+            : null;
+
+        return GetEffectiveExpiry(slaFirstResponseExpiresAt, slaPausedSeconds, effectiveHoldStart, clockNow);
+    }
+
     /// <summary>Expiração efetiva do SLA de primeira resposta (FRT).</summary>
     public static DateTime? GetEffectiveFrtExpiry(Ticket ticket)
-        => GetEffectiveExpiry(ticket.SlaFirstResponseExpiresAt, ticket, GetClockNow(ticket));
+        => GetEffectiveFrtExpiry(
+            ticket.SlaFirstResponseExpiresAt,
+            ticket.FirstRespondedAt,
+            ticket.SlaPausedSeconds,
+            ticket.SlaHoldStartedAt,
+            ticket.ClosedAt);
 }

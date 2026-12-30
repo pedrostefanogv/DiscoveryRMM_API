@@ -588,22 +588,28 @@ public partial class ReportDatasetQueryService
             .ToListAsync(cancellationToken);
 
         var rows = rowsRaw
-            .Select(audit => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
+            .Select(audit =>
             {
-                ["changeType"] = audit.ChangeType.ToString(),
-                ["scopeType"] = audit.ScopeType.ToString(),
-                ["scopeId"] = audit.ScopeId,
-                ["clientId"] = audit.ClientId,
-                ["siteId"] = audit.SiteId,
-                ["agentId"] = audit.AgentId,
-                ["updateKey"] = audit.UpdateKey,
-                ["kbId"] = audit.KbId,
-                ["oldAction"] = audit.OldAction?.ToString(),
-                ["newAction"] = audit.NewAction?.ToString(),
-                ["reason"] = audit.Reason,
-                ["changedBy"] = audit.ChangedBy,
-                ["ipAddress"] = audit.IpAddress,
-                ["changedAt"] = audit.ChangedAt
+                // OQ2: quando consultado em escopo de cliente, mantem aprovacoes
+                // Globais (transparencia ITIL), mas mascara IP e admin global.
+                var maskGlobalAdmin = clientId.HasValue && audit.ScopeType == PatchApprovalScopeType.Global;
+                return (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
+                {
+                    ["changeType"] = audit.ChangeType.ToString(),
+                    ["scopeType"] = audit.ScopeType.ToString(),
+                    ["scopeId"] = audit.ScopeId,
+                    ["clientId"] = audit.ClientId,
+                    ["siteId"] = audit.SiteId,
+                    ["agentId"] = audit.AgentId,
+                    ["updateKey"] = audit.UpdateKey,
+                    ["kbId"] = audit.KbId,
+                    ["oldAction"] = audit.OldAction?.ToString(),
+                    ["newAction"] = audit.NewAction?.ToString(),
+                    ["reason"] = audit.Reason,
+                    ["changedBy"] = maskGlobalAdmin ? "Administrador da Plataforma" : audit.ChangedBy,
+                    ["ipAddress"] = maskGlobalAdmin ? null : audit.IpAddress,
+                    ["changedAt"] = audit.ChangedAt
+                };
             })
             .ToList();
 

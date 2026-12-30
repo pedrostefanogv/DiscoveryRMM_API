@@ -147,8 +147,11 @@ public class ReportsController(
 
         var effectiveClientId = EffectiveClientId(scope, clientId)
             ?? (scope.AllowedClientIds.Count == 1 ? scope.AllowedClientIds[0] : (Guid?)null);
+        var forcedClientIds = !scope.IsGlobal && effectiveClientId is null && scope.AllowedClientIds.Count > 0
+            ? scope.AllowedClientIds
+            : null;
 
-        var result = await mediator.Send(new GetReportTemplateHistoryQuery(id, limit, effectiveClientId));
+        var result = await mediator.Send(new GetReportTemplateHistoryQuery(id, limit, effectiveClientId, forcedClientIds));
         return result.Match<IActionResult>(
             success: Ok,
             failure: errors => errors[0].Code == "NotFound"
@@ -196,8 +199,13 @@ public class ReportsController(
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
 
+        var effectiveClientId = EffectiveClientId(scope, clientId);
+        var forcedClientIds = !scope.IsGlobal && effectiveClientId is null && scope.AllowedClientIds.Count > 0
+            ? scope.AllowedClientIds
+            : null;
+
         var result = await mediator.Send(
-            new ListReportTemplatesQuery(EffectiveClientId(scope, clientId), isActive, datasetType));
+            new ListReportTemplatesQuery(effectiveClientId, isActive, datasetType, forcedClientIds));
         return result.ToActionResult();
     }
 
@@ -224,6 +232,8 @@ public class ReportsController(
         var scope = await ResolveScopeAsync(ActionType.Create, cmd.ClientId, null);
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
+        if (!scope.IsGlobal && scope.SiteId.HasValue)
+            return AccessDenied("Usuarios com acesso restrito por site nao podem criar templates de cliente inteiro.");
 
         var result = await mediator.Send(cmd with
         {
@@ -243,6 +253,8 @@ public class ReportsController(
         var scope = await ResolveScopeAsync(ActionType.Edit, cmd.ClientId, null);
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
+        if (!scope.IsGlobal && scope.SiteId.HasValue)
+            return AccessDenied("Usuarios com acesso restrito por site nao podem editar templates de cliente inteiro.");
 
         var result = await mediator.Send(cmd with
         {
@@ -265,6 +277,8 @@ public class ReportsController(
         var scope = await ResolveScopeAsync(ActionType.Delete, clientId, null);
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
+        if (!scope.IsGlobal && scope.SiteId.HasValue)
+            return AccessDenied("Usuarios com acesso restrito por site nao podem excluir templates de cliente inteiro.");
 
         var result = await mediator.Send(new DeleteReportTemplateCommand(id, EffectiveClientId(scope, clientId)));
         return result.Match<IActionResult>(
@@ -283,7 +297,12 @@ public class ReportsController(
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
 
-        var result = await mediator.Send(new ListReportSchedulesQuery(EffectiveClientId(scope, clientId), isActive));
+        var effectiveClientId = EffectiveClientId(scope, clientId);
+        var forcedClientIds = !scope.IsGlobal && effectiveClientId is null && scope.AllowedClientIds.Count > 0
+            ? scope.AllowedClientIds
+            : null;
+
+        var result = await mediator.Send(new ListReportSchedulesQuery(effectiveClientId, isActive, forcedClientIds));
         return result.ToActionResult();
     }
 
@@ -310,6 +329,8 @@ public class ReportsController(
         var scope = await ResolveScopeAsync(ActionType.Create, cmd.ClientId, null);
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
+        if (!scope.IsGlobal && scope.SiteId.HasValue)
+            return AccessDenied("Usuarios com acesso restrito por site nao podem criar agendamentos de cliente inteiro.");
 
         var result = await mediator.Send(cmd with
         {
@@ -329,6 +350,8 @@ public class ReportsController(
         var scope = await ResolveScopeAsync(ActionType.Edit, cmd.ClientId, null);
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
+        if (!scope.IsGlobal && scope.SiteId.HasValue)
+            return AccessDenied("Usuarios com acesso restrito por site nao podem editar agendamentos de cliente inteiro.");
 
         var result = await mediator.Send(cmd with
         {
@@ -351,6 +374,8 @@ public class ReportsController(
         var scope = await ResolveScopeAsync(ActionType.Delete, clientId, null);
         if (!scope.Allowed)
             return AccessDenied(scope.Error);
+        if (!scope.IsGlobal && scope.SiteId.HasValue)
+            return AccessDenied("Usuarios com acesso restrito por site nao podem excluir agendamentos de cliente inteiro.");
 
         var result = await mediator.Send(new DeleteReportScheduleCommand(id, EffectiveClientId(scope, clientId)));
         return result.Match<IActionResult>(

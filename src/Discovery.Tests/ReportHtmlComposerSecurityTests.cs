@@ -49,9 +49,8 @@ public class ReportHtmlComposerSecurityTests
 
         var html = composer.Compose(context, data);
 
-        Assert.That(html, Does.Not.Contain("onmouseover=\"alert(1)\""), "o valor nao pode quebrar o atributo style");
-        Assert.That(html, Does.Contain("&quot;"), "as aspas do valor devem ser escapadas");
-        Assert.That(html, Does.Contain("background-color:"), "a cor legitima continua aplicada");
+        Assert.That(html, Does.Not.Contain("onmouseover"), "o valor malicioso nao pode quebrar ou injetar atributos");
+        Assert.That(html, Does.Not.Contain("style=\"background-color:"), "cor nao-hexadecimal invalida deve ser descartada");
     }
 
     [Test]

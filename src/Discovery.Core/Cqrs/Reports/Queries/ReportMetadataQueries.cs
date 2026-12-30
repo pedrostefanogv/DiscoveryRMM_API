@@ -82,7 +82,11 @@ public sealed record ReportAutocompleteDto(
     IReadOnlyList<ReportAutocompleteItemDto> Items);
 
 // --- Template history ---
-public sealed record GetReportTemplateHistoryQuery(Guid TemplateId, int Limit = 50, Guid? ClientId = null)
+public sealed record GetReportTemplateHistoryQuery(
+    Guid TemplateId,
+    int Limit = 50,
+    Guid? ClientId = null,
+    IReadOnlyList<Guid>? ForcedClientIds = null)
     : IQuery<Result<IReadOnlyList<ReportTemplateHistoryDto>>>;
 
 public sealed record ReportTemplateHistoryDto(

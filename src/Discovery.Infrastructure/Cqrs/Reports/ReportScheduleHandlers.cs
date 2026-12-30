@@ -4,6 +4,7 @@ using Discovery.Core.Entities;
 using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
+using Discovery.Infrastructure.Services;
 using Mediator;
 
 namespace Discovery.Infrastructure.Cqrs.Reports;
@@ -13,7 +14,7 @@ public sealed class ListReportSchedulesQueryHandler(IReportScheduleRepository re
 {
     public async ValueTask<Result<IReadOnlyList<ReportScheduleDto>>> Handle(ListReportSchedulesQuery q, CancellationToken ct)
     {
-        var schedules = await repo.GetAllAsync(q.ClientId, q.IsActive);
+        var schedules = await repo.GetAllAsync(q.ClientId, q.IsActive, q.ForcedClientIds);
         return Result<IReadOnlyList<ReportScheduleDto>>.Success(schedules.Select(Map).ToList());
     }
 
@@ -38,7 +39,13 @@ public sealed class ListReportSchedulesQueryHandler(IReportScheduleRepository re
             schedule.LastTriggeredAt,
             schedule.NextTriggerAt,
             schedule.CreatedAt,
-            schedule.UpdatedAt);
+            schedule.UpdatedAt,
+            string.IsNullOrWhiteSpace(schedule.DeliveryMode) ? "storage" : schedule.DeliveryMode,
+            string.IsNullOrWhiteSpace(schedule.EmailDeliveryMode) ? "default" : schedule.EmailDeliveryMode,
+            schedule.WebhookUrl,
+            string.IsNullOrWhiteSpace(schedule.TimeZoneId) ? "UTC" : schedule.TimeZoneId,
+            schedule.RetentionDaysOverride,
+            schedule.MaxRetainedExecutions);
     }
 
     internal static string? JoinRecipients(IReadOnlyList<string>? recipients)
@@ -46,7 +53,7 @@ public sealed class ListReportSchedulesQueryHandler(IReportScheduleRepository re
             ? string.Join(',', recipients.Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()))
             : null;
 
-    private static IReadOnlyList<string>? SplitRecipients(string? raw)
+    internal static IReadOnlyList<string>? SplitRecipients(string? raw)
         => string.IsNullOrWhiteSpace(raw)
             ? null
             : raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -65,6 +72,60 @@ public sealed class GetReportScheduleQueryHandler(IReportScheduleRepository repo
     }
 }
 
+internal static class ReportScheduleValidation
+{
+    private const int MaxRetentionDaysCeiling = 3650;
+    private const int MaxRetainedExecutionsCeiling = 1000;
+
+    public static Error? ValidateDeliveryAndRetention(
+        string deliveryMode,
+        string emailDeliveryMode,
+        string? webhookUrl,
+        IReadOnlyList<string>? recipients,
+        string timeZoneId,
+        int? retentionDaysOverride,
+        int? maxRetainedExecutions)
+    {
+        if (!ReportDeliveryService.ValidDeliveryModes.Contains(deliveryMode, StringComparer.OrdinalIgnoreCase))
+            return Error.Validation("deliveryMode", $"DeliveryMode invalido. Valores suportados: {string.Join(", ", ReportDeliveryService.ValidDeliveryModes)}.");
+
+        if (!ReportDeliveryService.ValidEmailDeliveryModes.Contains(emailDeliveryMode, StringComparer.OrdinalIgnoreCase))
+            return Error.Validation("emailDeliveryMode", $"EmailDeliveryMode invalido. Valores suportados: {string.Join(", ", ReportDeliveryService.ValidEmailDeliveryModes)}.");
+
+        if (!TimeZoneInfo.TryFindSystemTimeZoneById(timeZoneId, out _))
+            return Error.Validation("timeZoneId", $"TimeZoneId '{timeZoneId}' invalido.");
+
+        if (retentionDaysOverride.HasValue && (retentionDaysOverride.Value < 1 || retentionDaysOverride.Value > MaxRetentionDaysCeiling))
+            return Error.Validation("retentionDaysOverride", $"RetentionDaysOverride deve estar entre 1 e {MaxRetentionDaysCeiling}.");
+
+        if (maxRetainedExecutions.HasValue && (maxRetainedExecutions.Value < 1 || maxRetainedExecutions.Value > MaxRetainedExecutionsCeiling))
+            return Error.Validation("maxRetainedExecutions", $"MaxRetainedExecutions deve estar entre 1 e {MaxRetainedExecutionsCeiling}.");
+
+        if (!string.IsNullOrWhiteSpace(webhookUrl) && !ReportDeliveryService.IsValidWebhookUrl(webhookUrl))
+            return Error.Validation("webhookUrl", "WebhookUrl deve ser uma URL HTTP ou HTTPS valida.");
+
+        if (string.Equals(deliveryMode, "webhook", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(webhookUrl))
+            return Error.Validation("webhookUrl", "WebhookUrl e obrigatorio quando DeliveryMode = webhook.");
+
+        if (recipients is { Count: > 0 })
+        {
+            foreach (var raw in recipients)
+            {
+                if (!ReportDeliveryService.IsValidEmailAddress(raw))
+                    return Error.Validation("recipients", $"Endereco de e-mail invalido: '{raw}'.");
+            }
+        }
+
+        if (string.Equals(deliveryMode, "email", StringComparison.OrdinalIgnoreCase) &&
+            (recipients is null || recipients.All(string.IsNullOrWhiteSpace)))
+        {
+            return Error.Validation("recipients", "Informe ao menos um destinatario quando DeliveryMode = email.");
+        }
+
+        return null;
+    }
+}
+
 public sealed class CreateReportScheduleCommandHandler(
     IReportScheduleRepository schedules,
     IReportTemplateRepository templates)
@@ -74,6 +135,32 @@ public sealed class CreateReportScheduleCommandHandler(
     {
         if (cmd.Frequency is < 0 or > 2)
             return Result<ReportScheduleDto>.Failure(Error.Validation("frequency", "Frequencia invalida (0=diario, 1=semanal, 2=mensal)."));
+
+        var deliveryMode = string.IsNullOrWhiteSpace(cmd.DeliveryMode)
+            ? "storage"
+            : cmd.DeliveryMode.Trim().ToLowerInvariant();
+        var emailDeliveryMode = string.IsNullOrWhiteSpace(cmd.EmailDeliveryMode)
+            ? "default"
+            : cmd.EmailDeliveryMode.Trim().ToLowerInvariant();
+        var timeZoneId = string.IsNullOrWhiteSpace(cmd.TimeZoneId)
+            ? "UTC"
+            : cmd.TimeZoneId.Trim();
+        var webhookUrl = string.IsNullOrWhiteSpace(cmd.WebhookUrl)
+            ? null
+            : cmd.WebhookUrl.Trim();
+        var maxRetained = cmd.MaxRetainedExecutions ?? 10;
+
+        var validationError = ReportScheduleValidation.ValidateDeliveryAndRetention(
+            deliveryMode,
+            emailDeliveryMode,
+            webhookUrl,
+            cmd.Recipients,
+            timeZoneId,
+            cmd.RetentionDaysOverride,
+            maxRetained);
+
+        if (validationError is not null)
+            return Result<ReportScheduleDto>.Failure(validationError);
 
         var template = await templates.GetByIdAsync(cmd.TemplateId, cmd.ClientId);
         if (template is null)
@@ -93,11 +180,13 @@ public sealed class CreateReportScheduleCommandHandler(
             FiltersJson = cmd.FiltersJson,
             ScheduleLabel = string.IsNullOrWhiteSpace(cmd.Name) ? template.Name : cmd.Name,
             CronExpression = ReportScheduleCalculator.BuildCron(cmd.Frequency, cmd.DayOfWeek, cmd.DayOfMonth, cmd.HourUtc, cmd.MinuteUtc),
-            TimeZoneId = "UTC",
+            TimeZoneId = timeZoneId,
+            MaxRetainedExecutions = maxRetained,
             IsActive = cmd.IsActive,
-            // Entrega por e-mail/webhook ainda nao existe: os destinatarios ficam
-            // persistidos, mas o arquivo continua apenas no storage.
-            DeliveryMode = "storage",
+            DeliveryMode = deliveryMode,
+            EmailDeliveryMode = emailDeliveryMode,
+            WebhookUrl = webhookUrl,
+            RetentionDaysOverride = cmd.RetentionDaysOverride,
             Recipients = ListReportSchedulesQueryHandler.JoinRecipients(cmd.Recipients),
             CreatedAt = now,
             UpdatedAt = now,
@@ -131,11 +220,47 @@ public sealed class UpdateReportScheduleCommandHandler(IReportScheduleRepository
                 "format",
                 $"Format {cmd.Format} is not supported. Supported formats: {ReportFormatResolver.SupportedList()}."));
 
+        var effectiveDeliveryMode = cmd.DeliveryMode is not null
+            ? cmd.DeliveryMode.Trim().ToLowerInvariant()
+            : (string.IsNullOrWhiteSpace(schedule.DeliveryMode) ? "storage" : schedule.DeliveryMode.Trim().ToLowerInvariant());
+        var effectiveEmailDeliveryMode = cmd.EmailDeliveryMode is not null
+            ? cmd.EmailDeliveryMode.Trim().ToLowerInvariant()
+            : (string.IsNullOrWhiteSpace(schedule.EmailDeliveryMode) ? "default" : schedule.EmailDeliveryMode.Trim().ToLowerInvariant());
+        var effectiveTimeZoneId = cmd.TimeZoneId is not null
+            ? cmd.TimeZoneId.Trim()
+            : (string.IsNullOrWhiteSpace(schedule.TimeZoneId) ? "UTC" : schedule.TimeZoneId.Trim());
+        var effectiveWebhookUrl = cmd.WebhookUrl is not null
+            ? (string.IsNullOrWhiteSpace(cmd.WebhookUrl) ? null : cmd.WebhookUrl.Trim())
+            : schedule.WebhookUrl;
+        var effectiveRecipients = cmd.Recipients is not null
+            ? cmd.Recipients
+            : ListReportSchedulesQueryHandler.SplitRecipients(schedule.Recipients);
+        var effectiveRetention = cmd.RetentionDaysOverride ?? schedule.RetentionDaysOverride;
+        var effectiveMaxRetained = cmd.MaxRetainedExecutions ?? schedule.MaxRetainedExecutions;
+
+        var validationError = ReportScheduleValidation.ValidateDeliveryAndRetention(
+            effectiveDeliveryMode,
+            effectiveEmailDeliveryMode,
+            effectiveWebhookUrl,
+            effectiveRecipients,
+            effectiveTimeZoneId,
+            effectiveRetention,
+            effectiveMaxRetained);
+
+        if (validationError is not null)
+            return Result<ReportScheduleDto>.Failure(validationError);
+
         if (cmd.Name is not null) schedule.ScheduleLabel = cmd.Name;
         if (resolvedFormat.HasValue) schedule.Format = resolvedFormat.Value;
         if (cmd.FiltersJson is not null) schedule.FiltersJson = cmd.FiltersJson;
         if (cmd.Recipients is not null) schedule.Recipients = ListReportSchedulesQueryHandler.JoinRecipients(cmd.Recipients);
         if (cmd.IsActive.HasValue) schedule.IsActive = cmd.IsActive.Value;
+        if (cmd.DeliveryMode is not null) schedule.DeliveryMode = effectiveDeliveryMode;
+        if (cmd.EmailDeliveryMode is not null) schedule.EmailDeliveryMode = effectiveEmailDeliveryMode;
+        if (cmd.WebhookUrl is not null) schedule.WebhookUrl = effectiveWebhookUrl;
+        if (cmd.TimeZoneId is not null) schedule.TimeZoneId = effectiveTimeZoneId;
+        if (cmd.RetentionDaysOverride.HasValue) schedule.RetentionDaysOverride = cmd.RetentionDaysOverride.Value;
+        if (cmd.MaxRetainedExecutions.HasValue) schedule.MaxRetainedExecutions = cmd.MaxRetainedExecutions.Value;
 
         var (currentFrequency, currentDayOfWeek, currentDayOfMonth, currentHour, currentMinute) =
             ReportScheduleCalculator.ParseCron(schedule.CronExpression);

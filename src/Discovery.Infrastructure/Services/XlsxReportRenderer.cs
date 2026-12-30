@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using ClosedXML.Excel;
 using Discovery.Core.Enums;
+using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 
@@ -29,13 +30,22 @@ public class XlsxReportRenderer : IReportRenderer
         }
 
         var headerRow = string.IsNullOrWhiteSpace(context.Subtitle) ? 3 : 4;
+        var primaryHex = BrandingSettingsValidator.NormalizeHexOrNull(context.Branding?.PrimaryColor) ?? "#0F4C81";
+        XLColor headerFill;
+        try { headerFill = XLColor.FromHtml(primaryHex); }
+        catch { headerFill = XLColor.FromHtml("#0F4C81"); }
+
         for (var columnIndex = 0; columnIndex < columns.Count; columnIndex++)
         {
             var cell = worksheet.Cell(headerRow, columnIndex + 1);
-            cell.Value = columns[columnIndex].Header;
+            cell.Value = SanitizeExcelText(columns[columnIndex].Header);
             cell.Style.Font.Bold = true;
-            cell.Style.Fill.BackgroundColor = XLColor.LightGray;
+            cell.Style.Font.FontColor = XLColor.White;
+            cell.Style.Fill.BackgroundColor = headerFill;
         }
+
+        // Freeze header rows and enable AutoFilter for executive usability.
+        worksheet.SheetView.FreezeRows(headerRow);
 
         var rowNumber = headerRow + 1;
         foreach (var row in data.Rows)
@@ -49,11 +59,15 @@ public class XlsxReportRenderer : IReportRenderer
                 var formatted = FormatCellValue(value, col.Format);
                 var cell = worksheet.Cell(rowNumber, columnIndex + 1);
 
-                // bytes/percent nao existem como formato nativo do Excel: grava o
-                // texto ja formatado. Demais formatos ficam como valor nativo
-                // (numeros continuam numeros para permitir soma/ordenacao).
-                if (UsesTextualFormat(col.Format))
-                    cell.Value = formatted;
+                // bytes/percent nao existem como formato padrao simples quando texto;
+                // demais formatos ficam como valor nativo para soma/ordenacao/pivo.
+                if (string.Equals(col.Format, "percent", StringComparison.OrdinalIgnoreCase) && value is not null && TryConvertToDecimal(value, out var pctVal))
+                {
+                    cell.Value = (double)(pctVal / 100m);
+                    cell.Style.NumberFormat.Format = "0.0%";
+                }
+                else if (UsesTextualFormat(col.Format))
+                    cell.Value = SanitizeExcelText(formatted);
                 else if (value is DateTime dt)
                     cell.Value = dt;
                 else if (value is DateTimeOffset dto)
@@ -61,7 +75,7 @@ public class XlsxReportRenderer : IReportRenderer
                 else if (value is decimal or double or float or int or long)
                     cell.Value = Convert.ToDouble(value);
                 else
-                    cell.Value = value?.ToString() ?? string.Empty;
+                    cell.Value = SanitizeExcelText(value?.ToString() ?? string.Empty);
 
                 // Apply conditional formatting
                 if (col.ConditionalFormat?.Rules is { Count: > 0 })
@@ -108,6 +122,49 @@ public class XlsxReportRenderer : IReportRenderer
             worksheet.Column(colIndex + 1).Width = Math.Clamp(maxLength + 2, 10, 60);
         }
 
+        if (columns.Count > 0 && lastDataRow >= headerRow)
+        {
+            worksheet.Range(headerRow, 1, lastDataRow, columns.Count).SetAutoFilter();
+        }
+
+        // Aba "Resumo" executiva com metadados e KPIs do layout (quando houver).
+        var layout = ReportLayoutDefinitionParser.ParseOrDefault(context.LayoutJson);
+        if (layout.Summaries is { Count: > 0 })
+        {
+            var summarySheet = workbook.Worksheets.Add("Resumo");
+            summarySheet.Cell(1, 1).Value = SanitizeExcelText(context.Title);
+            summarySheet.Cell(1, 1).Style.Font.Bold = true;
+            summarySheet.Cell(1, 1).Style.Font.FontSize = 14;
+            summarySheet.Cell(2, 1).Value = "Total de registros";
+            summarySheet.Cell(2, 2).Value = data.Rows.Count;
+            summarySheet.Cell(3, 1).Value = "Gerado em (UTC)";
+            summarySheet.Cell(3, 2).Value = DateTime.UtcNow;
+
+            summarySheet.Cell(5, 1).Value = "Indicador";
+            summarySheet.Cell(5, 2).Value = "Valor";
+            summarySheet.Range(5, 1, 5, 2).Style.Font.Bold = true;
+            summarySheet.Range(5, 1, 5, 2).Style.Fill.BackgroundColor = headerFill;
+            summarySheet.Range(5, 1, 5, 2).Style.Font.FontColor = XLColor.White;
+
+            var sRow = 6;
+            foreach (var summary in layout.Summaries)
+            {
+                var label = string.IsNullOrWhiteSpace(summary.Label) ? summary.Aggregate ?? "Métrica" : summary.Label;
+                var computed = ReportAggregateCalculator.Compute(summary.Aggregate, summary.Field, summary.Condition, data.Rows);
+                summarySheet.Cell(sRow, 1).Value = SanitizeExcelText(label);
+                if (computed is decimal d) summarySheet.Cell(sRow, 2).Value = (double)d;
+                else if (computed is double dbl) summarySheet.Cell(sRow, 2).Value = dbl;
+                else if (computed is int i) summarySheet.Cell(sRow, 2).Value = i;
+                else if (computed is long l) summarySheet.Cell(sRow, 2).Value = l;
+                else summarySheet.Cell(sRow, 2).Value = SanitizeExcelText(computed?.ToString() ?? "-");
+                sRow++;
+            }
+
+            summarySheet.Column(1).Width = 36;
+            summarySheet.Column(2).Width = 24;
+            summarySheet.Position = 1;
+        }
+
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
 
@@ -120,8 +177,41 @@ public class XlsxReportRenderer : IReportRenderer
     }
 
     private static bool UsesTextualFormat(string? format)
-        => string.Equals(format, "bytes", StringComparison.OrdinalIgnoreCase)
-           || string.Equals(format, "percent", StringComparison.OrdinalIgnoreCase);
+        => string.Equals(format, "bytes", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Remove caracteres de controle XML invalidos (evita XLSX corrompido) e
+    /// neutraliza formula injection em celulas texto.
+    /// </summary>
+    private static string SanitizeExcelText(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        var buffer = new char[value.Length];
+        var idx = 0;
+        foreach (var ch in value)
+        {
+            if (ch is '\t' or '\n' or '\r' || (ch >= 0x20 && ch != 0xFFFE && ch != 0xFFFF))
+                buffer[idx++] = ch;
+        }
+
+        var cleaned = idx == value.Length ? value : new string(buffer, 0, idx);
+        if (cleaned.Length == 0)
+            return string.Empty;
+
+        var trimmed = cleaned.TrimStart();
+        if (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '@')
+            return "'" + cleaned;
+        if (trimmed.Length > 0 && trimmed[0] == '-' && !decimal.TryParse(
+            trimmed,
+            NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture,
+            out _))
+            return "'" + cleaned;
+
+        return cleaned;
+    }
 
     private static string FormatCellValue(object? value, string? format)
     {

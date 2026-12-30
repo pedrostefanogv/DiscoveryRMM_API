@@ -19,12 +19,14 @@ public class ReportFormatResolverTests
     [TestCase("0", ReportFormat.Xlsx)]
     [TestCase("Csv", ReportFormat.Csv)]
     [TestCase("2", ReportFormat.Csv)]
+    [TestCase("Pdf", ReportFormat.PdfV2)]
+    [TestCase("pdfv2", ReportFormat.PdfV2)]
+    [TestCase(4, ReportFormat.PdfV2)]
     public void Resolve_AcceptsFlexibleValues(object value, ReportFormat expected)
         => Assert.That(ReportFormatResolver.Resolve(value), Is.EqualTo(expected));
 
     [TestCase("1")]
     [TestCase(1)]
-    [TestCase("Pdf")]
     [TestCase("999")]
     public void Resolve_DoesNotReturnUndefinedFormats(object value)
         => Assert.That(ReportFormatResolver.Resolve(value), Is.Null);

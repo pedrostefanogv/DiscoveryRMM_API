@@ -54,17 +54,29 @@ public partial class ReportDatasetQueryService
             .Take(limit)
             .ToListAsync(cancellationToken);
 
+        var nowUtc = DateTime.UtcNow;
+
         var rows = rowsRaw
             .Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
             {
                 ["id"] = x.Id,
+                ["clientId"] = x.ClientId,
                 ["siteId"] = x.SiteId,
                 ["agentId"] = x.AgentId,
+                ["departmentId"] = x.DepartmentId,
+                ["category"] = x.Category,
+                ["assignedToUserId"] = x.AssignedToUserId,
                 ["title"] = x.Title,
                 ["priority"] = x.Priority.ToString(),
                 ["workflowStateId"] = x.WorkflowStateId,
                 ["slaExpiresAt"] = x.SlaExpiresAt,
+                ["slaFirstResponseExpiresAt"] = x.SlaFirstResponseExpiresAt,
+                ["firstRespondedAt"] = x.FirstRespondedAt,
+                ["slaPausedSeconds"] = x.SlaPausedSeconds,
                 ["slaBreached"] = x.SlaBreached,
+                ["rating"] = x.Rating,
+                ["ratedAt"] = x.RatedAt,
+                ["agingBucket"] = ComputeAgingBucket(x.CreatedAt, x.ClosedAt, nowUtc),
                 ["createdAt"] = x.CreatedAt,
                 ["closedAt"] = x.ClosedAt,
                 ["templateId"] = x.TemplateId,
@@ -74,9 +86,21 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "siteId", "agentId", "title", "priority", "workflowStateId", "slaExpiresAt", "slaBreached", "createdAt", "closedAt", "templateId", "templateName"],
+            Columns = ["id", "clientId", "siteId", "agentId", "departmentId", "category", "assignedToUserId", "title", "priority", "workflowStateId", "slaExpiresAt", "slaFirstResponseExpiresAt", "firstRespondedAt", "slaPausedSeconds", "slaBreached", "rating", "ratedAt", "agingBucket", "createdAt", "closedAt", "templateId", "templateName"],
             Rows = rows
         };
+    }
+
+    public static string ComputeAgingBucket(DateTime createdAt, DateTime? closedAt, DateTime nowUtc)
+    {
+        var end = closedAt ?? nowUtc;
+        var days = (end - createdAt).TotalDays;
+        if (days < 1) return "0-1d";
+        if (days < 3) return "1-3d";
+        if (days < 7) return "3-7d";
+        if (days < 14) return "7-14d";
+        if (days < 30) return "14-30d";
+        return "30d+";
     }
 
     private async Task<ReportQueryResult> QueryTicketActivityAsync(Guid? clientId, JsonElement filters, CancellationToken cancellationToken)
@@ -89,32 +113,36 @@ public partial class ReportDatasetQueryService
         var to = GetDateTime(filters, "to");
         var descending = GetSortDescending(filters, defaultValue: true);
 
-        var query = _db.TicketActivityLogs.AsNoTracking().AsQueryable();
+        var query =
+            from log in _db.TicketActivityLogs.AsNoTracking()
+            join ticket in _db.Tickets.AsNoTracking().Where(t => t.DeletedAt == null) on log.TicketId equals ticket.Id
+            select new { log, ticket.ClientId, ticket.SiteId };
+
         if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
-        if (siteId.HasValue)
+        if (siteId.HasValue) query = query.Where(x => x.SiteId == siteId.Value);
+        if (ticketId.HasValue) query = query.Where(x => x.log.TicketId == ticketId.Value);
+        if (!string.IsNullOrWhiteSpace(action))
         {
-            var siteTicketIds = _db.Tickets.AsNoTracking()
-                .Where(t => t.DeletedAt == null && t.SiteId == siteId.Value)
-                .Select(t => t.Id);
-            query = query.Where(x => siteTicketIds.Contains(x.TicketId));
+            if (Enum.TryParse<TicketActivityType>(action.Trim(), ignoreCase: true, out var actionEnum))
+                query = query.Where(x => x.log.Type == actionEnum);
+            else
+                return new ReportQueryResult { Columns = ["id", "ticketId", "clientId", "action", "changedBy", "oldValue", "newValue", "createdAt"], Rows = [] };
         }
-        if (ticketId.HasValue) query = query.Where(x => x.TicketId == ticketId.Value);
-        if (!string.IsNullOrWhiteSpace(action)) query = query.Where(x => x.Action == action);
-        if (from.HasValue) query = query.Where(x => x.CreatedAt >= from.Value);
-        if (to.HasValue) query = query.Where(x => x.CreatedAt <= to.Value);
+        if (from.HasValue) query = query.Where(x => x.log.CreatedAt >= from.Value);
+        if (to.HasValue) query = query.Where(x => x.log.CreatedAt <= to.Value);
 
         query = descending
-            ? query.OrderByDescending(x => x.CreatedAt)
-            : query.OrderBy(x => x.CreatedAt);
+            ? query.OrderByDescending(x => x.log.CreatedAt)
+            : query.OrderBy(x => x.log.CreatedAt);
 
         var rowsRaw = await query.Take(limit).ToListAsync(cancellationToken);
 
         var rows = rowsRaw.Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
-            ["id"] = x.Id, ["ticketId"] = x.TicketId, ["clientId"] = x.ClientId,
-            ["action"] = x.Action, ["changedBy"] = x.ChangedBy,
-            ["oldValue"] = x.OldValue, ["newValue"] = x.NewValue,
-            ["createdAt"] = x.CreatedAt
+            ["id"] = x.log.Id, ["ticketId"] = x.log.TicketId, ["clientId"] = x.ClientId,
+            ["action"] = x.log.Type.ToString(), ["changedBy"] = x.log.ChangedByUserId?.ToString(),
+            ["oldValue"] = x.log.OldValue, ["newValue"] = x.log.NewValue,
+            ["createdAt"] = x.log.CreatedAt
         }).ToList();
 
         return new ReportQueryResult
@@ -127,22 +155,31 @@ public partial class ReportDatasetQueryService
     private async Task<ReportQueryResult> QueryTicketEscalationsAsync(Guid? clientId, JsonElement filters, CancellationToken cancellationToken)
     {
         var limit = GetLimit(filters);
+        var escalationLevel = GetInt(filters, "escalationLevel");
         var descending = GetSortDescending(filters, defaultValue: false);
 
-        var query = _db.TicketEscalationRules.AsNoTracking().AsQueryable();
-        if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
+        var query =
+            from rule in _db.TicketEscalationRules.AsNoTracking()
+            join profile in _db.WorkflowProfiles.AsNoTracking() on rule.WorkflowProfileId equals profile.Id into profiles
+            from profile in profiles.DefaultIfEmpty()
+            select new { rule, ClientId = profile != null ? profile.ClientId : (Guid?)null };
+
+        if (clientId.HasValue)
+            query = query.Where(x => x.ClientId == clientId.Value);
+        if (escalationLevel.HasValue)
+            query = query.Where(x => x.rule.EscalationLevel == escalationLevel.Value);
 
         query = descending
-            ? query.OrderByDescending(x => x.Name)
-            : query.OrderBy(x => x.Name);
+            ? query.OrderByDescending(x => x.rule.Name)
+            : query.OrderBy(x => x.rule.Name);
 
         var rowsRaw = await query.Take(limit).ToListAsync(cancellationToken);
 
         var rows = rowsRaw.Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
-            ["id"] = x.Id, ["clientId"] = x.ClientId, ["name"] = x.Name,
-            ["escalationLevel"] = x.EscalationLevel, ["isActive"] = x.IsActive,
-            ["createdAt"] = x.CreatedAt, ["updatedAt"] = x.UpdatedAt
+            ["id"] = x.rule.Id, ["clientId"] = x.ClientId, ["name"] = x.rule.Name,
+            ["escalationLevel"] = x.rule.EscalationLevel, ["isActive"] = x.rule.IsActive,
+            ["createdAt"] = x.rule.CreatedAt, ["updatedAt"] = x.rule.UpdatedAt
         }).ToList();
 
         return new ReportQueryResult
@@ -159,6 +196,8 @@ public partial class ReportDatasetQueryService
         var templateId = GetGuid(filters, "templateId");
         var questionKey = GetString(filters, "questionKey");
         var valueText = GetString(filters, "valueText");
+        var from = GetDateTime(filters, "from");
+        var to = GetDateTime(filters, "to");
         var descending = GetSortDescending(filters, defaultValue: true);
 
         var tickets = _db.Tickets.AsNoTracking()
@@ -166,7 +205,7 @@ public partial class ReportDatasetQueryService
             .Select(t => new { t.Id, t.Title, t.ClientId, t.SiteId, t.AgentId, t.TemplateName });
 
         var joined =
-            from answer in _db.TicketAnswers.AsNoTracking()
+            from answer in _db.TicketAnswers.AsNoTracking().Where(a => !a.IsSensitive)
             join ticket in tickets on answer.TicketId equals ticket.Id
             select new { answer, ticket };
 
@@ -175,6 +214,8 @@ public partial class ReportDatasetQueryService
         if (templateId.HasValue) joined = joined.Where(x => x.answer.TemplateId == templateId.Value);
         if (!string.IsNullOrWhiteSpace(questionKey)) joined = joined.Where(x => x.answer.QuestionKey == questionKey);
         if (!string.IsNullOrWhiteSpace(valueText)) joined = joined.Where(x => x.answer.ValueText == valueText);
+        if (from.HasValue) joined = joined.Where(x => x.answer.CreatedAt >= from.Value);
+        if (to.HasValue) joined = joined.Where(x => x.answer.CreatedAt <= to.Value);
 
         joined = descending
             ? joined.OrderByDescending(x => x.answer.CreatedAt)
@@ -211,18 +252,31 @@ public partial class ReportDatasetQueryService
         var descending = GetSortDescending(filters, defaultValue: false);
 
         var query = _db.CustomFieldDefinitions.AsNoTracking().AsQueryable();
-        if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
-        if (!string.IsNullOrWhiteSpace(entityName)) query = query.Where(x => x.EntityName == entityName);
+        if (clientId.HasValue)
+        {
+            var clientDeptIds = _db.Departments.AsNoTracking()
+                .Where(d => d.ClientId == clientId.Value)
+                .Select(d => d.Id);
+            query = query.Where(x =>
+                x.ScopeType == CustomFieldScopeType.Server ||
+                (x.DepartmentId.HasValue && clientDeptIds.Contains(x.DepartmentId.Value)));
+        }
+        if (!string.IsNullOrWhiteSpace(entityName))
+        {
+            var normalized = entityName.Trim().ToLowerInvariant();
+            if (Enum.TryParse<CustomFieldScopeType>(normalized, ignoreCase: true, out var scopeEnum))
+                query = query.Where(x => x.ScopeType == scopeEnum);
+        }
 
         query = descending
             ? query.OrderByDescending(x => x.Name)
-            : query.OrderBy(x => x.EntityName).ThenBy(x => x.Name);
+            : query.OrderBy(x => x.ScopeType).ThenBy(x => x.Name);
 
         var rowsRaw = await query.Take(limit).ToListAsync(cancellationToken);
 
         var rows = rowsRaw.Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
-            ["id"] = x.Id, ["clientId"] = x.ClientId, ["entityName"] = x.EntityName,
+            ["id"] = x.Id, ["clientId"] = (Guid?)null, ["entityName"] = x.ScopeType.ToString(),
             ["fieldName"] = x.Name, ["valueType"] = x.ValueType.ToString(),
             ["isRequired"] = x.IsRequired, ["isActive"] = x.IsActive,
             ["createdAt"] = x.CreatedAt, ["updatedAt"] = x.UpdatedAt
@@ -243,7 +297,7 @@ public partial class ReportDatasetQueryService
         var descending = GetSortDescending(filters, defaultValue: true);
 
         var query = _db.KnowledgeArticles.AsNoTracking().Where(x => x.DeletedAt == null).AsQueryable();
-        if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
+        if (clientId.HasValue) query = query.Where(x => x.ClientId == null || x.ClientId == clientId.Value);
         if (!string.IsNullOrWhiteSpace(status))
         {
             var normalizedStatus = status.Trim().ToLowerInvariant();

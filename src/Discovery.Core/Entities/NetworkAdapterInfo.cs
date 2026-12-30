@@ -17,10 +17,32 @@ public class NetworkAdapterInfo
     public DateTime CollectedAt { get; set; }
 
     // ── Report field aliases ────────────────────────────────────────────
-    public List<string> IpAddresses => IpAddress is not null ? [IpAddress] : [];
+    public List<string> IpAddresses => IpAddress is not null
+        ? IpAddress.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+        : [];
     public List<string> Ipv6Addresses => Ipv6Address is not null
         ? Ipv6Address.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
         : [];
-    public int? SpeedMbps => int.TryParse(Speed?.Replace(" Mbps", "").Replace(" Gbps", ""), out var v) ? v : null;
+    public int? SpeedMbps
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(Speed)) return null;
+            var s = Speed.Trim();
+            var multiplier = 1m;
+            if (s.Contains("Gbps", StringComparison.OrdinalIgnoreCase) || s.Contains("Gb/s", StringComparison.OrdinalIgnoreCase))
+                multiplier = 1000m;
+            var match = System.Text.RegularExpressions.Regex.Match(s, @"[\d.,]+");
+            if (!match.Success) return null;
+            var numText = match.Value.Replace(',', '.');
+            return decimal.TryParse(
+                numText,
+                System.Globalization.NumberStyles.AllowDecimalPoint,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var value)
+                ? (int)Math.Round(value * multiplier)
+                : null;
+        }
+    }
     public bool IsDefault => false;
 }

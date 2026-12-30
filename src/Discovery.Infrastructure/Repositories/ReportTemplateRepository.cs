@@ -35,13 +35,17 @@ public class ReportTemplateRepository : IReportTemplateRepository
             .FirstOrDefaultAsync();
     }
 
-    public async Task<IReadOnlyList<ReportTemplate>> GetAllAsync(Guid? clientId = null, ReportDatasetType? datasetType = null, bool? isActive = true)
+    public async Task<IReadOnlyList<ReportTemplate>> GetAllAsync(Guid? clientId = null, ReportDatasetType? datasetType = null, bool? isActive = true, IReadOnlyCollection<Guid>? forcedClientIds = null)
     {
         IQueryable<ReportTemplate> query = _db.ReportTemplates.AsNoTracking();
 
         if (clientId.HasValue)
         {
             query = query.Where(template => template.ClientId == null || template.ClientId == clientId.Value);
+        }
+        else if (forcedClientIds is { Count: > 0 })
+        {
+            query = query.Where(template => template.ClientId == null || forcedClientIds.Contains(template.ClientId.Value));
         }
 
         if (datasetType.HasValue)

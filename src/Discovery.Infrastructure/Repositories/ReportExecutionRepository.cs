@@ -81,7 +81,7 @@ public class ReportExecutionRepository : IReportExecutionRepository
 
         return await _db.ReportExecutions
             .AsNoTracking()
-            .Where(execution => execution.CreatedAt <= cutoff)
+            .Where(execution => execution.CreatedAt <= cutoff && !execution.LegalHold)
             .OrderBy(execution => execution.CreatedAt)
             .Take(safeLimit)
             .ToListAsync();

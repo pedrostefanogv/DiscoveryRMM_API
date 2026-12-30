@@ -213,7 +213,7 @@ public class MarkdownReportRenderer : IReportRenderer
             if (pageIndex < totalPages - 1)
             {
                 sb.AppendLine();
-                sb.AppendLine("<div style=\"page-break-after: always;\"></div>");
+                sb.AppendLine("---");
                 sb.AppendLine();
             }
         }
@@ -357,9 +357,14 @@ public class MarkdownReportRenderer : IReportRenderer
 
     private static string BuildGroupTitle(ReportLayoutDefinition layout, string? groupValue, int count)
     {
+        var safeValue = groupValue ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(layout.GroupTitleTemplate))
         {
-            return layout.GroupTitleTemplate.Replace("{{value}}", groupValue ?? "");
+            return layout.GroupTitleTemplate
+                .Replace("{{value}}", safeValue, StringComparison.OrdinalIgnoreCase)
+                .Replace("{{count}}", count.ToString(), StringComparison.OrdinalIgnoreCase)
+                .Replace("{value}", safeValue, StringComparison.OrdinalIgnoreCase)
+                .Replace("{count}", count.ToString(), StringComparison.OrdinalIgnoreCase);
         }
 
         var prefix = string.IsNullOrWhiteSpace(layout.GroupTitlePrefix) ? "" : layout.GroupTitlePrefix + " ";
@@ -417,14 +422,22 @@ public class MarkdownReportRenderer : IReportRenderer
     private static string EscapeHeading(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
-        return value.Replace("\n", " ").Replace("\r", "").Replace("|", "\\|");
+        return NeutralizeMarkdownHtmlAndLinks(value.Replace("\n", " ").Replace("\r", "").Replace("|", "\\|"));
     }
 
     private static string EscapePipe(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
-        return value.Replace("|", "\\|").Replace("\n", " ").Replace("\r", "");
+        return NeutralizeMarkdownHtmlAndLinks(value.Replace("|", "\\|").Replace("\n", " ").Replace("\r", ""));
     }
+
+    private static string NeutralizeMarkdownHtmlAndLinks(string value)
+        => value
+            .Replace("&", "&amp;")
+            .Replace("<", "&lt;")
+            .Replace(">", "&gt;")
+            .Replace("javascript:", "javascript\u200B:", StringComparison.OrdinalIgnoreCase)
+            .Replace("data:text/html", "data\u200B:text/html", StringComparison.OrdinalIgnoreCase);
 
     private static string? FirstNonEmpty(params string?[] values)
     {

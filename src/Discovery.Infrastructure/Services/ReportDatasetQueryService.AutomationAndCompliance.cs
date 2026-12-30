@@ -97,10 +97,11 @@ public partial class ReportDatasetQueryService
                 where st.ClientId == clientId.Value && (!siteId.HasValue || st.Id == siteId.Value)
                 select sc.Id;
 
-            var escalationIds = _db.TicketEscalationRules
-                .AsNoTracking()
-                .Where(r => r.ClientId == clientId.Value)
-                .Select(r => r.Id);
+            var escalationIds =
+                from r in _db.TicketEscalationRules.AsNoTracking()
+                join p in _db.WorkflowProfiles.AsNoTracking() on r.WorkflowProfileId equals p.Id
+                where p.ClientId == clientId.Value
+                select r.Id;
 
             query = query.Where(x =>
                 (x.EntityType == ConfigurationEntityType.Client && !siteId.HasValue && clientConfigIds.Contains(x.EntityId)) ||
@@ -260,9 +261,17 @@ public partial class ReportDatasetQueryService
         var language = GetString(filters, "language");
         var descending = GetSortDescending(filters, defaultValue: false);
 
-        var query = _db.AutomationScriptDefinitions.AsNoTracking().AsQueryable();
+        var query = _db.AutomationScriptDefinitions.AsNoTracking()
+            .Where(x => x.DeletedAt == null)
+            .AsQueryable();
         if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
-        if (!string.IsNullOrWhiteSpace(language)) query = query.Where(x => x.Language == language);
+        if (!string.IsNullOrWhiteSpace(language))
+        {
+            if (Enum.TryParse<AutomationScriptType>(language.Trim(), ignoreCase: true, out var scriptType))
+                query = query.Where(x => x.ScriptType == scriptType);
+            else
+                return new ReportQueryResult { Columns = ["id", "clientId", "name", "language", "isActive", "createdAt", "updatedAt"], Rows = [] };
+        }
 
         query = descending
             ? query.OrderByDescending(x => x.UpdatedAt)
@@ -273,7 +282,7 @@ public partial class ReportDatasetQueryService
         var rows = rowsRaw.Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
             ["id"] = x.Id, ["clientId"] = x.ClientId, ["name"] = x.Name,
-            ["language"] = x.Language, ["isActive"] = x.IsActive,
+            ["language"] = x.ScriptType.ToString(), ["isActive"] = x.IsActive,
             ["createdAt"] = x.CreatedAt, ["updatedAt"] = x.UpdatedAt
         }).ToList();
 

@@ -89,6 +89,17 @@ public partial class ReportDatasetQueryService : IReportDatasetQueryService
             ReportDatasetType.PatchApprovals => await QueryPatchApprovalsAsync(clientId, filters, cancellationToken),
             ReportDatasetType.PatchApprovalAudit => await QueryPatchApprovalAuditAsync(clientId, filters, cancellationToken),
             ReportDatasetType.Agents => await QueryAgentsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.TicketWorklogs => await QueryTicketWorklogsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.AiCostUsage => await QueryAiCostUsageAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.TechnicianMetrics => await QueryTechnicianMetricsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.RemoteSessions => await QueryRemoteSessionsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.TicketCsat => await QueryTicketCsatAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.AgentBatteries => await QueryAgentBatteriesAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.SensorRollups => await QuerySensorRollupsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.SensorEvents => await QuerySensorEventsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.AutoTicketExecutions => await QueryAutoTicketExecutionsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.TicketApprovals => await QueryTicketApprovalsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.PatchPolicies => await QueryPatchPoliciesAsync(clientId, filters, cancellationToken),
 
             // Antes o fallback devolvia um resultado de SUCESSO com uma linha
             // "Dataset not supported.": o usuario recebia um arquivo inutil com

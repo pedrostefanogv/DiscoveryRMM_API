@@ -683,8 +683,9 @@ public sealed class TicketCommandService : ITicketCommandService
 
         await _repo.AddCommentAsync(comment);
 
-        // Primeira resposta pública marca o FRT (chamados internos não contam).
-        if (!isInternal && !ticket.FirstRespondedAt.HasValue)
+        // Primeira resposta pública de um TECNICO/AGENTE marca o FRT.
+        // Comentários internos e respostas do próprio cliente (portal/magic link) NÃO contam.
+        if (!isInternal && !authorClientUserId.HasValue && userId.HasValue && !ticket.FirstRespondedAt.HasValue)
         {
             ticket.FirstRespondedAt = comment.CreatedAt;
             await _repo.UpdateAsync(ticket);

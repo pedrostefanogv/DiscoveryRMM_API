@@ -1832,6 +1832,8 @@ public class TicketsController(
                 totalMinutes = 0,
                 billableMinutes = 0,
                 nonBillableMinutes = 0,
+                totalCount = 0,
+                truncated = false,
                 byClient = Array.Empty<object>(),
                 items = Array.Empty<object>()
             });
@@ -1875,6 +1877,26 @@ public class TicketsController(
             query = query.Where(x => x.w.WorkDate < toUtc);
         }
 
+        // Agregações em SQL ANTES do .Take(1000) para não truncar totais nem agrupamento por cliente.
+        var byClient = await query
+            .GroupBy(x => new { x.t.ClientId, ClientName = x.c != null ? x.c.Name : "Cliente" })
+            .Select(g => new
+            {
+                clientId = g.Key.ClientId,
+                clientName = g.Key.ClientName,
+                entriesCount = g.Count(),
+                totalMinutes = g.Sum(x => x.w.Minutes),
+                billableMinutes = g.Sum(x => x.w.IsBillable ? x.w.Minutes : 0),
+                nonBillableMinutes = g.Sum(x => !x.w.IsBillable ? x.w.Minutes : 0)
+            })
+            .OrderByDescending(c => c.totalMinutes)
+            .ToListAsync(ct);
+
+        var totalCount = byClient.Sum(c => c.entriesCount);
+        var totalMinutes = byClient.Sum(c => c.totalMinutes);
+        var billableMinutes = byClient.Sum(c => c.billableMinutes);
+        var nonBillableMinutes = byClient.Sum(c => c.nonBillableMinutes);
+
         var items = await query
             .OrderByDescending(x => x.w.WorkDate)
             .ThenByDescending(x => x.w.CreatedAt)
@@ -1896,28 +1918,13 @@ public class TicketsController(
             })
             .ToListAsync(ct);
 
-        var totalMinutes = items.Sum(i => i.minutes);
-        var billableMinutes = items.Where(i => i.isBillable).Sum(i => i.minutes);
-
-        var byClient = items
-            .GroupBy(i => new { i.clientId, i.clientName })
-            .Select(g => new
-            {
-                clientId = g.Key.clientId,
-                clientName = g.Key.clientName,
-                entriesCount = g.Count(),
-                totalMinutes = g.Sum(x => x.minutes),
-                billableMinutes = g.Where(x => x.isBillable).Sum(x => x.minutes),
-                nonBillableMinutes = g.Where(x => !x.isBillable).Sum(x => x.minutes)
-            })
-            .OrderByDescending(c => c.totalMinutes)
-            .ToList();
-
         return Ok(new
         {
             totalMinutes,
             billableMinutes,
-            nonBillableMinutes = totalMinutes - billableMinutes,
+            nonBillableMinutes,
+            totalCount,
+            truncated = totalCount > items.Count,
             byClient,
             items
         });

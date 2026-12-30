@@ -3,7 +3,7 @@ using Discovery.Core.Enums;
 namespace Discovery.Core.Entities;
 
 /// <summary>
-/// Define um alerta PSADT a ser exibido no endpoint do agent.
+/// Define um alerta nativo do agente a ser exibido ao usuario no endpoint.
 /// Suporta dois modos: Toast (fecha automaticamente) e Modal (exige confirmação).
 /// Pode ser entregue a um agent específico, site, cliente ou grupo por label.
 /// </summary>
@@ -13,7 +13,7 @@ public class AgentAlertDefinition
 
     // ── Conteúdo do diálogo ───────────────────────────────────────────────
 
-    /// <summary>Título exibido no diálogo PSADT.</summary>
+    /// <summary>Título exibido no diálogo nativo do agente.</summary>
     public string Title { get; set; } = string.Empty;
 
     /// <summary>Mensagem principal exibida no diálogo.</summary>

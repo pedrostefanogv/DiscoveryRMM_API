@@ -422,7 +422,7 @@ public class ReportCompositeLayoutRenderingTests
 
         Assert.That(markdown, Does.Contain("_Pagina 1 de 3_"));
         Assert.That(markdown, Does.Contain("_Pagina 3 de 3_"));
-        Assert.That(CountOccurrences(markdown, "<div style=\"page-break-after: always;\"></div>"), Is.EqualTo(2));
+        Assert.That(CountOccurrences(markdown, $"{Environment.NewLine}---{Environment.NewLine}"), Is.GreaterThanOrEqualTo(2));
         Assert.That(markdown, Does.Contain("| PC-070 | Windows |"));
     }
 

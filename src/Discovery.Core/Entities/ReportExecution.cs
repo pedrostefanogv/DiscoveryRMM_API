@@ -51,4 +51,10 @@ public class ReportExecution
 
     /// <summary>Numero de tentativas de processamento (protecao contra crash-loop).</summary>
     public int AttemptCount { get; set; }
+
+    /// <summary>Protecao contra purga automatica pela rotina de retencao (auditoria/compliance).</summary>
+    public bool LegalHold { get; set; }
+    public string? LegalHoldReason { get; set; }
+    public string? LegalHoldBy { get; set; }
+    public DateTime? LegalHoldAt { get; set; }
 }
