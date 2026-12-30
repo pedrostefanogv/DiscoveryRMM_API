@@ -31,7 +31,8 @@ public sealed record AiValidatedWidget(
     string? Aggregate,
     string? BucketBy,
     string? Format,
-    int ColSpan);
+    int ColSpan,
+    IReadOnlyDictionary<string, object?>? Filters = null);
 
 /// <summary>
 /// Resultado da validação determinística de um plano retornado pelo LLM.
@@ -78,7 +79,8 @@ public sealed partial class ReportExplorerAiPlanValidator
 
     private static readonly HashSet<string> AllowedWidgetTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "kpi", "bar", "horizontalbar", "line", "area", "pie", "doughnut", "table", "stackedbar"
+        "kpi", "bar", "horizontalbar", "line", "area", "pie", "doughnut", "donut", "table", "stackedbar",
+        "gauge", "bargauge", "timeseries", "statusmatrix"
     };
 
     private static readonly HashSet<string> AllowedAggregates = new(StringComparer.OrdinalIgnoreCase)
@@ -481,6 +483,39 @@ public sealed partial class ReportExplorerAiPlanValidator
             var format = SanitizeText(GetString(w, "format"), 30);
             var colSpan = Math.Clamp(GetInt(w, "colSpan") ?? (type == "kpi" ? 4 : type == "table" ? 12 : 6), 2, 12);
 
+            Dictionary<string, object?>? widgetFilters = null;
+            if (w["filters"] is JsonObject wfObj && wfObj.Count > 0)
+            {
+                var sanitizedFilters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in wfObj)
+                {
+                    if (sanitizedFilters.Count >= 8) break;
+                    var key = SanitizeFieldRef(kv.Key);
+                    if (string.IsNullOrWhiteSpace(key) ||
+                        ForbiddenFilterKeys.Contains(key) ||
+                        string.Equals(key, "limit", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (kv.Value is JsonValue jv)
+                    {
+                        if (jv.TryGetValue<string>(out var s))
+                        {
+                            var clean = SanitizeText(s, 120);
+                            if (!string.IsNullOrWhiteSpace(clean))
+                                sanitizedFilters[key] = clean;
+                        }
+                        else if (jv.TryGetValue<bool>(out var b))
+                            sanitizedFilters[key] = b;
+                        else if (jv.TryGetValue<long>(out var l))
+                            sanitizedFilters[key] = l;
+                        else if (jv.TryGetValue<double>(out var d))
+                            sanitizedFilters[key] = d;
+                    }
+                }
+                if (sanitizedFilters.Count > 0)
+                    widgetFilters = sanitizedFilters;
+            }
+
             result.Add(new AiValidatedWidget(
                 Id: id,
                 Type: type,
@@ -491,7 +526,8 @@ public sealed partial class ReportExplorerAiPlanValidator
                 Aggregate: aggregate,
                 BucketBy: bucketBy,
                 Format: format,
-                ColSpan: colSpan));
+                ColSpan: colSpan,
+                Filters: widgetFilters));
         }
 
         return result;

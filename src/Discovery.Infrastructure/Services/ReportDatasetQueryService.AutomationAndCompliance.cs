@@ -51,12 +51,23 @@ public partial class ReportDatasetQueryService
             .Take(limit)
             .ToListAsync(cancellationToken);
 
+        var logSiteIds = rowsRaw.Where(x => x.SiteId.HasValue).Select(x => x.SiteId!.Value).Distinct().ToList();
+        var logAgentIds = rowsRaw.Where(x => x.AgentId.HasValue).Select(x => x.AgentId!.Value).Distinct().ToList();
+        var siteNamesById = logSiteIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Sites.AsNoTracking().Where(s => logSiteIds.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, cancellationToken);
+        var agentNamesById = logAgentIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Agents.AsNoTracking().Where(a => logAgentIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.DisplayName ?? a.Hostname, cancellationToken);
+
         var rows = rowsRaw
             .Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
             {
                 ["id"] = x.Id,
                 ["siteId"] = x.SiteId,
+                ["siteName"] = x.SiteId.HasValue && siteNamesById.TryGetValue(x.SiteId.Value, out var sn) ? sn : null,
                 ["agentId"] = x.AgentId,
+                ["agentHostname"] = x.AgentId.HasValue && agentNamesById.TryGetValue(x.AgentId.Value, out var an) ? an : null,
                 ["type"] = x.Type.ToString(),
                 ["level"] = x.Level.ToString(),
                 ["source"] = x.Source.ToString(),
@@ -67,7 +78,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "siteId", "agentId", "type", "level", "source", "message", "createdAt"],
+            Columns = ["id", "siteId", "siteName", "agentId", "agentHostname", "type", "level", "source", "message", "createdAt"],
             Rows = rows
         };
     }
@@ -180,11 +191,14 @@ public partial class ReportDatasetQueryService
             from aer in _db.AutomationExecutionReports.AsNoTracking()
             join ag in _db.Agents.AsNoTracking() on aer.AgentId equals ag.Id
             join st in _db.Sites.AsNoTracking() on ag.SiteId equals st.Id
+            join cli in _db.Clients.AsNoTracking() on st.ClientId equals cli.Id
             where !clientId.HasValue || st.ClientId == clientId.Value
             select new
             {
                 aer.Id,
                 aer.CommandId,
+                ClientId = cli.Id,
+                ClientName = cli.Name,
                 AgentId = ag.Id,
                 AgentHostname = ag.Hostname,
                 SiteId = st.Id,
@@ -233,10 +247,12 @@ public partial class ReportDatasetQueryService
             {
                 ["executionId"] = x.Id,
                 ["commandId"] = x.CommandId,
-                ["agentId"] = x.AgentId,
-                ["agentHostname"] = x.AgentHostname,
+                ["clientId"] = x.ClientId,
+                ["clientName"] = x.ClientName,
                 ["siteId"] = x.SiteId,
                 ["siteName"] = x.SiteName,
+                ["agentId"] = x.AgentId,
+                ["agentHostname"] = x.AgentHostname,
                 ["taskId"] = x.TaskId,
                 ["scriptId"] = x.ScriptId,
                 ["sourceType"] = x.SourceType.ToString(),
@@ -250,7 +266,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["executionId", "commandId", "agentId", "agentHostname", "siteId", "siteName", "taskId", "scriptId", "sourceType", "status", "exitCode", "errorMessage", "createdAt", "completedAt"],
+            Columns = ["executionId", "commandId", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "taskId", "scriptId", "sourceType", "status", "exitCode", "errorMessage", "createdAt", "completedAt"],
             Rows = rows
         };
     }

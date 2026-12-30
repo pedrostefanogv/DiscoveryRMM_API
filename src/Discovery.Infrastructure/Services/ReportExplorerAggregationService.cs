@@ -77,6 +77,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
                 results[widgetId] = new ReportExploreAggregationResult
                 {
                     WidgetId = widgetId,
+                    Title = string.IsNullOrWhiteSpace(widget.Title) ? null : widget.Title.Trim(),
                     Type = "table",
                     AggregationMode = "sample",
                     Count = sampleRows.Count
@@ -139,6 +140,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             return new ReportExploreAggregationResult
             {
                 WidgetId = widgetId,
+                Title = string.IsNullOrWhiteSpace(widget.Title) ? null : widget.Title.Trim(),
                 Type = widget.Type,
                 AggregationMode = "sql",
                 ScalarValue = null,
@@ -197,6 +199,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             return new ReportExploreAggregationResult
             {
                 WidgetId = widgetId,
+                Title = string.IsNullOrWhiteSpace(widget.Title) ? null : widget.Title.Trim(),
                 Type = widget.Type,
                 AggregationMode = "sql",
                 ScalarValue = scalar.HasValue ? Math.Round(scalar.Value, 2) : null,
@@ -240,6 +243,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         return new ReportExploreAggregationResult
         {
             WidgetId = widgetId,
+            Title = string.IsNullOrWhiteSpace(widget.Title) ? null : widget.Title.Trim(),
             Type = widget.Type,
             AggregationMode = "sql",
             Count = rows.Count,
@@ -408,6 +412,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.a.Id,
             ClientName = x.c.Name,
             SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
             Status = x.a.Status.ToString(),
             OsName = x.a.OperatingSystem,
             PendingReboot = x.a.PendingReboot,
@@ -420,6 +425,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             {
                 "clientname" or "clientid" => x.ClientName,
                 "sitename" or "siteid" => x.SiteName,
+                "hostname" or "displayname" or "agenthostname" or "agentid" => x.AgentHostname,
                 "osname" => x.OsName ?? "Desconhecido",
                 "pendingreboot" => x.PendingReboot ? "Sim" : "Não",
                 _ => x.Status
@@ -448,6 +454,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.hw.AgentId,
             ClientName = x.c.Name,
             SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
             x.hw.OsName,
             x.hw.Manufacturer,
             x.hw.Model,
@@ -465,6 +472,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             {
                 "clientname" or "clientid" => x.ClientName,
                 "sitename" or "siteid" => x.SiteName,
+                "agenthostname" or "agentid" => x.AgentHostname,
                 "manufacturer" => x.Manufacturer ?? "Desconhecido",
                 "model" => x.Model ?? "Desconhecido",
                 "machinetype" => x.MachineType ?? "Desconhecido",
@@ -486,39 +494,67 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
 
     private async Task<List<AggRow>> ProjectTicketsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
     {
-        var q = db.Tickets.AsNoTracking().Where(t => t.DeletedAt == null);
+        var q = from t in db.Tickets.AsNoTracking().Where(t => t.DeletedAt == null)
+                join c in db.Clients.AsNoTracking() on t.ClientId equals c.Id into cj
+                from c in cj.DefaultIfEmpty()
+                join s in db.Sites.AsNoTracking() on t.SiteId equals s.Id into sj
+                from s in sj.DefaultIfEmpty()
+                join a in db.Agents.AsNoTracking() on t.AgentId equals a.Id into aj
+                from a in aj.DefaultIfEmpty()
+                join d in db.Departments.AsNoTracking() on t.DepartmentId equals d.Id into dj
+                from d in dj.DefaultIfEmpty()
+                join ws in db.WorkflowStates.AsNoTracking() on t.WorkflowStateId equals ws.Id into wsj
+                from ws in wsj.DefaultIfEmpty()
+                join u in db.Users.AsNoTracking() on t.AssignedToUserId equals u.Id into uj
+                from u in uj.DefaultIfEmpty()
+                select new
+                {
+                    t,
+                    ClientName = c != null ? c.Name : null,
+                    SiteName = s != null ? s.Name : null,
+                    AgentHostname = a != null ? (a.DisplayName ?? a.Hostname) : null,
+                    DepartmentName = d != null ? d.Name : null,
+                    WorkflowStateName = ws != null ? ws.Name : null,
+                    AssignedToUserName = u != null ? (!string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login) : null
+                };
 
-        if (clientId.HasValue) q = q.Where(t => t.ClientId == clientId.Value);
-        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(t => allowedClients.Contains(t.ClientId));
-        if (siteId.HasValue) q = q.Where(t => t.SiteId == siteId.Value);
-        if (from.HasValue) q = q.Where(t => t.CreatedAt >= from.Value);
-        if (to.HasValue) q = q.Where(t => t.CreatedAt <= to.Value);
+        if (clientId.HasValue) q = q.Where(x => x.t.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.t.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.t.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.t.CreatedAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.t.CreatedAt <= to.Value);
 
-        var items = await q.Select(t => new
+        var items = await q.Select(x => new
         {
-            t.Id,
-            t.ClientId,
-            t.SiteId,
-            t.Category,
-            Priority = t.Priority.ToString(),
-            t.SlaBreached,
-            t.Rating,
-            t.SlaPausedSeconds,
-            t.CreatedAt,
-            t.ClosedAt,
-            t.AssignedToUserId
+            x.t.Id,
+            x.ClientName,
+            x.SiteName,
+            x.AgentHostname,
+            x.DepartmentName,
+            x.WorkflowStateName,
+            x.AssignedToUserName,
+            x.t.Category,
+            Priority = x.t.Priority.ToString(),
+            x.t.SlaBreached,
+            x.t.Rating,
+            x.t.SlaPausedSeconds,
+            x.t.CreatedAt,
+            x.t.ClosedAt
         }).ToListAsync(ct);
 
         var nowUtc = DateTime.UtcNow;
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
-                "clientid" or "clientname" => x.ClientId.ToString(),
-                "siteid" or "sitename" => x.SiteId?.ToString() ?? "Sem site",
+                "clientid" or "clientname" => x.ClientName ?? "Sem cliente",
+                "siteid" or "sitename" => x.SiteName ?? "Sem site",
+                "agentid" or "agenthostname" => x.AgentHostname ?? "Sem agente",
+                "departmentid" or "departmentname" => x.DepartmentName ?? "Sem departamento",
+                "workflowstateid" or "workflowstatename" => x.WorkflowStateName ?? "Sem status",
                 "category" => string.IsNullOrWhiteSpace(x.Category) ? "Sem categoria" : x.Category,
                 "slabreached" => x.SlaBreached ? "Violado" : "Dentro do SLA",
                 "agingbucket" => ReportDatasetQueryService.ComputeAgingBucket(x.CreatedAt, x.ClosedAt, nowUtc),
-                "assignedtouserid" => x.AssignedToUserId?.ToString() ?? "Não atribuído",
+                "assignedtouserid" or "assignedtousername" => x.AssignedToUserName ?? "Não atribuído",
                 "rating" => x.Rating.HasValue ? $"{x.Rating.Value}★" : "Sem avaliação",
                 _ => x.Priority
             },
@@ -541,9 +577,18 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
                 join t in db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null) on w.TicketId equals t.Id
                 join c in db.Clients.AsNoTracking() on t.ClientId equals c.Id into cj
                 from c in cj.DefaultIfEmpty()
+                join st in db.Sites.AsNoTracking() on t.SiteId equals st.Id into stj
+                from st in stj.DefaultIfEmpty()
                 join u in db.Users.AsNoTracking() on w.UserId equals u.Id into uj
                 from u in uj.DefaultIfEmpty()
-                select new { w, t, ClientName = c != null ? c.Name : "", UserName = u != null ? (u.FullName ?? u.Login) : "" };
+                select new
+                {
+                    w,
+                    t,
+                    ClientName = c != null ? c.Name : "",
+                    SiteName = st != null ? st.Name : "",
+                    UserName = u != null ? (u.FullName ?? u.Login) : ""
+                };
 
         if (clientId.HasValue) q = q.Where(x => x.t.ClientId == clientId.Value);
         else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.t.ClientId));
@@ -559,6 +604,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.w.IsBillable,
             x.w.WorkDate,
             x.ClientName,
+            x.SiteName,
             x.UserName
         }).ToListAsync(ct);
 
@@ -566,6 +612,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             GroupKey: g switch
             {
                 "clientname" or "clientid" => string.IsNullOrWhiteSpace(x.ClientName) ? "Sem cliente" : x.ClientName,
+                "sitename" or "siteid" => string.IsNullOrWhiteSpace(x.SiteName) ? "Sem site" : x.SiteName,
                 "username" or "userid" => string.IsNullOrWhiteSpace(x.UserName) ? "Desconhecido" : x.UserName,
                 "isbillable" => x.IsBillable ? "Faturável" : "Não faturável",
                 _ => string.IsNullOrWhiteSpace(x.ClientName) ? "Sem cliente" : x.ClientName
@@ -584,7 +631,12 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
                 from c in cj.DefaultIfEmpty()
                 join u in db.Users.AsNoTracking() on t.AssignedToUserId equals u.Id into uj
                 from u in uj.DefaultIfEmpty()
-                select new { t, ClientName = c != null ? c.Name : "", UserName = u != null ? (u.FullName ?? u.Login) : "" };
+                select new
+                {
+                    t,
+                    ClientName = c != null ? c.Name : "",
+                    UserName = u != null ? (u.FullName ?? u.Login) : ""
+                };
 
         if (clientId.HasValue) q = q.Where(x => x.t.ClientId == clientId.Value);
         else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.t.ClientId));
@@ -595,6 +647,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         var items = await q.Select(x => new
         {
             x.t.Id,
+            x.t.SiteId,
+            x.t.AgentId,
+            x.t.DepartmentId,
             Rating = x.t.Rating!.Value,
             x.t.RatedAt,
             Priority = x.t.Priority.ToString(),
@@ -602,10 +657,36 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.UserName
         }).ToListAsync(ct);
 
+        Dictionary<Guid, string>? siteNames = null;
+        Dictionary<Guid, string>? agentNames = null;
+        Dictionary<Guid, string>? deptNames = null;
+
+        if (g is "sitename" or "siteid")
+        {
+            var ids = items.Where(x => x.SiteId.HasValue).Select(x => x.SiteId!.Value).Distinct().ToList();
+            if (ids.Count > 0)
+                siteNames = await db.Sites.AsNoTracking().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, ct);
+        }
+        else if (g is "agenthostname" or "agentid")
+        {
+            var ids = items.Where(x => x.AgentId.HasValue).Select(x => x.AgentId!.Value).Distinct().ToList();
+            if (ids.Count > 0)
+                agentNames = await db.Agents.AsNoTracking().Where(a => ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.DisplayName ?? a.Hostname, ct);
+        }
+        else if (g is "departmentname" or "departmentid")
+        {
+            var ids = items.Where(x => x.DepartmentId.HasValue).Select(x => x.DepartmentId!.Value).Distinct().ToList();
+            if (ids.Count > 0)
+                deptNames = await db.Departments.AsNoTracking().Where(d => ids.Contains(d.Id)).ToDictionaryAsync(d => d.Id, d => d.Name, ct);
+        }
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
                 "clientname" or "clientid" => string.IsNullOrWhiteSpace(x.ClientName) ? "Sem cliente" : x.ClientName,
+                "sitename" or "siteid" => x.SiteId.HasValue && siteNames is not null && siteNames.TryGetValue(x.SiteId.Value, out var sn) ? sn : "Sem site",
+                "agenthostname" or "agentid" => x.AgentId.HasValue && agentNames is not null && agentNames.TryGetValue(x.AgentId.Value, out var an) ? an : "Sem agente",
+                "departmentname" or "departmentid" => x.DepartmentId.HasValue && deptNames is not null && deptNames.TryGetValue(x.DepartmentId.Value, out var dn) ? dn : "Sem departamento",
                 "assignedtousername" or "assignedtouserid" => string.IsNullOrWhiteSpace(x.UserName) ? "Não atribuído" : x.UserName,
                 "priority" => x.Priority,
                 _ => $"{x.Rating}★"
@@ -634,6 +715,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.u.AgentId,
             ClientName = x.c.Name,
             SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
             x.u.Severity,
             x.u.IsPending,
             x.u.IsInstalled,
@@ -645,6 +727,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             GroupKey: g switch
             {
                 "sitename" or "siteid" => x.SiteName,
+                "agenthostname" or "agentid" => x.AgentHostname,
                 "severity" => x.Severity ?? "Sem severidade",
                 "status" => x.Status,
                 "requiresreboot" => x.RequiresReboot ? "Requer reinício" : "OK",
@@ -682,6 +765,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.u.AgentId,
             ClientName = x.c.Name,
             SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
             x.u.Severity,
             x.u.Classification,
             x.u.IsPending,
@@ -697,6 +781,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             {
                 "clientname" or "clientid" => x.ClientName,
                 "sitename" or "siteid" => x.SiteName,
+                "agenthostname" or "agentid" => x.AgentHostname,
                 "classification" => x.Classification ?? "Sem classificação",
                 "approvalstate" => x.ApprovalState,
                 "status" => x.Status,
@@ -733,6 +818,8 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         {
             x.r.Id,
             ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
             x.r.Channel,
             x.r.BucketStart,
             x.r.Avg,
@@ -747,6 +834,8 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             GroupKey: g switch
             {
                 "clientname" or "clientid" => x.ClientName,
+                "sitename" or "siteid" => x.SiteName,
+                "agenthostname" or "agentid" => x.AgentHostname,
                 _ => x.Channel ?? "default"
             },
             GroupDate: g is "bucketstart" or "createdat" ? x.BucketStart : null,
@@ -782,6 +871,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.st.Id,
             ClientName = x.c.Name,
             SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
             Status = x.st.Status.ToString(),
             Severity = x.st.Severity.HasValue ? x.st.Severity.Value.ToString() : "Sem severidade"
         }).ToListAsync(ct);
@@ -791,6 +881,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             {
                 "clientname" or "clientid" => x.ClientName,
                 "sitename" or "siteid" => x.SiteName,
+                "agenthostname" or "agentid" => x.AgentHostname,
                 "severity" => x.Severity,
                 _ => x.Status
             },
@@ -806,8 +897,10 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
                 join a in db.Agents.AsNoTracking() on rs.AgentId equals a.Id
                 join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
                 join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
+                join u in db.Users.AsNoTracking() on rs.UserId equals u.Id into uj
+                from u in uj.DefaultIfEmpty()
                 where a.DeletedAt == null
-                select new { rs, a, s, c };
+                select new { rs, a, s, c, UserName = u != null ? (u.FullName ?? u.Login) : "" };
 
         if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
         else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
@@ -819,6 +912,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         {
             x.rs.Id,
             ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
+            x.UserName,
             Kind = x.rs.Kind.ToString(),
             x.rs.Status,
             x.rs.DurationSeconds,
@@ -830,6 +926,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             GroupKey: g switch
             {
                 "clientname" or "clientid" => x.ClientName,
+                "sitename" or "siteid" => x.SiteName,
+                "agenthostname" or "agentid" => x.AgentHostname,
+                "username" or "userid" => string.IsNullOrWhiteSpace(x.UserName) ? "Desconhecido" : x.UserName,
                 "status" => x.Status ?? "Desconhecido",
                 _ => x.Kind
             },
@@ -849,8 +948,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         var q = from aer in db.AutomationExecutionReports.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on aer.AgentId equals a.Id
                 join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id
                 where a.DeletedAt == null
-                select new { aer, s };
+                select new { aer, a, s, c };
 
         if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
         else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
@@ -861,6 +961,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         var items = await q.Select(x => new
         {
             x.aer.Id,
+            ClientName = x.c.Name,
+            SiteName = x.s.Name,
+            AgentHostname = x.a.DisplayName ?? x.a.Hostname,
             Status = x.aer.Status.ToString(),
             SourceType = x.aer.SourceType.ToString(),
             x.aer.ExitCode,
@@ -870,6 +973,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
+                "clientname" or "clientid" => x.ClientName,
+                "sitename" or "siteid" => x.SiteName,
+                "agenthostname" or "agentid" => x.AgentHostname,
                 "sourcetype" => x.SourceType,
                 "exitcode" => x.ExitCode?.ToString() ?? "N/A",
                 _ => x.Status
@@ -882,27 +988,46 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
 
     private async Task<List<AggRow>> ProjectMonitoringEventsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
     {
-        var q = db.AgentMonitoringEvents.AsNoTracking().AsQueryable();
+        var q = from ev in db.AgentMonitoringEvents.AsNoTracking()
+                join c in db.Clients.AsNoTracking() on ev.ClientId equals c.Id into cj
+                from c in cj.DefaultIfEmpty()
+                join s in db.Sites.AsNoTracking() on ev.SiteId equals s.Id into sj
+                from s in sj.DefaultIfEmpty()
+                join a in db.Agents.AsNoTracking() on ev.AgentId equals a.Id into aj
+                from a in aj.DefaultIfEmpty()
+                select new
+                {
+                    ev,
+                    ClientName = c != null ? c.Name : null,
+                    SiteName = s != null ? s.Name : null,
+                    AgentHostname = a != null ? (a.DisplayName ?? a.Hostname) : null
+                };
 
-        if (clientId.HasValue) q = q.Where(x => x.ClientId == clientId.Value);
-        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.ClientId));
-        if (siteId.HasValue) q = q.Where(x => x.SiteId == siteId.Value);
-        if (from.HasValue) q = q.Where(x => x.OccurredAt >= from.Value);
-        if (to.HasValue) q = q.Where(x => x.OccurredAt <= to.Value);
+        if (clientId.HasValue) q = q.Where(x => x.ev.ClientId == clientId.Value);
+        else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.ev.ClientId));
+        if (siteId.HasValue) q = q.Where(x => x.ev.SiteId == siteId.Value);
+        if (from.HasValue) q = q.Where(x => x.ev.OccurredAt >= from.Value);
+        if (to.HasValue) q = q.Where(x => x.ev.OccurredAt <= to.Value);
 
         var items = await q.Select(x => new
         {
-            x.Id,
-            Severity = x.Severity.ToString(),
-            Source = x.Source.ToString(),
-            x.AlertCode,
-            x.MetricValue,
-            x.OccurredAt
+            x.ev.Id,
+            x.ClientName,
+            x.SiteName,
+            x.AgentHostname,
+            Severity = x.ev.Severity.ToString(),
+            Source = x.ev.Source.ToString(),
+            x.ev.AlertCode,
+            x.ev.MetricValue,
+            x.ev.OccurredAt
         }).ToListAsync(ct);
 
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
+                "clientname" or "clientid" => x.ClientName ?? "Sem cliente",
+                "sitename" or "siteid" => x.SiteName ?? "Sem site",
+                "agenthostname" or "agentid" => x.AgentHostname ?? "Sem agente",
                 "source" => x.Source,
                 "alertcode" => x.AlertCode ?? "N/A",
                 _ => x.Severity
@@ -920,7 +1045,17 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
                 from a in aj.DefaultIfEmpty()
                 join s in db.Sites.AsNoTracking() on (a != null ? a.SiteId : (Guid?)null) equals s.Id into sj
                 from s in sj.DefaultIfEmpty()
-                select new { ex, ClientId = s != null ? (Guid?)s.ClientId : null, SiteId = s != null ? (Guid?)s.Id : null };
+                join c in db.Clients.AsNoTracking() on (s != null ? s.ClientId : (Guid?)null) equals c.Id into cj
+                from c in cj.DefaultIfEmpty()
+                select new
+                {
+                    ex,
+                    ClientId = s != null ? (Guid?)s.ClientId : null,
+                    ClientName = c != null ? c.Name : null,
+                    SiteId = s != null ? (Guid?)s.Id : null,
+                    SiteName = s != null ? s.Name : null,
+                    AgentHostname = a != null ? (a.DisplayName ?? a.Hostname) : null
+                };
 
         if (clientId.HasValue) q = q.Where(x => x.ClientId == clientId.Value);
         else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => x.ClientId != null && allowedClients.Contains(x.ClientId.Value));
@@ -931,6 +1066,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         var items = await q.Select(x => new
         {
             x.ex.Id,
+            x.ClientName,
+            x.SiteName,
+            x.AgentHostname,
             Decision = x.ex.Decision.ToString(),
             x.ex.DedupHit,
             x.ex.EvaluatedAt
@@ -939,6 +1077,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
+                "clientname" or "clientid" => x.ClientName ?? "Sem cliente",
+                "sitename" or "siteid" => x.SiteName ?? "Sem site",
+                "agenthostname" or "agentid" => x.AgentHostname ?? "Sem agente",
                 "deduphit" => x.DedupHit ? "Deduplicado" : "Avaliado",
                 _ => x.Decision
             },
@@ -952,7 +1093,20 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
     {
         var q = from msg in db.AiChatMessages.AsNoTracking()
                 join s in db.AiChatSessions.AsNoTracking().Where(x => x.DeletedAt == null) on msg.SessionId equals s.Id
-                select new { msg, s };
+                join c in db.Clients.AsNoTracking() on s.ClientId equals c.Id into cj
+                from c in cj.DefaultIfEmpty()
+                join st in db.Sites.AsNoTracking() on s.SiteId equals st.Id into stj
+                from st in stj.DefaultIfEmpty()
+                join ag in db.Agents.AsNoTracking() on s.AgentId equals ag.Id into agj
+                from ag in agj.DefaultIfEmpty()
+                select new
+                {
+                    msg,
+                    s,
+                    ClientName = c != null ? c.Name : null,
+                    SiteName = st != null ? st.Name : null,
+                    AgentHostname = ag != null ? (ag.DisplayName ?? ag.Hostname) : null
+                };
 
         if (clientId.HasValue) q = q.Where(x => x.s.ClientId == clientId.Value);
         else if (!scope.IsGlobal && allowedClients.Count > 0) q = q.Where(x => allowedClients.Contains(x.s.ClientId));
@@ -963,6 +1117,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         var items = await q.Select(x => new
         {
             x.msg.Id,
+            x.ClientName,
+            x.SiteName,
+            x.AgentHostname,
             x.msg.ModelVersion,
             x.msg.Role,
             x.msg.TokensUsed,
@@ -973,6 +1130,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
+                "clientname" or "clientid" => x.ClientName ?? "Sem cliente",
+                "sitename" or "siteid" => x.SiteName ?? "Sem site",
+                "agenthostname" or "agentid" => x.AgentHostname ?? "Sem agente",
                 "role" => x.Role ?? "unknown",
                 _ => x.ModelVersion ?? "default"
             },
@@ -991,7 +1151,14 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         var q = from snap in db.TechnicianMetricsSnapshots.AsNoTracking()
                 join u in db.Users.AsNoTracking() on snap.UserId equals u.Id into uj
                 from u in uj.DefaultIfEmpty()
-                select new { snap, UserName = u != null ? (u.FullName ?? u.Login) : snap.UserId.ToString() };
+                join c in db.Clients.AsNoTracking() on snap.ClientId equals c.Id into cj
+                from c in cj.DefaultIfEmpty()
+                select new
+                {
+                    snap,
+                    UserName = u != null ? (u.FullName ?? u.Login) : snap.UserId.ToString(),
+                    ClientName = c != null ? c.Name : "Global"
+                };
 
         if (clientId.HasValue) q = q.Where(x => x.snap.ClientId == clientId.Value);
         else if (scope.IsGlobal) q = q.Where(x => x.snap.ClientId == null);
@@ -1004,6 +1171,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         {
             x.snap.Id,
             x.UserName,
+            x.ClientName,
             x.snap.WindowDays,
             x.snap.AssignedTotal,
             x.snap.ResolvedTotal,
@@ -1014,6 +1182,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
+                "clientname" or "clientid" => x.ClientName,
                 "windowdays" => $"{x.WindowDays}d",
                 _ => x.UserName
             },
@@ -1057,6 +1226,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             return new ReportExploreAggregationResult
             {
                 WidgetId = widgetId,
+                Title = string.IsNullOrWhiteSpace(widget.Title) ? null : widget.Title.Trim(),
                 Type = widget.Type,
                 AggregationMode = "sample",
                 ScalarValue = scalar.HasValue ? Math.Round(scalar.Value, 2) : null,
@@ -1093,6 +1263,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         return new ReportExploreAggregationResult
         {
             WidgetId = widgetId,
+            Title = string.IsNullOrWhiteSpace(widget.Title) ? null : widget.Title.Trim(),
             Type = widget.Type,
             AggregationMode = "sample",
             Count = sampleRows.Count,

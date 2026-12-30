@@ -646,6 +646,8 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
         5. Use apenas datasetTypes e campos exatos dos schemas fornecidos.
         6. Escreva "explanation", "changeSummary" e títulos em Português do Brasil (PT-BR), concisos e sem HTML.
         7. MODO REFINAMENTO INCREMENTAL: Quando "Layout atual" e/ou "Widgets atuais" forem fornecidos e o modo não for "replace", preserve as fontes, joins, filtros e widgets existentes que o usuário NÃO pediu para remover ou alterar. Aplique apenas os ajustes pedidos e liste cada mudança objetivamente em "changeSummary".
+        8. NOMES LEGÍVEIS: Para `groupField`/`groupBy`, colunas visíveis de tabela e rótulos de gráficos, SEMPRE prefira campos legíveis (`siteName`, `clientName`, `agentHostname`, `departmentName`, `workflowStateName`, `assignedToUserName`, `userName`) em vez de campos UUID (`*Id`). Use `*Id` apenas em `joinKey`, agregações `count_distinct` ou filtros.
+        9. KPIS SEGMENTADOS: Quando criar KPIs específicos (ex.: "Agentes Online", "Agentes Offline", "Patches Pendentes", "SLA Violado"), preencha o campo `filters` no widget correspondente (ex.: `"filters": {"status": "Online"}`) para que cada KPI exiba seu próprio número e não o total geral repetido.
 
         Formato JSON esperado:
         {
@@ -985,7 +987,16 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
         var widgets = validation.Widgets.Select((w, idx) => new ReportExploreWidgetSpec
         {
             Id = w.Id,
-            Type = w.Type == "doughnut" ? "donut" : w.Type,
+            Type = w.Type switch
+            {
+                "doughnut" => "donut",
+                "horizontalbar" => "bar",
+                "bargauge" => "barGauge",
+                "stackedbar" => "stackedBar",
+                "timeseries" => "timeSeries",
+                "statusmatrix" => "statusMatrix",
+                _ => w.Type
+            },
             Title = w.Title,
             DatasetType = (ReportDatasetType)primaryType,
             GroupBy = w.GroupField ?? suggestedGroupBy,
@@ -998,7 +1009,10 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
                 _ => w.Aggregate.ToLowerInvariant()
             },
             ColSpan = w.ColSpan,
-            Order = idx
+            Order = idx,
+            Filters = w.Filters is { Count: > 0 }
+                ? new Dictionary<string, object?>(w.Filters, StringComparer.OrdinalIgnoreCase)
+                : null
         }).ToList();
 
         return new ReportExplorerAiProposal

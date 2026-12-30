@@ -33,7 +33,7 @@ public static class OutputCacheServiceCollectionExtensions
             options.AddBasePolicy(builder => builder
                 .Expire(TimeSpan.FromSeconds(15))
                 .SetVaryByHost(true)
-                .SetVaryByHeader("Authorization", "Cookie", "X-Api-Key", "X-Api-Secret", "X-Client-User-Token")
+                .SetVaryByHeader("Authorization", "Cookie", "X-Api-Key", "X-Api-Secret", "X-Client-User-Token", "X-Display-Token")
                 .VaryByValue(ctx => new KeyValuePair<string, string>("auth_identity", ResolveAuthIdentityKey(ctx)))
                 .AddPolicy<BaseAuthSafetyOutputCachePolicy>());
 
@@ -115,6 +115,7 @@ public static class OutputCacheServiceCollectionExtensions
         var cuid = ctx.Items["ClientUserId"] is Guid cu ? cu.ToString("N") : string.Empty;
         var cucid = ctx.Items["ClientUserClientId"] is Guid cuc ? cuc.ToString("N") : string.Empty;
         var cuam = ctx.Items["ClientUserAuthMethod"] as string ?? string.Empty;
+        var did = ctx.Items["DisplayDeviceId"] is Guid d ? d.ToString("N") : string.Empty;
         var claimsSub = ctx.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? ctx.User?.FindFirst("sub")?.Value
             ?? string.Empty;
@@ -129,6 +130,7 @@ public static class OutputCacheServiceCollectionExtensions
             && string.IsNullOrEmpty(cuid)
             && string.IsNullOrEmpty(cucid)
             && string.IsNullOrEmpty(cuam)
+            && string.IsNullOrEmpty(did)
             && string.IsNullOrEmpty(claimsSub)
             && isUserAuth == "0")
         {

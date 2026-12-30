@@ -49,7 +49,7 @@ public sealed class ReportExplorerHtmlComposer
             if (sampleRows is { Count: > 0 })
             {
                 var nonEmpty = sampleRows
-                    .Select(r => r.TryGetValue(col.Field, out var v) ? v?.ToString()?.Trim() : null)
+                    .Select(r => rawField.Length > 0 && r.TryGetValue(rawField, out var v) ? v?.ToString()?.Trim() : null)
                     .Where(s => !string.IsNullOrWhiteSpace(s))
                     .Take(5)
                     .ToList();
@@ -67,7 +67,7 @@ public sealed class ReportExplorerHtmlComposer
         if (sampleRows is { Count: > 0 })
         {
             var nonEmpty = sampleRows
-                .Select(r => r.TryGetValue(col.Field, out var v) ? v?.ToString()?.Trim() : null)
+                .Select(r => rawField.Length > 0 && r.TryGetValue(rawField, out var v) ? v?.ToString()?.Trim() : null)
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .Take(5)
                 .ToList();

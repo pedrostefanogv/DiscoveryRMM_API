@@ -90,6 +90,44 @@ public static class RateLimitingServiceCollectionExtensions
                     });
             });
 
+            options.AddPolicy("DisplaysPairStart", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: $"displays-pair-start:ip:{ResolveClientIp(httpContext)}",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 10,
+                        Window = TimeSpan.FromSeconds(60),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    }));
+
+            options.AddPolicy("DisplaysPairPoll", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: $"displays-pair-poll:ip:{ResolveClientIp(httpContext)}",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 30,
+                        Window = TimeSpan.FromSeconds(60),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    }));
+
+            options.AddPolicy("DisplaysMe", httpContext =>
+            {
+                var displayKey = httpContext.Items["DisplayDeviceId"] is Guid did
+                    ? $"displays-me:dev:{did:N}"
+                    : $"displays-me:ip:{ResolveClientIp(httpContext)}";
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: displayKey,
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 60,
+                        Window = TimeSpan.FromSeconds(60),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    });
+            });
+
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
             {
                 var ip = ResolveClientIp(httpContext);

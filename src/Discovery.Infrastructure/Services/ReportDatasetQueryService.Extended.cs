@@ -23,9 +23,11 @@ public partial class ReportDatasetQueryService
             join t in _db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null) on w.TicketId equals t.Id
             join c in _db.Clients.AsNoTracking() on t.ClientId equals c.Id into clientJoin
             from c in clientJoin.DefaultIfEmpty()
+            join st in _db.Sites.AsNoTracking() on t.SiteId equals st.Id into siteJoin
+            from st in siteJoin.DefaultIfEmpty()
             join u in _db.Users.AsNoTracking() on w.UserId equals u.Id into userJoin
             from u in userJoin.DefaultIfEmpty()
-            select new { w, t, c, u };
+            select new { w, t, c, st, u };
 
         if (clientId.HasValue) query = query.Where(x => x.t.ClientId == clientId.Value);
         if (siteId.HasValue) query = query.Where(x => x.t.SiteId == siteId.Value);
@@ -50,6 +52,7 @@ public partial class ReportDatasetQueryService
                 ["clientId"] = x.t.ClientId,
                 ["clientName"] = x.c != null ? x.c.Name : string.Empty,
                 ["siteId"] = x.t.SiteId,
+                ["siteName"] = x.st != null ? x.st.Name : null,
                 ["userId"] = x.w.UserId,
                 ["userName"] = x.u != null ? (!string.IsNullOrWhiteSpace(x.u.FullName) ? x.u.FullName : x.u.Login) : x.w.UserId.ToString(),
                 ["minutes"] = x.w.Minutes,
@@ -62,7 +65,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "ticketId", "ticketTitle", "clientId", "clientName", "siteId", "userId", "userName", "minutes", "description", "isBillable", "workDate", "createdAt"],
+            Columns = ["id", "ticketId", "ticketTitle", "clientId", "clientName", "siteId", "siteName", "userId", "userName", "minutes", "description", "isBillable", "workDate", "createdAt"],
             Rows = rows
         };
     }
@@ -82,7 +85,13 @@ public partial class ReportDatasetQueryService
         var query =
             from m in _db.AiChatMessages.AsNoTracking()
             join s in _db.AiChatSessions.AsNoTracking().Where(x => x.DeletedAt == null) on m.SessionId equals s.Id
-            select new { m, s };
+            join c in _db.Clients.AsNoTracking() on s.ClientId equals c.Id into cliJoin
+            from c in cliJoin.DefaultIfEmpty()
+            join st in _db.Sites.AsNoTracking() on s.SiteId equals st.Id into stJoin
+            from st in stJoin.DefaultIfEmpty()
+            join ag in _db.Agents.AsNoTracking() on s.AgentId equals ag.Id into agJoin
+            from ag in agJoin.DefaultIfEmpty()
+            select new { m, s, c, st, ag };
 
         if (clientId.HasValue) query = query.Where(x => x.s.ClientId == clientId.Value);
         if (siteId.HasValue) query = query.Where(x => x.s.SiteId == siteId.Value);
@@ -105,8 +114,11 @@ public partial class ReportDatasetQueryService
                 ["id"] = x.m.Id,
                 ["sessionId"] = x.m.SessionId,
                 ["clientId"] = x.s.ClientId,
+                ["clientName"] = x.c != null ? x.c.Name : null,
                 ["siteId"] = x.s.SiteId,
+                ["siteName"] = x.st != null ? x.st.Name : null,
                 ["agentId"] = x.s.AgentId,
+                ["agentHostname"] = x.ag != null ? (x.ag.DisplayName ?? x.ag.Hostname) : null,
                 ["role"] = x.m.Role,
                 ["modelVersion"] = x.m.ModelVersion,
                 ["tokensUsed"] = x.m.TokensUsed,
@@ -119,7 +131,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "sessionId", "clientId", "siteId", "agentId", "role", "modelVersion", "tokensUsed", "latencyMs", "toolName", "feedbackScore", "createdAt"],
+            Columns = ["id", "sessionId", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "role", "modelVersion", "tokensUsed", "latencyMs", "toolName", "feedbackScore", "createdAt"],
             Rows = rows
         };
     }
@@ -135,7 +147,7 @@ public partial class ReportDatasetQueryService
 
         var columns = new[]
         {
-            "id", "userId", "clientId", "userName", "windowDays", "computedAt",
+            "id", "userId", "clientId", "clientName", "userName", "windowDays", "computedAt",
             "assignedTotal", "resolvedTotal", "openNow", "avgFirstResponseMinutes",
             "avgResolutionMinutes", "p90ResolutionMinutes", "slaBreachRate",
             "reopenRate", "csatAverage", "csatRatedCount", "difficultyAverage"
@@ -145,7 +157,9 @@ public partial class ReportDatasetQueryService
             from m in _db.TechnicianMetricsSnapshots.AsNoTracking()
             join u in _db.Users.AsNoTracking() on m.UserId equals u.Id into userJoin
             from u in userJoin.DefaultIfEmpty()
-            select new { m, u };
+            join c in _db.Clients.AsNoTracking() on m.ClientId equals c.Id into cliJoin
+            from c in cliJoin.DefaultIfEmpty()
+            select new { m, u, c };
 
         if (userId.HasValue) query = query.Where(x => x.m.UserId == userId.Value);
         if (windowDays.HasValue) query = query.Where(x => x.m.WindowDays == windowDays.Value);
@@ -171,6 +185,7 @@ public partial class ReportDatasetQueryService
                 ["id"] = x.m.Id,
                 ["userId"] = x.m.UserId,
                 ["clientId"] = x.m.ClientId,
+                ["clientName"] = x.c != null ? x.c.Name : "Global",
                 ["userName"] = x.u != null ? (!string.IsNullOrWhiteSpace(x.u.FullName) ? x.u.FullName : x.u.Login) : x.m.UserId.ToString(),
                 ["windowDays"] = x.m.WindowDays,
                 ["computedAt"] = x.m.ComputedAt,
@@ -292,9 +307,15 @@ public partial class ReportDatasetQueryService
             from t in _db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null && x.Rating != null)
             join c in _db.Clients.AsNoTracking() on t.ClientId equals c.Id into clientJoin
             from c in clientJoin.DefaultIfEmpty()
+            join st in _db.Sites.AsNoTracking() on t.SiteId equals st.Id into siteJoin
+            from st in siteJoin.DefaultIfEmpty()
+            join ag in _db.Agents.AsNoTracking() on t.AgentId equals ag.Id into agentJoin
+            from ag in agentJoin.DefaultIfEmpty()
+            join dep in _db.Departments.AsNoTracking() on t.DepartmentId equals dep.Id into depJoin
+            from dep in depJoin.DefaultIfEmpty()
             join u in _db.Users.AsNoTracking() on t.AssignedToUserId equals u.Id into userJoin
             from u in userJoin.DefaultIfEmpty()
-            select new { t, c, u };
+            select new { t, c, st, ag, dep, u };
 
         if (clientId.HasValue) query = query.Where(x => x.t.ClientId == clientId.Value);
         if (siteId.HasValue) query = query.Where(x => x.t.SiteId == siteId.Value);
@@ -319,8 +340,11 @@ public partial class ReportDatasetQueryService
                 ["clientId"] = x.t.ClientId,
                 ["clientName"] = x.c != null ? x.c.Name : string.Empty,
                 ["siteId"] = x.t.SiteId,
+                ["siteName"] = x.st != null ? x.st.Name : null,
                 ["agentId"] = x.t.AgentId,
+                ["agentHostname"] = x.ag != null ? (x.ag.DisplayName ?? x.ag.Hostname) : null,
                 ["departmentId"] = x.t.DepartmentId,
+                ["departmentName"] = x.dep != null ? x.dep.Name : null,
                 ["assignedToUserId"] = x.t.AssignedToUserId,
                 ["assignedToUserName"] = x.u != null ? (!string.IsNullOrWhiteSpace(x.u.FullName) ? x.u.FullName : x.u.Login) : null,
                 ["title"] = x.t.Title,
@@ -336,7 +360,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "ticketId", "clientId", "clientName", "siteId", "agentId", "departmentId", "assignedToUserId", "assignedToUserName", "title", "priority", "rating", "ratingFeedback", "ratedBy", "ratedAt", "createdAt", "closedAt"],
+            Columns = ["id", "ticketId", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "departmentId", "departmentName", "assignedToUserId", "assignedToUserName", "title", "priority", "rating", "ratingFeedback", "ratedBy", "ratedAt", "createdAt", "closedAt"],
             Rows = rows
         };
     }
@@ -597,14 +621,15 @@ public partial class ReportDatasetQueryService
                 ClientId = st != null ? (Guid?)st.ClientId : null,
                 ClientName = cli != null ? cli.Name : null,
                 SiteId = st != null ? (Guid?)st.Id : null,
-                AgentHostname = ag != null ? ag.Hostname : null
+                SiteName = st != null ? st.Name : null,
+                AgentHostname = ag != null ? (ag.DisplayName ?? ag.Hostname) : null
             };
 
         if (clientId.HasValue) query = query.Where(x => x.ClientId == clientId.Value);
         if (siteId.HasValue) query = query.Where(x => x.SiteId == siteId.Value);
         if (agentId.HasValue) query = query.Where(x => x.ex.AgentId == agentId.Value);
         if (ruleId.HasValue) query = query.Where(x => x.ex.RuleId == ruleId.Value);
-        string[] autoTicketColumns = ["id", "ruleId", "ruleName", "monitoringEventId", "clientId", "clientName", "siteId", "agentId", "agentHostname", "decision", "reason", "createdTicketId", "dedupKey", "dedupHit", "evaluatedAt"];
+        string[] autoTicketColumns = ["id", "ruleId", "ruleName", "monitoringEventId", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "decision", "reason", "createdTicketId", "dedupKey", "dedupHit", "evaluatedAt"];
         if (!string.IsNullOrWhiteSpace(decision))
         {
             if (Enum.TryParse<AutoTicketDecision>(decision.Trim(), ignoreCase: true, out var decisionEnum))
@@ -632,6 +657,7 @@ public partial class ReportDatasetQueryService
                 ["clientId"] = x.ClientId,
                 ["clientName"] = x.ClientName,
                 ["siteId"] = x.SiteId,
+                ["siteName"] = x.SiteName,
                 ["agentId"] = x.ex.AgentId,
                 ["agentHostname"] = x.AgentHostname,
                 ["decision"] = x.ex.Decision.ToString(),
@@ -645,7 +671,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "ruleId", "ruleName", "monitoringEventId", "clientId", "clientName", "siteId", "agentId", "agentHostname", "decision", "reason", "createdTicketId", "dedupKey", "dedupHit", "evaluatedAt"],
+            Columns = autoTicketColumns,
             Rows = rows
         };
     }
@@ -666,17 +692,19 @@ public partial class ReportDatasetQueryService
             join t in _db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null) on a.TicketId equals t.Id
             join c in _db.Clients.AsNoTracking() on t.ClientId equals c.Id into cliJoin
             from c in cliJoin.DefaultIfEmpty()
+            join st in _db.Sites.AsNoTracking() on t.SiteId equals st.Id into stJoin
+            from st in stJoin.DefaultIfEmpty()
             join au in _db.Users.AsNoTracking() on a.ApproverUserId equals au.Id into auJoin
             from au in auJoin.DefaultIfEmpty()
             join du in _db.Users.AsNoTracking() on a.DecidedByUserId equals du.Id into duJoin
             from du in duJoin.DefaultIfEmpty()
-            select new { a, t, c, au, du };
+            select new { a, t, c, st, au, du };
 
         if (clientId.HasValue) query = query.Where(x => x.t.ClientId == clientId.Value);
         if (siteId.HasValue) query = query.Where(x => x.t.SiteId == siteId.Value);
         if (ticketId.HasValue) query = query.Where(x => x.a.TicketId == ticketId.Value);
         if (approverUserId.HasValue) query = query.Where(x => x.a.ApproverUserId == approverUserId.Value);
-        string[] ticketApprovalColumns = ["id", "ticketId", "ticketTitle", "clientId", "clientName", "siteId", "title", "reason", "status", "requestedByUserId", "approverUserId", "approverUserName", "decidedByUserId", "decidedByUserName", "decisionComment", "pauseSla", "blockCloseUntilApproved", "createdAt", "decidedAt"];
+        string[] ticketApprovalColumns = ["id", "ticketId", "ticketTitle", "clientId", "clientName", "siteId", "siteName", "title", "reason", "status", "requestedByUserId", "approverUserId", "approverUserName", "decidedByUserId", "decidedByUserName", "decisionComment", "pauseSla", "blockCloseUntilApproved", "createdAt", "decidedAt"];
         if (!string.IsNullOrWhiteSpace(status))
         {
             if (Enum.TryParse<TicketApprovalStatus>(status.Trim(), ignoreCase: true, out var statusEnum))
@@ -702,6 +730,7 @@ public partial class ReportDatasetQueryService
                 ["clientId"] = x.t.ClientId,
                 ["clientName"] = x.c != null ? x.c.Name : string.Empty,
                 ["siteId"] = x.t.SiteId,
+                ["siteName"] = x.st != null ? x.st.Name : null,
                 ["title"] = x.a.Title,
                 ["reason"] = x.a.Reason,
                 ["status"] = x.a.Status.ToString(),
@@ -720,7 +749,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "ticketId", "ticketTitle", "clientId", "clientName", "siteId", "title", "reason", "status", "requestedByUserId", "approverUserId", "approverUserName", "decidedByUserId", "decidedByUserName", "decisionComment", "pauseSla", "blockCloseUntilApproved", "createdAt", "decidedAt"],
+            Columns = ticketApprovalColumns,
             Rows = rows
         };
     }

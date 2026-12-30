@@ -68,6 +68,7 @@ public sealed record ReportExploreAggregationBucket(
 public sealed record ReportExploreAggregationResult
 {
     public string WidgetId { get; init; } = string.Empty;
+    public string? Title { get; init; }
     public string Type { get; init; } = "kpi";
     /// <summary>"sql" quando agregado server-side no PostgreSQL; "sample" quando em fallback sobre a amostra.</summary>
     public string AggregationMode { get; init; } = "sql";

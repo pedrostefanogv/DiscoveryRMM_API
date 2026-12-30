@@ -49,5 +49,8 @@ public enum ResourceType
     SupportChat,
 
     // Configuração de SSO e usuários do Portal do Cliente (por cliente).
-    ClientPortalSso
+    ClientPortalSso,
+
+    // Painéis de Monitoramento / Wallboards em TVs com pareamento QR Code.
+    Displays
 }

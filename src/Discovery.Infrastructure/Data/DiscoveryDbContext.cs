@@ -65,6 +65,8 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<ReportExecution> ReportExecutions => Set<ReportExecution>();
     public DbSet<ReportSchedule> ReportSchedules => Set<ReportSchedule>();
     public DbSet<ReportExplorer> ReportExplorers => Set<ReportExplorer>();
+    public DbSet<DisplayDevice> DisplayDevices => Set<DisplayDevice>();
+    public DbSet<DisplayPairingCode> DisplayPairingCodes => Set<DisplayPairingCode>();
     public DbSet<AppNotification> AppNotifications => Set<AppNotification>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
 
@@ -295,6 +297,55 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
             entity.HasIndex(e => new { e.OwnerUserId, e.UpdatedAt }).HasDatabaseName("ix_report_explorers_owner_updated");
             entity.HasIndex(e => new { e.Visibility, e.UpdatedAt }).HasDatabaseName("ix_report_explorers_visibility_updated");
             entity.HasIndex(e => e.LinkedTemplateId).HasDatabaseName("ix_report_explorers_linked_template");
+        });
+
+        modelBuilder.Entity<DisplayDevice>(entity =>
+        {
+            entity.ToTable("display_devices");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasColumnName("id");
+            entity.Property(e => e.Name).HasColumnName("name").HasMaxLength(150).IsRequired();
+            entity.Property(e => e.LocationLabel).HasColumnName("location_label").HasMaxLength(150);
+            entity.Property(e => e.TokenHash).HasColumnName("token_hash").HasMaxLength(64).IsRequired();
+            entity.Property(e => e.TokenPrefix).HasColumnName("token_prefix").HasMaxLength(16).IsRequired();
+            entity.Property(e => e.Status).HasColumnName("status").HasMaxLength(16).IsRequired();
+            entity.Property(e => e.AuthorizedByUserId).HasColumnName("authorized_by_user_id");
+            entity.Property(e => e.AuthorizedScopeJson).HasColumnName("authorized_scope_json").HasColumnType("jsonb");
+            entity.Property(e => e.ClientId).HasColumnName("client_id");
+            entity.Property(e => e.SiteId).HasColumnName("site_id");
+            entity.Property(e => e.PrimaryExplorerId).HasColumnName("primary_explorer_id");
+            entity.Property(e => e.PlaylistJson).HasColumnName("playlist_json").HasColumnType("jsonb");
+            entity.Property(e => e.RefreshIntervalSeconds).HasColumnName("refresh_interval_seconds");
+            entity.Property(e => e.Theme).HasColumnName("theme").HasMaxLength(24);
+            entity.Property(e => e.MaskSensitiveFields).HasColumnName("mask_sensitive_fields");
+            entity.Property(e => e.ConfigVersion).HasColumnName("config_version");
+            entity.Property(e => e.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamptz");
+            entity.Property(e => e.LastSeenAt).HasColumnName("last_seen_at").HasColumnType("timestamptz");
+            entity.Property(e => e.LastIp).HasColumnName("last_ip").HasMaxLength(64);
+            entity.Property(e => e.UserAgent).HasColumnName("user_agent").HasMaxLength(300);
+            entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+            entity.Property(e => e.RevokedAt).HasColumnName("revoked_at").HasColumnType("timestamptz");
+            entity.Property(e => e.RevokedByUserId).HasColumnName("revoked_by_user_id");
+            entity.HasIndex(e => e.TokenHash).IsUnique().HasDatabaseName("ux_display_devices_token_hash");
+        });
+
+        modelBuilder.Entity<DisplayPairingCode>(entity =>
+        {
+            entity.ToTable("display_pairing_codes");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasColumnName("id");
+            entity.Property(e => e.UserCode).HasColumnName("user_code").HasMaxLength(16).IsRequired();
+            entity.Property(e => e.DeviceSecretHash).HasColumnName("device_secret_hash").HasMaxLength(64).IsRequired();
+            entity.Property(e => e.Status).HasColumnName("status").HasMaxLength(16).IsRequired();
+            entity.Property(e => e.FailedAttempts).HasColumnName("failed_attempts");
+            entity.Property(e => e.DisplayDeviceId).HasColumnName("display_device_id");
+            entity.Property(e => e.ApprovedByUserId).HasColumnName("approved_by_user_id");
+            entity.Property(e => e.ApprovedAt).HasColumnName("approved_at").HasColumnType("timestamptz");
+            entity.Property(e => e.ClientIp).HasColumnName("client_ip").HasMaxLength(64);
+            entity.Property(e => e.UserAgent).HasColumnName("user_agent").HasMaxLength(300);
+            entity.Property(e => e.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamptz");
+            entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         });
 
         modelBuilder.Entity<EmailOutboxMessage>(b =>

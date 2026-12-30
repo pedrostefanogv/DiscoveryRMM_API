@@ -192,9 +192,28 @@ public partial class ReportDatasetQueryService
 
         var rowsRaw = await query.Take(limit).ToListAsync(cancellationToken);
 
+        var evClientIds = rowsRaw.Select(x => x.ClientId).Distinct().ToList();
+        var evSiteIds = rowsRaw.Where(x => x.SiteId.HasValue).Select(x => x.SiteId!.Value).Distinct().ToList();
+        var evAgentIds = rowsRaw.Select(x => x.AgentId).Distinct().ToList();
+        var evClients = evClientIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Clients.AsNoTracking().Where(c => evClientIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name, cancellationToken);
+        var evSites = evSiteIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Sites.AsNoTracking().Where(s => evSiteIds.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, cancellationToken);
+        var evAgents = evAgentIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Agents.AsNoTracking().Where(a => evAgentIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.DisplayName ?? a.Hostname, cancellationToken);
+
         var rows = rowsRaw.Select(x => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
         {
-            ["id"] = x.Id, ["clientId"] = x.ClientId, ["siteId"] = x.SiteId, ["agentId"] = x.AgentId,
+            ["id"] = x.Id,
+            ["clientId"] = x.ClientId,
+            ["clientName"] = evClients.TryGetValue(x.ClientId, out var cn) ? cn : null,
+            ["siteId"] = x.SiteId,
+            ["siteName"] = x.SiteId.HasValue && evSites.TryGetValue(x.SiteId.Value, out var sn) ? sn : null,
+            ["agentId"] = x.AgentId,
+            ["agentHostname"] = evAgents.TryGetValue(x.AgentId, out var an) ? an : null,
             ["alertCode"] = x.AlertCode, ["severity"] = x.Severity.ToString(), ["title"] = x.Title,
             ["message"] = x.Message, ["metricKey"] = x.MetricKey, ["metricValue"] = x.MetricValue,
             ["source"] = x.Source.ToString(), ["correlationId"] = x.CorrelationId,
@@ -203,7 +222,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "clientId", "siteId", "agentId", "alertCode", "severity", "title", "message", "metricKey", "metricValue", "source", "correlationId", "occurredAt", "createdAt"],
+            Columns = ["id", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "alertCode", "severity", "title", "message", "metricKey", "metricValue", "source", "correlationId", "occurredAt", "createdAt"],
             Rows = rows
         };
     }
@@ -375,12 +394,20 @@ public partial class ReportDatasetQueryService
         var rowsRaw = await query.Take(limit).ToListAsync(cancellationToken);
 
         var agentIds = rowsRaw.Select(x => x.AgentId).Distinct().ToList();
+        var p2pClientIds = rowsRaw.Select(x => x.ClientId).Distinct().ToList();
+        var p2pSiteIds = rowsRaw.Select(x => x.SiteId).Distinct().ToList();
         var hostnamesByAgentId = agentIds.Count == 0
             ? new Dictionary<Guid, string>()
             : await _db.Agents.AsNoTracking()
                 .Where(a => agentIds.Contains(a.Id))
-                .Select(a => new { a.Id, a.Hostname })
-                .ToDictionaryAsync(a => a.Id, a => a.Hostname, cancellationToken);
+                .Select(a => new { a.Id, Name = a.DisplayName ?? a.Hostname })
+                .ToDictionaryAsync(a => a.Id, a => a.Name, cancellationToken);
+        var p2pClientNames = p2pClientIds.Count == 0 || _db.Model.FindEntityType(typeof(Client)) is null
+            ? new Dictionary<Guid, string>()
+            : await _db.Clients.AsNoTracking().Where(c => p2pClientIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name, cancellationToken);
+        var p2pSiteNames = p2pSiteIds.Count == 0 || _db.Model.FindEntityType(typeof(Site)) is null
+            ? new Dictionary<Guid, string>()
+            : await _db.Sites.AsNoTracking().Where(s => p2pSiteIds.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, cancellationToken);
 
         // Os contadores do agent são CUMULATIVOS e zeram quando ele reinicia. Expor
         // o valor cru fazia qualquer agregação do relatório (SUM/AVG) somar o
@@ -395,8 +422,13 @@ public partial class ReportDatasetQueryService
             hostnamesByAgentId.TryGetValue(x.AgentId, out var hostname);
             return (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
             {
-                ["id"] = x.Id, ["agentId"] = x.AgentId, ["agentHostname"] = hostname ?? x.AgentId.ToString(),
-                ["siteId"] = x.SiteId, ["clientId"] = x.ClientId,
+                ["id"] = x.Id,
+                ["clientId"] = x.ClientId,
+                ["clientName"] = p2pClientNames.TryGetValue(x.ClientId, out var cn) ? cn : null,
+                ["siteId"] = x.SiteId,
+                ["siteName"] = p2pSiteNames.TryGetValue(x.SiteId, out var sn) ? sn : null,
+                ["agentId"] = x.AgentId,
+                ["agentHostname"] = hostname ?? x.AgentId.ToString(),
                 ["collectedAt"] = x.CollectedAt, ["receivedAt"] = x.ReceivedAt,
                 ["publishedArtifacts"] = x.PublishedArtifacts,
                 ["replicationsStarted"] = delta.Started,
@@ -419,7 +451,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "agentId", "agentHostname", "siteId", "clientId", "collectedAt", "receivedAt", "publishedArtifacts",
+            Columns = ["id", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "collectedAt", "receivedAt", "publishedArtifacts",
                 "replicationsStarted", "replicationsSucceeded", "replicationsFailed", "bytesServed", "bytesDownloaded",
                 "replicationsStartedCumulative", "replicationsSucceededCumulative", "replicationsFailedCumulative",
                 "bytesServedCumulative", "bytesDownloadedCumulative", "activeReplications",

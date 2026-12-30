@@ -164,6 +164,7 @@ builder.Services.AddScoped<IReportExplorerService, ReportExplorerService>();
 builder.Services.AddSingleton<ReportExplorerHtmlComposer>();
 builder.Services.AddSingleton<ReportExplorerAiPlanValidator>();
 builder.Services.AddScoped<IReportExplorerAiService, ReportExplorerAiService>();
+builder.Services.AddScoped<WallboardService>();
 
 // Remote access (acesso remoto nativo)
 builder.Services.AddScoped<IRemoteSessionManager, RemoteSessionManager>();
@@ -701,6 +702,7 @@ if (builder.Configuration.GetValue<bool?>("AgentMtls:StrictMode") ?? false)
 app.UseApiTokenAuth();
 app.UseUserAuth();
 app.UseClientPortalAuth();
+app.UseDisplayTokenAuth();
 
 // OutputCache deve rodar após CORS, SecurityHeaders e todos os middlewares de auth
 // para nunca servir respostas em cache sem headers ou vazar/bypassear autenticação.

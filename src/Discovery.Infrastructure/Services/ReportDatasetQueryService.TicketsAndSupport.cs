@@ -50,8 +50,50 @@ public partial class ReportDatasetQueryService
                 : query.OrderBy(x => x.CreatedAt)
         };
 
-        var rowsRaw = await orderedQuery
-            .Take(limit)
+        var rowsRaw = await (
+            from t in orderedQuery.Take(limit)
+            join c in _db.Clients.AsNoTracking() on t.ClientId equals c.Id into cj
+            from c in cj.DefaultIfEmpty()
+            join s in _db.Sites.AsNoTracking() on t.SiteId equals s.Id into sj
+            from s in sj.DefaultIfEmpty()
+            join a in _db.Agents.AsNoTracking() on t.AgentId equals a.Id into aj
+            from a in aj.DefaultIfEmpty()
+            join d in _db.Departments.AsNoTracking() on t.DepartmentId equals d.Id into dj
+            from d in dj.DefaultIfEmpty()
+            join ws in _db.WorkflowStates.AsNoTracking() on t.WorkflowStateId equals ws.Id into wsj
+            from ws in wsj.DefaultIfEmpty()
+            join u in _db.Users.AsNoTracking() on t.AssignedToUserId equals u.Id into uj
+            from u in uj.DefaultIfEmpty()
+            select new
+            {
+                t.Id,
+                t.ClientId,
+                ClientName = c != null ? c.Name : null,
+                t.SiteId,
+                SiteName = s != null ? s.Name : null,
+                t.AgentId,
+                AgentHostname = a != null ? (a.DisplayName ?? a.Hostname) : null,
+                t.DepartmentId,
+                DepartmentName = d != null ? d.Name : null,
+                t.Category,
+                t.AssignedToUserId,
+                AssignedToUserName = u != null ? (!string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login) : null,
+                t.Title,
+                t.Priority,
+                t.WorkflowStateId,
+                WorkflowStateName = ws != null ? ws.Name : null,
+                t.SlaExpiresAt,
+                t.SlaFirstResponseExpiresAt,
+                t.FirstRespondedAt,
+                t.SlaPausedSeconds,
+                t.SlaBreached,
+                t.Rating,
+                t.RatedAt,
+                t.CreatedAt,
+                t.ClosedAt,
+                t.TemplateId,
+                t.TemplateName
+            })
             .ToListAsync(cancellationToken);
 
         var nowUtc = DateTime.UtcNow;
@@ -61,14 +103,20 @@ public partial class ReportDatasetQueryService
             {
                 ["id"] = x.Id,
                 ["clientId"] = x.ClientId,
+                ["clientName"] = x.ClientName,
                 ["siteId"] = x.SiteId,
+                ["siteName"] = x.SiteName,
                 ["agentId"] = x.AgentId,
+                ["agentHostname"] = x.AgentHostname,
                 ["departmentId"] = x.DepartmentId,
+                ["departmentName"] = x.DepartmentName,
                 ["category"] = x.Category,
                 ["assignedToUserId"] = x.AssignedToUserId,
+                ["assignedToUserName"] = x.AssignedToUserName,
                 ["title"] = x.Title,
                 ["priority"] = x.Priority.ToString(),
                 ["workflowStateId"] = x.WorkflowStateId,
+                ["workflowStateName"] = x.WorkflowStateName,
                 ["slaExpiresAt"] = x.SlaExpiresAt,
                 ["slaFirstResponseExpiresAt"] = x.SlaFirstResponseExpiresAt,
                 ["firstRespondedAt"] = x.FirstRespondedAt,
@@ -86,7 +134,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "clientId", "siteId", "agentId", "departmentId", "category", "assignedToUserId", "title", "priority", "workflowStateId", "slaExpiresAt", "slaFirstResponseExpiresAt", "firstRespondedAt", "slaPausedSeconds", "slaBreached", "rating", "ratedAt", "agingBucket", "createdAt", "closedAt", "templateId", "templateName"],
+            Columns = ["id", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "departmentId", "departmentName", "category", "assignedToUserId", "assignedToUserName", "title", "priority", "workflowStateId", "workflowStateName", "slaExpiresAt", "slaFirstResponseExpiresAt", "firstRespondedAt", "slaPausedSeconds", "slaBreached", "rating", "ratedAt", "agingBucket", "createdAt", "closedAt", "templateId", "templateName"],
             Rows = rows
         };
     }
