@@ -307,12 +307,15 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
             _lastWarnedServerIdMismatch = liveServerId;
             _logger.LogWarning(
                 "NATS auth callout: Nats:ServerPublicKey ({Configured}) difere do server_id ativo ({LiveServerId}) na conexao local autenticada. " +
-                "Aceitando o server_id ativo automaticamente para evitar queda dos agentes apos restart/reboot do nats-server.",
+                "Usando apenas o server_id ativo para evitar manter chave obsoleta na trust list apos restart/reboot do nats-server.",
                 configured,
                 liveServerId);
         }
 
-        return $"{configured},{liveServerId}";
+        // Em single-node loopback, ancora estritamente no server_id ativo (sem manter a chave obsoleta).
+        return IsLoopbackNatsUrl(_configuration["Nats:Url"])
+            ? liveServerId
+            : $"{configured},{liveServerId}";
     }
 
     internal static bool IsLoopbackNatsUrl(string? url)
