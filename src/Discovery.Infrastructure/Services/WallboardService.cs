@@ -976,6 +976,12 @@ public sealed partial class WallboardService(
                         options[key] = strVal;
                 }
 
+                foreach (var boolKey in new[] { "showValues", "showPercentages" })
+                {
+                    if (el.TryGetProperty(boolKey, out var bEl) && bEl.ValueKind is JsonValueKind.True or JsonValueKind.False && !options.ContainsKey(boolKey))
+                        options[boolKey] = bEl.GetBoolean();
+                }
+
                 if (el.TryGetProperty("thresholds", out var thEl) && thEl.ValueKind == JsonValueKind.Object && !options.ContainsKey("thresholds"))
                     options["thresholds"] = ExtractOptionValue(thEl);
 

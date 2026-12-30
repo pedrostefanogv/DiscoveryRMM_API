@@ -670,8 +670,8 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
             "summaries": [{"label": "Total", "field": "campo", "aggregate": "count"}]
           },
           "widgets": [
-            {"id": "kpi-1", "type": "kpi", "title": "Total", "field": "campo", "aggregate": "count", "colSpan": 4},
-            {"id": "chart-1", "type": "bar", "title": "Por grupo", "groupField": "campoGrupo", "valueField": "campo", "aggregate": "count", "colSpan": 8},
+            {"id": "kpi-1", "type": "kpi", "title": "Total", "datasetType": 25, "field": "campo", "aggregate": "count", "colSpan": 4},
+            {"id": "chart-1", "type": "bar", "title": "Por grupo", "datasetType": 25, "groupField": "campoGrupo", "valueField": "campo", "aggregate": "count", "colSpan": 8},
             {"id": "table-1", "type": "table", "title": "Amostra (até 100 linhas)", "colSpan": 12}
           ],
           "entityFilterIntents": [
@@ -999,6 +999,15 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
                     options["thresholds"] = new Dictionary<string, object?>(w.Thresholds, StringComparer.OrdinalIgnoreCase);
             }
 
+            var resolvedGroupBy = w.GroupField ?? suggestedGroupBy;
+            var resolvedMetric = w.ValueField ?? w.Field;
+            var resolvedDatasetType = ResolveWidgetDatasetType(
+                w.DatasetType ?? primaryType,
+                w.Title,
+                resolvedGroupBy,
+                resolvedMetric,
+                allowedCatalog);
+
             return new ReportExploreWidgetSpec
             {
                 Id = w.Id,
@@ -1013,12 +1022,10 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
                     _ => w.Type
                 },
                 Title = w.Title,
-                DatasetType = w.DatasetType.HasValue
-                    ? (ReportDatasetType)w.DatasetType.Value
-                    : (ReportDatasetType)primaryType,
-                GroupBy = w.GroupField ?? suggestedGroupBy,
+                DatasetType = (ReportDatasetType)resolvedDatasetType,
+                GroupBy = resolvedGroupBy,
                 DateBucket = w.BucketBy,
-                MetricField = w.ValueField ?? w.Field,
+                MetricField = resolvedMetric,
                 Aggregation = w.Aggregate switch
                 {
                     "countDistinct" => "count_distinct",
@@ -1046,6 +1053,76 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
             ChangeSummary = validation.ChangeSummary?.ToList() ?? [],
             Warnings = warnings
         };
+    }
+
+    private static readonly HashSet<string> SharedEntityFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "id", "clientId", "clientName", "siteId", "siteName", "agentId", "agentHostname", "createdAt", "updatedAt", "status"
+    };
+
+    /// <summary>
+    /// Corrige deterministicamente widgets multi-domínio quando a IA omite datasetType
+    /// ou usa o datasetType principal para campos exclusivos de outro domínio
+    /// (ex.: workflowStateName/priority/sensorId/severity em Agents).
+    /// </summary>
+    private static int ResolveWidgetDatasetType(
+        int candidateDatasetType,
+        string? title,
+        string? groupBy,
+        string? metricField,
+        IReadOnlyList<ReportDatasetCatalogItemDto> allowedCatalog)
+    {
+        var lowerTitle = (title ?? string.Empty).ToLowerInvariant();
+        var candidate = allowedCatalog.FirstOrDefault(c => c.DatasetType == candidateDatasetType);
+
+        // 1. Verifica primeiro se groupBy ou metricField é exclusivo de outro dataset
+        var specificFields = new[] { groupBy, metricField }
+            .Where(f => !string.IsNullOrWhiteSpace(f) && !SharedEntityFields.Contains(f!))
+            .Select(f => f!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var candidateHasAll = candidate is not null && (specificFields.Count == 0 || specificFields.All(f =>
+            candidate.Fields.Contains(f, StringComparer.OrdinalIgnoreCase)
+            || candidate.FieldMetadata.Any(m => string.Equals(m.Field, f, StringComparison.OrdinalIgnoreCase))));
+
+        if (specificFields.Count > 0 && !candidateHasAll)
+        {
+            var better = allowedCatalog.FirstOrDefault(ds =>
+                specificFields.All(f =>
+                    ds.Fields.Contains(f, StringComparer.OrdinalIgnoreCase)
+                    || ds.FieldMetadata.Any(m => string.Equals(m.Field, f, StringComparison.OrdinalIgnoreCase))));
+            if (better is not null)
+                return better.DatasetType;
+        }
+
+        // 2. Quando só há campos genéricos (ex.: id/count) ou o candidato é Agents/genérico,
+        // usa dica de domínio pelo título (checando subdomínios específicos antes dos genéricos).
+        if (specificFields.Count == 0 || !candidateHasAll || candidateDatasetType == (int)ReportDatasetType.Agents)
+        {
+            int? titleHint = null;
+            if (lowerTitle.Contains("csat") || lowerTitle.Contains("satisfa"))
+                titleHint = (int)ReportDatasetType.TicketCsat;
+            else if (lowerTitle.Contains("worklog") || lowerTitle.Contains("horas fatur"))
+                titleHint = (int)ReportDatasetType.TicketWorklogs;
+            else if (lowerTitle.Contains("rollup") || lowerTitle.Contains("série") || lowerTitle.Contains("serie"))
+                titleHint = lowerTitle.Contains("sensor") ? (int)ReportDatasetType.SensorRollups : null;
+            else if (lowerTitle.Contains("chamado") || lowerTitle.Contains("ticket") || lowerTitle.Contains("sla"))
+                titleHint = (int)ReportDatasetType.Tickets;
+            else if (lowerTitle.Contains("sensor"))
+                titleHint = (int)ReportDatasetType.AgentSensors;
+            else if (lowerTitle.Contains("patch") || lowerTitle.Contains("windows update"))
+                titleHint = (int)ReportDatasetType.PatchCompliance;
+
+            if (titleHint.HasValue
+                && titleHint.Value != candidateDatasetType
+                && allowedCatalog.Any(c => c.DatasetType == titleHint.Value))
+            {
+                return titleHint.Value;
+            }
+        }
+
+        return candidateDatasetType;
     }
 
     private static void ExtractInitialFilters(JsonElement? queryDef, Dictionary<string, object?> target)
