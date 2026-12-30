@@ -377,11 +377,67 @@ public class ReportCompositeLayoutRenderingTests
         var html = composer.Compose(context, data);
 
         Assert.That(CountOccurrences(html, "<table>"), Is.EqualTo(3));
-        Assert.That(CountOccurrences(html, "<div class=\"report-generated-footer\">"), Is.EqualTo(3));
+        Assert.That(CountOccurrences(html, "<div class=\"report-generated-footer\">"), Is.EqualTo(1));
         Assert.That(CountOccurrences(html, "<div class=\"report-page-break\"></div>"), Is.EqualTo(2));
         Assert.That(html, Does.Contain("Pagina 2/3"));
         Assert.That(html, Does.Contain("<td>PC-070</td>"));
         Assert.That(html, Does.Contain("@bottom-center { content: \"Gerado por Discovery RMM em"));
+    }
+
+    [Test]
+    public void HtmlComposer_UsesWidePrintableArea_AutoTableLayout_AndFiltersEmptySectionRows()
+    {
+        var composer = new ReportHtmlComposer();
+        var context = new ReportRenderContext
+        {
+            TemplateName = "Resumo Executivo QBR",
+            LayoutJson = """
+            {
+              "orientation": "landscape",
+              "columns": [
+                { "field": "hostname", "header": "Hostname" },
+                { "field": "c2", "header": "C2" },
+                { "field": "c3", "header": "C3" },
+                { "field": "c4", "header": "C4" },
+                { "field": "c5", "header": "C5" },
+                { "field": "c6", "header": "C6" },
+                { "field": "c7", "header": "C7" },
+                { "field": "c8", "header": "C8" },
+                { "field": "c9", "header": "C9" }
+              ],
+              "sections": [
+                {
+                  "title": "Chamados (Tickets)",
+                  "columns": [
+                    { "field": "ticketTitle", "header": "Titulo" },
+                    { "field": "ticketPriority", "header": "Prioridade" }
+                  ]
+                }
+              ]
+            }
+            """
+        };
+
+        var data = new ReportQueryResult
+        {
+            Columns = ["hostname", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "ticketTitle", "ticketPriority"],
+            Rows =
+            [
+                new Dictionary<string, object?> { ["hostname"] = "PC-01", ["ticketTitle"] = "Lentidao", ["ticketPriority"] = "High" },
+                new Dictionary<string, object?> { ["hostname"] = "PC-02", ["ticketTitle"] = null, ["ticketPriority"] = null },
+                new Dictionary<string, object?> { ["hostname"] = "PC-03", ["ticketTitle"] = "", ["ticketPriority"] = "   " }
+            ]
+        };
+
+        var html = composer.Compose(context, data);
+
+        Assert.That(html, Does.Contain("margin: 12mm 8mm 13mm 8mm;"));
+        Assert.That(html, Does.Contain("table-layout:auto;"));
+        Assert.That(html, Does.Contain("<table class=\"table-dense\">"));
+        Assert.That(CountOccurrences(html, "<div class=\"report-generated-footer\">"), Is.EqualTo(1));
+        Assert.That(CountOccurrences(html, "<td>Lentidao</td>"), Is.EqualTo(1));
+        // As 2 linhas sem chamado nao devem gerar <tr><td></td><td></td></tr> na secao de chamados
+        Assert.That(html, Does.Not.Contain("<tr><td></td><td></td></tr>"));
     }
 
     [Test]

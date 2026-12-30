@@ -39,8 +39,8 @@ public class ReportHtmlComposer : IReportHtmlComposer
         var enrichedData = new ReportQueryResult { Columns = data.Columns, Rows = enrichedRows };
 
         var content = string.IsNullOrWhiteSpace(layout.GroupBy)
-            ? BuildUngroupedContent(layout, columns, enrichedRows, rowsPerPage, generatedFooterHtml)
-            : BuildGroupedSections(layout, columns, enrichedRows, rowsPerPage, generatedFooterHtml);
+            ? BuildUngroupedContent(layout, columns, enrichedRows, rowsPerPage)
+            : BuildGroupedSections(layout, columns, enrichedRows, rowsPerPage);
 
         var subtitleHtml = string.IsNullOrWhiteSpace(context.Subtitle)
             ? string.Empty
@@ -84,41 +84,47 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
                     @page {
                         size: A4 {{(string.Equals(layout.Orientation, "landscape", StringComparison.OrdinalIgnoreCase) ? "landscape" : "portrait")}};
-                        margin: 20mm 15mm 25mm 15mm;
-                        @top-center { content: {{pageHeaderCssContent}}; font-size: 10px; color: var(--report-muted); }
+                        margin: 12mm 8mm 13mm 8mm;
+                        @top-center { content: {{pageHeaderCssContent}}; font-size: 9px; color: var(--report-muted); }
                         @bottom-center { content: {{pageFooterCssContent}}; font-size: 9px; color: var(--report-muted); }
                     }
 
+                    * { box-sizing: border-box; }
                     body { font-family: var(--report-font); margin: 0; color: #1f2933; background: #ffffff; position: relative; }
-                    .report-shell { padding: 12px 6px; max-width: 190mm; margin: 0 auto; }
-                    .report-header { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; border-bottom:3px solid var(--report-primary); padding-bottom:14px; margin-bottom:18px; }
-                    .report-title { margin:0; color:var(--report-primary); font-size:26px; }
-                    .report-subtitle { margin:6px 0 0; color:var(--report-muted); font-size:13px; }
-                    .report-logo { max-height: {{Math.Clamp(style.LogoMaxHeightPx ?? 56, 24, 180)}}px; max-width:220px; object-fit:contain; }
-                    .report-group { margin: 18px 0 24px; page-break-inside: auto; break-inside: auto; }
-                    .report-group-title { margin: 0 0 8px; font-size: 18px; color: var(--report-primary); }
-                    .report-group-meta { margin: 0 0 10px; color: var(--report-muted); font-size: 12px; }
-                    .details-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 12px 0 14px; }
-                    .detail-card { padding: 10px 12px; border:1px solid var(--report-border); border-radius:10px; background:#fff; }
-                    .detail-label { font-size:11px; color:var(--report-muted); text-transform:uppercase; letter-spacing:0.04em; }
-                    .detail-value { margin-top:6px; font-size:14px; font-weight:600; }
-                    table { width:100%; border-collapse:collapse; table-layout:fixed; margin-top:10px; }
+                    .report-shell { width: 100%; padding: 0; margin: 0; }
+                    .report-header { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; border-bottom:2.5px solid var(--report-primary); padding-bottom:8px; margin-bottom:12px; }
+                    .report-title { margin:0; color:var(--report-primary); font-size:20px; line-height:1.2; }
+                    .report-subtitle { margin:4px 0 0; color:var(--report-muted); font-size:11.5px; }
+                    .report-logo { max-height: {{Math.Clamp(style.LogoMaxHeightPx ?? 48, 24, 180)}}px; max-width:200px; object-fit:contain; }
+                    .report-group { margin: 12px 0 16px; page-break-inside: auto; break-inside: auto; }
+                    .report-group-title { margin: 0 0 6px; font-size: 15px; color: var(--report-primary); }
+                    .report-group-meta { margin: 0 0 8px; color: var(--report-muted); font-size: 11px; }
+                    .details-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 8px 0 10px; }
+                    .detail-card { padding: 7px 10px; border:1px solid var(--report-border); border-radius:8px; background:#fff; }
+                    .detail-label { font-size:10px; color:var(--report-muted); text-transform:uppercase; letter-spacing:0.04em; }
+                    .detail-value { margin-top:4px; font-size:14px; font-weight:700; }
+                    table { width:100%; border-collapse:collapse; table-layout:auto; margin-top:6px; }
                     thead { display: table-header-group; }
                     tfoot { display: table-footer-group; }
                     tr { break-inside: avoid; page-break-inside: avoid; }
-                    th, td { border:1px solid var(--report-border); padding:8px 10px; font-size:12px; text-align:left; vertical-align:top; word-wrap:break-word; }
-                    th { background:var(--report-header-bg); color:var(--report-header-text); font-weight:700; }
+                    th, td { border:1px solid var(--report-border); padding:5px 7px; font-size:10.5px; line-height:1.35; text-align:left; vertical-align:top; overflow-wrap:break-word; word-break:normal; }
+                    th { background:var(--report-header-bg); color:var(--report-header-text); font-weight:700; white-space:nowrap; }
+                    table.table-dense th, table.table-dense td { padding:4px 5px; font-size:9.5px; line-height:1.3; }
+                    table.table-dense th { white-space:normal; overflow-wrap:normal; word-break:keep-all; }
                     tbody tr:nth-child(even) { background:var(--report-alt-row); }
-                    .section-caption { margin: 16px 0 6px; color: var(--report-muted); font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; }
+                    .table-empty-cell { text-align:center; color:var(--report-muted); font-style:italic; padding:10px; }
+                    .section-caption { margin: 12px 0 4px; color: var(--report-muted); font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; break-after:avoid; page-break-after:avoid; }
                     .report-page-break { height: 0; margin: 0; border: 0; }
-                    .report-generated-footer { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--report-border); color: var(--report-muted); font-size: 11px; font-style: italic; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+                    .report-generated-footer { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--report-border); color: var(--report-muted); font-size: 10px; font-style: italic; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
                     @media print {
+                        .report-shell { max-width: none; width: 100%; padding: 0; margin: 0; }
                         .report-page-break { page-break-after: always; break-after: page; }
                     }
 
                     @media screen {
-                        .report-page-break { border-top: 1px dashed var(--report-border); margin: 18px 0; }
+                        .report-shell { max-width: 1280px; margin: 0 auto; padding: 14px 16px; }
+                        .report-page-break { border-top: 1px dashed var(--report-border); margin: 14px 0; }
                     }
 
                     /* Cover page */
@@ -162,16 +168,17 @@ public class ReportHtmlComposer : IReportHtmlComposer
                     </div>
                     {{chartsHtml}}
                     {{content}}
+                    {{generatedFooterHtml}}
                 </div>
             </body>
             </html>
             """;
     }
 
-    private static string BuildGroupedSections(ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage, string generatedFooterHtml)
+    private static string BuildGroupedSections(ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage)
     {
         if (layout.GroupLevels is { Count: > 0 })
-            return BuildNestedGroupedSections(layout, columns, rows, rowsPerPage, generatedFooterHtml, layout.GroupLevels, 0);
+            return BuildNestedGroupedSections(layout, columns, rows, rowsPerPage, layout.GroupLevels, 0);
 
         var grouped = rows.GroupBy(row => GetGroupValue(row, layout.GroupBy!)).OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
         var builder = new StringBuilder();
@@ -185,24 +192,24 @@ public class ReportHtmlComposer : IReportHtmlComposer
             builder.Append(BuildDetailsGrid(layout.GroupDetails, groupRows.FirstOrDefault()));
             if (layout.GroupSummaries is { Count: > 0 })
                 builder.Append(BuildSummaryCards(layout.GroupSummaries, groupRows));
-            AppendMainAndSectionTables(builder, layout, FilterColumnsForGrouping(columns, layout), groupRows, deduplicateMainRows: true, rowsPerPage, generatedFooterHtml);
+            AppendMainAndSectionTables(builder, layout, FilterColumnsForGrouping(columns, layout), groupRows, deduplicateMainRows: true, rowsPerPage);
             builder.Append("</section>");
         }
 
         return builder.ToString();
     }
 
-    private static string BuildNestedGroupedSections(ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage, string generatedFooterHtml, IReadOnlyList<ReportLayoutGroupLevelDefinition> levels, int levelIndex)
+    private static string BuildNestedGroupedSections(ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage, IReadOnlyList<ReportLayoutGroupLevelDefinition> levels, int levelIndex)
     {
         if (levelIndex >= levels.Count)
         {
-            return BuildUngroupedContent(layout, columns, rows, rowsPerPage, generatedFooterHtml);
+            return BuildUngroupedContent(layout, columns, rows, rowsPerPage);
         }
 
         var level = levels[levelIndex];
         var field = level.Field;
         if (string.IsNullOrWhiteSpace(field))
-            return BuildUngroupedContent(layout, columns, rows, rowsPerPage, generatedFooterHtml);
+            return BuildUngroupedContent(layout, columns, rows, rowsPerPage);
 
         var grouped = rows.GroupBy(row => GetGroupValue(row, field))
             .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
@@ -230,11 +237,11 @@ public class ReportHtmlComposer : IReportHtmlComposer
             // Recurse or render leaf
             if (levelIndex + 1 < levels.Count)
             {
-                builder.Append(BuildNestedGroupedSections(layout, columns, groupRows, rowsPerPage, generatedFooterHtml, levels, levelIndex + 1));
+                builder.Append(BuildNestedGroupedSections(layout, columns, groupRows, rowsPerPage, levels, levelIndex + 1));
             }
             else
             {
-                AppendMainAndSectionTables(builder, layout, FilterColumnsForGrouping(columns, layout), groupRows, deduplicateMainRows: true, rowsPerPage, generatedFooterHtml);
+                AppendMainAndSectionTables(builder, layout, FilterColumnsForGrouping(columns, layout), groupRows, deduplicateMainRows: true, rowsPerPage);
             }
 
             builder.Append("</section>");
@@ -243,27 +250,27 @@ public class ReportHtmlComposer : IReportHtmlComposer
         return builder.ToString();
     }
 
-    private static string BuildUngroupedContent(ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage, string generatedFooterHtml)
+    private static string BuildUngroupedContent(ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage)
     {
         var builder = new StringBuilder();
         if (layout.Summaries is { Count: > 0 })
             builder.Append(BuildSummaryCards(layout.Summaries, rows));
-        AppendMainAndSectionTables(builder, layout, columns, rows, deduplicateMainRows: false, rowsPerPage, generatedFooterHtml);
+        AppendMainAndSectionTables(builder, layout, columns, rows, deduplicateMainRows: false, rowsPerPage);
         return builder.ToString();
     }
 
-    private static void AppendMainAndSectionTables(StringBuilder builder, ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> mainColumns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, bool deduplicateMainRows, int rowsPerPage, string generatedFooterHtml)
+    private static void AppendMainAndSectionTables(StringBuilder builder, ReportLayoutDefinition layout, IReadOnlyList<ReportLayoutColumn> mainColumns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, bool deduplicateMainRows, int rowsPerPage)
     {
         if (mainColumns.Count > 0)
         {
             var mainRows = deduplicateMainRows
                 ? DistinctRowsForColumns(rows, mainColumns)
                 : rows;
-            builder.Append(BuildSingleTable(mainColumns, mainRows, rowsPerPage, generatedFooterHtml));
+            builder.Append(BuildSingleTable(mainColumns, mainRows, rowsPerPage));
         }
 
         if (layout.Sections is { Count: > 0 })
-            builder.Append(BuildSectionTables(layout, rows, rowsPerPage, generatedFooterHtml));
+            builder.Append(BuildSectionTables(layout, rows, rowsPerPage));
     }
 
     private static IReadOnlyList<IReadOnlyDictionary<string, object?>> DistinctRowsForColumns(IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, IReadOnlyList<ReportLayoutColumn> columns)
@@ -309,7 +316,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
         };
     }
 
-    private static string BuildSectionTables(ReportLayoutDefinition layout, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage, string generatedFooterHtml)
+    private static string BuildSectionTables(ReportLayoutDefinition layout, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage)
     {
         if (layout.Sections is not { Count: > 0 })
             return string.Empty;
@@ -325,10 +332,41 @@ public class ReportHtmlComposer : IReportHtmlComposer
             if (columns.Count == 0)
                 continue;
 
-            builder.Append(BuildSingleTable(columns, rows, rowsPerPage, generatedFooterHtml));
+            var sectionRows = DistinctRowsForColumns(FilterNonEmptyRowsForColumns(rows, columns), columns);
+            builder.Append(BuildSingleTable(columns, sectionRows, rowsPerPage));
         }
 
         return builder.ToString();
+    }
+
+    private static IReadOnlyList<IReadOnlyDictionary<string, object?>> FilterNonEmptyRowsForColumns(
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> rows,
+        IReadOnlyList<ReportLayoutColumn> columns)
+    {
+        if (rows.Count == 0 || columns.Count == 0)
+            return rows;
+
+        var filtered = new List<IReadOnlyDictionary<string, object?>>(rows.Count);
+        foreach (var row in rows)
+        {
+            var hasAnyValue = false;
+            foreach (var column in columns)
+            {
+                if (row.TryGetValue(column.Field, out var value) && value is not null)
+                {
+                    if (value is not string s || !string.IsNullOrWhiteSpace(s))
+                    {
+                        hasAnyValue = true;
+                        break;
+                    }
+                }
+            }
+
+            if (hasAnyValue)
+                filtered.Add(row);
+        }
+
+        return filtered;
     }
 
     private static string BuildDetailsGrid(IReadOnlyList<ReportLayoutColumnDefinition>? details, IReadOnlyDictionary<string, object?>? row)
@@ -361,7 +399,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
             """;
     }
 
-    private static string BuildSingleTable(IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage, string generatedFooterHtml)
+    private static string BuildSingleTable(IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, int rowsPerPage)
     {
         var safeRowsPerPage = Math.Clamp(rowsPerPage, 10, 200);
         var totalPages = rows.Count == 0 ? 1 : (int)Math.Ceiling(rows.Count / (double)safeRowsPerPage);
@@ -371,7 +409,6 @@ public class ReportHtmlComposer : IReportHtmlComposer
         if (rows.Count == 0)
         {
             builder.Append(BuildTablePage(columns, rows, baseCaption));
-            builder.Append(generatedFooterHtml);
             return builder.ToString();
         }
 
@@ -390,7 +427,6 @@ public class ReportHtmlComposer : IReportHtmlComposer
             }
 
             builder.Append(BuildTablePage(columns, chunk, caption));
-            builder.Append(generatedFooterHtml);
             if (pageIndex < totalPages - 1)
                 builder.Append("<div class=\"report-page-break\"></div>");
         }
@@ -400,29 +436,32 @@ public class ReportHtmlComposer : IReportHtmlComposer
 
     private static string BuildTablePage(IReadOnlyList<ReportLayoutColumn> columns, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, string? caption)
     {
+        var tableClassAttr = columns.Count >= 9 ? " class=\"table-dense\"" : string.Empty;
         var headers = string.Join(string.Empty, columns.Select(column => $"<th>{HtmlEscape(column.Header)}</th>"));
         var captionHtml = string.IsNullOrWhiteSpace(caption) ? string.Empty : $"<div class=\"section-caption\">{HtmlEscape(caption)}</div>";
-        var rowsHtml = string.Join("\n", rows.Select(row =>
-        {
-            var cells = columns.Select(column =>
+        var rowsHtml = rows.Count == 0
+            ? $"<tr><td class=\"table-empty-cell\" colspan=\"{Math.Max(1, columns.Count)}\">Nenhum registro encontrado para esta seção.</td></tr>"
+            : string.Join("\n", rows.Select(row =>
             {
-                row.TryGetValue(column.Field, out var value);
-                var formattedValue = FormatValue(value, column.Format);
-                var style = ResolveConditionalCellStyle(column.ConditionalFormat, value);
-                var icon = ResolveConditionalIcon(column.ConditionalFormat, value);
-                var displayValue = string.IsNullOrWhiteSpace(icon) ? formattedValue : $"{icon} {formattedValue}";
-                // styleAttr e construido a partir de cores do LayoutJson. Como o
-                // layout pode nao ter passado pelo ReportLayoutValidator, o valor e
-                // escapado para nao permitir quebra do atributo (XSS por atributo).
-                var styleAttr = string.IsNullOrWhiteSpace(style) ? "" : $" style=\"{HtmlAttributeEscape(style)}\"";
-                return $"<td{styleAttr}>{HtmlEscape(displayValue)}</td>";
-            });
-            return $"<tr>{string.Join(string.Empty, cells)}</tr>";
-        }));
+                var cells = columns.Select(column =>
+                {
+                    row.TryGetValue(column.Field, out var value);
+                    var formattedValue = FormatValue(value, column.Format);
+                    var style = ResolveConditionalCellStyle(column.ConditionalFormat, value);
+                    var icon = ResolveConditionalIcon(column.ConditionalFormat, value);
+                    var displayValue = string.IsNullOrWhiteSpace(icon) ? formattedValue : $"{icon} {formattedValue}";
+                    // styleAttr e construido a partir de cores do LayoutJson. Como o
+                    // layout pode nao ter passado pelo ReportLayoutValidator, o valor e
+                    // escapado para nao permitir quebra do atributo (XSS por atributo).
+                    var styleAttr = string.IsNullOrWhiteSpace(style) ? "" : $" style=\"{HtmlAttributeEscape(style)}\"";
+                    return $"<td{styleAttr}>{HtmlEscape(displayValue)}</td>";
+                });
+                return $"<tr>{string.Join(string.Empty, cells)}</tr>";
+            }));
 
         return $$"""
             {{captionHtml}}
-            <table>
+            <table{{tableClassAttr}}>
                 <thead>
                     <tr>{{headers}}</tr>
                 </thead>

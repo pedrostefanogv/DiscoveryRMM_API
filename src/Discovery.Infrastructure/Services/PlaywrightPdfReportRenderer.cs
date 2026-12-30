@@ -150,10 +150,10 @@ public sealed class PlaywrightPdfReportRenderer : IReportRenderer, IAsyncDisposa
                     FooterTemplate = footerTemplate,
                     Margin = new Margin
                     {
-                        Top = "18mm",
-                        Bottom = "18mm",
-                        Left = "12mm",
-                        Right = "12mm"
+                        Top = "12mm",
+                        Bottom = "13mm",
+                        Left = "8mm",
+                        Right = "8mm"
                     }
                 });
 
@@ -288,7 +288,7 @@ public sealed class PlaywrightPdfReportRenderer : IReportRenderer, IAsyncDisposa
     /// </summary>
     public static string InjectPlaywrightPrintOverride(string html)
     {
-        const string overrideStyle = "<style id=\"playwright-pdf-override\">@page { @top-center { content: none !important; } @bottom-center { content: none !important; } }</style>";
+        const string overrideStyle = "<style id=\"playwright-pdf-override\">@page { margin: 12mm 8mm 13mm 8mm; @top-center { content: none !important; } @bottom-center { content: none !important; } } .report-shell { max-width: none !important; width: 100% !important; padding: 0 !important; margin: 0 !important; }</style>";
         var headCloseIndex = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         return headCloseIndex >= 0
             ? html.Insert(headCloseIndex, overrideStyle)
@@ -300,7 +300,7 @@ public sealed class PlaywrightPdfReportRenderer : IReportRenderer, IAsyncDisposa
         var left = WebUtility.HtmlEncode(layout.PageHeader?.Left ?? string.Empty);
         var center = WebUtility.HtmlEncode(layout.PageHeader?.Center ?? (string.IsNullOrWhiteSpace(layout.PageHeader?.Left) && string.IsNullOrWhiteSpace(layout.PageHeader?.Right) ? (title ?? "Relatório") : string.Empty));
         var right = WebUtility.HtmlEncode(layout.PageHeader?.Right ?? string.Empty);
-        return $"<div style=\"width:100%;font-size:8px;color:#52606d;padding:0 12mm;box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;font-family:Arial,sans-serif;\"><span>{left}</span><span>{center}</span><span>{right}</span></div>";
+        return $"<div style=\"width:100%;font-size:8px;color:#52606d;padding:0 8mm;box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;font-family:Arial,sans-serif;\"><span>{left}</span><span>{center}</span><span>{right}</span></div>";
     }
 
     private static string BuildFooterTemplate(BrandingSettings? branding, ReportLayoutDefinition layout)
@@ -319,6 +319,6 @@ public sealed class PlaywrightPdfReportRenderer : IReportRenderer, IAsyncDisposa
             ? WebUtility.HtmlEncode(layout.PageFooter.Right)
             : "Página <span class=\"pageNumber\"></span> / <span class=\"totalPages\"></span>";
 
-        return $"<div style=\"width:100%;font-size:8px;color:#52606d;padding:0 12mm;box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;font-family:Arial,sans-serif;\"><span>{left}</span><span>{center}</span><span>{rightHtml}</span></div>";
+        return $"<div style=\"width:100%;font-size:8px;color:#52606d;padding:0 8mm;box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;font-family:Arial,sans-serif;\"><span>{left}</span><span>{center}</span><span>{rightHtml}</span></div>";
     }
 }
