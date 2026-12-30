@@ -195,12 +195,14 @@ public partial class ReportDatasetQueryService
                     $"(limite {HardLimit}). Refine os filtros dos datasets '{joinAlias}' e '{alias}' para reduzir o cruzamento.");
             }
 
-            // B4: nenhum match entre a base e a fonte com linhas => falha acionavel
-            // (chave errada). Em LEFT JOIN com a fonte direita vazia (0 linhas),
-            // preserva as linhas da base com colunas da direita nulas; em INNER JOIN
-            // falha porque o resultado seria silenciosamente zerado.
-            var shouldFailNoMatch = matchedLeftCount == 0 && leftCount > 0 &&
-                (currentRows.Count > 0 || string.Equals(joinType, "inner", StringComparison.OrdinalIgnoreCase));
+            // B4: nenhum match entre a base e a fonte com linhas:
+            // - Em LEFT JOIN, preserva todas as linhas da base com colunas da
+            //   direita nulas (semantica padrao SQL LEFT JOIN), mesmo quando a fonte
+            //   direita tem linhas pertencentes a outros registros/filtros.
+            // - Em INNER JOIN, falha de forma acionavel porque o resultado seria
+            //   silenciosamente zerado.
+            var isInnerJoin = string.Equals(joinType, "inner", StringComparison.OrdinalIgnoreCase);
+            var shouldFailNoMatch = matchedLeftCount == 0 && leftCount > 0 && isInnerJoin;
 
             if (shouldFailNoMatch)
             {
@@ -214,6 +216,13 @@ public partial class ReportDatasetQueryService
                     reason, sourceKey, targetKey);
 
                 throw new InvalidOperationException(reason);
+            }
+
+            if (!isInnerJoin && matchedLeftCount == 0 && leftCount > 0 && currentRows.Count > 0)
+            {
+                _logger?.LogInformation(
+                    "Report multi-source LEFT JOIN sem correspondencia: preservando {LeftCount} linha(s) de '{JoinAlias}' com colunas de '{Alias}' nulas ({RightCount} linha(s) na fonte, targetKey={TargetKey}, sourceKey={SourceKey}).",
+                    leftCount, joinAlias, alias, currentRows.Count, targetKey, sourceKey);
             }
 
             mergedRows = nextRows;

@@ -200,6 +200,24 @@ public class ReportMultiSourceJoinTests
     }
 
     [Test]
+    public async Task MultiSource_LeftJoin_NonEmptyRightSourceWithZeroMatches_KeepsBaseRowsWithNullColumns()
+    {
+        var (db, service) = await BuildAsync();
+        using var _ = db;
+
+        // Cenario real: LEFT JOIN onde a fonte direita tem registros de OUTROS agentes,
+        // mas nenhum pertence aos agentes filtrados (ex.: agentes Linux sem tickets).
+        var otherAgentId = Guid.NewGuid();
+        SeedSensor(db, otherAgentId, "cpu.load", "Carga de CPU");
+        await db.SaveChangesAsync();
+
+        var result = await service.QueryAsync(Template(HardwareSensorsLayout), null, CancellationToken.None);
+
+        Assert.That(result.Rows.Count, Is.EqualTo(2));
+        Assert.That(result.Rows.All(r => r["sns.sensorName"] is null), Is.True);
+    }
+
+    [Test]
     public async Task MultiSource_PerSourceFilters_CannotOverrideGlobalClientId()
     {
         var (db, service) = await BuildAsync();
