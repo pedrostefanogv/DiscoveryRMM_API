@@ -21,6 +21,7 @@ public sealed class ReportExplorerRepository : IReportExplorerRepository
         explorer.CreatedAt = now;
         explorer.UpdatedAt = now;
         explorer.Visibility = NormalizeVisibility(explorer.Visibility);
+        explorer.Kind = NormalizeKind(explorer.Kind);
 
         _db.ReportExplorers.Add(explorer);
         await _db.SaveChangesAsync(cancellationToken);
@@ -38,12 +39,19 @@ public sealed class ReportExplorerRepository : IReportExplorerRepository
         Guid userId,
         bool includeArchived = false,
         string? visibility = null,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         var query = _db.ReportExplorers.AsNoTracking();
 
         if (!includeArchived)
             query = query.Where(e => !e.IsArchived);
+
+        if (!string.IsNullOrWhiteSpace(kind))
+        {
+            var normalizedKind = NormalizeKind(kind);
+            query = query.Where(e => e.Kind == normalizedKind);
+        }
 
         if (!string.IsNullOrWhiteSpace(visibility))
         {
@@ -72,6 +80,7 @@ public sealed class ReportExplorerRepository : IReportExplorerRepository
         current.Name = explorer.Name;
         current.Description = explorer.Description;
         current.Visibility = NormalizeVisibility(explorer.Visibility);
+        current.Kind = NormalizeKind(explorer.Kind);
         current.QueryDefinitionJson = explorer.QueryDefinitionJson;
         current.WidgetsJson = explorer.WidgetsJson;
         current.LinkedTemplateId = explorer.LinkedTemplateId;
@@ -115,4 +124,9 @@ public sealed class ReportExplorerRepository : IReportExplorerRepository
         string.Equals(visibility, ReportExplorer.VisibilityTeam, StringComparison.OrdinalIgnoreCase)
             ? ReportExplorer.VisibilityTeam
             : ReportExplorer.VisibilityPrivate;
+
+    private static string NormalizeKind(string? kind) =>
+        string.Equals(kind, ReportExplorer.KindDashboard, StringComparison.OrdinalIgnoreCase)
+            ? ReportExplorer.KindDashboard
+            : ReportExplorer.KindReport;
 }

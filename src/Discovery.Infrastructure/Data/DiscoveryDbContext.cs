@@ -279,6 +279,7 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
             entity.Property(e => e.Id).HasColumnName("id").ValueGeneratedNever();
             entity.Property(e => e.OwnerUserId).HasColumnName("owner_user_id");
             entity.Property(e => e.Visibility).HasColumnName("visibility").HasMaxLength(16).IsRequired().HasDefaultValue(ReportExplorer.VisibilityPrivate);
+            entity.Property(e => e.Kind).HasColumnName("kind").HasMaxLength(16).IsRequired().HasDefaultValue(ReportExplorer.KindReport);
             entity.Property(e => e.Name).HasColumnName("name").HasMaxLength(200).IsRequired();
             entity.Property(e => e.Description).HasColumnName("description").HasMaxLength(2000);
             entity.Property(e => e.QueryDefinitionJson).HasColumnName("query_definition_json").HasColumnType("jsonb").IsRequired().HasDefaultValue("{}");

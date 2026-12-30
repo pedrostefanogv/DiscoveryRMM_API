@@ -648,6 +648,9 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
         7. MODO REFINAMENTO INCREMENTAL: Quando "Layout atual" e/ou "Widgets atuais" forem fornecidos e o modo não for "replace", preserve as fontes, joins, filtros e widgets existentes que o usuário NÃO pediu para remover ou alterar. Aplique apenas os ajustes pedidos e liste cada mudança objetivamente em "changeSummary".
         8. NOMES LEGÍVEIS: Para `groupField`/`groupBy`, colunas visíveis de tabela e rótulos de gráficos, SEMPRE prefira campos legíveis (`siteName`, `clientName`, `agentHostname`, `departmentName`, `workflowStateName`, `assignedToUserName`, `userName`) em vez de campos UUID (`*Id`). Use `*Id` apenas em `joinKey`, agregações `count_distinct` ou filtros.
         9. KPIS SEGMENTADOS: Quando criar KPIs específicos (ex.: "Agentes Online", "Agentes Offline", "Patches Pendentes", "SLA Violado"), preencha o campo `filters` no widget correspondente (ex.: `"filters": {"status": "Online"}`) para que cada KPI exiba seu próprio número e não o total geral repetido.
+        10. PAINÉIS MULTI-DOMÍNIO: Quando o pedido misturar métricas de domínios diferentes na mesma tela (ex.: Agentes + Chamados + Patches + FinOps), NÃO tente contar chamados dentro do dataset `Agents`. Declare `"datasetType": <idNumérico>` explicitamente em CADA widget usando o ID correto do schema fornecido.
+        11. THRESHOLDS E CORES (GRAFANA): Para KPIs críticos, Gauges ou BarGauges, inclua opcionalmente `"thresholds": {"direction": "asc"|"desc", "warn": N, "critical": M}`, `"colorMode": "value"|"background"` e `"unit": "%"` (ou `"min"`, `"R$"`, etc.). Use `"asc"` para alertas crescentes (ex.: offline/violações SLA: warn=1, critical=3) e `"desc"` para metas (ex.: SLA %: warn=95, critical=90). Use `"background"` apenas para alertas críticos de NOC.
+        12. TABELA OPCIONAL: Só adicione widget do tipo `"table"` se o usuário pedir uma listagem/tabela ou se for um relatório de consulta. Em painéis executivos/TV (NOC), priorize KPIs, `timeSeries`, `bar`, `donut`, `gauge` e `barGauge`.
 
         Formato JSON esperado:
         {
@@ -984,35 +987,51 @@ public sealed class ReportExplorerAiService : IReportExplorerAiService
                 suggestedGroupBy = gProp.GetString();
         }
 
-        var widgets = validation.Widgets.Select((w, idx) => new ReportExploreWidgetSpec
+        var widgets = validation.Widgets.Select((w, idx) =>
         {
-            Id = w.Id,
-            Type = w.Type switch
+            Dictionary<string, object?>? options = null;
+            if (!string.IsNullOrWhiteSpace(w.Unit) || !string.IsNullOrWhiteSpace(w.ColorMode) || w.Thresholds is { Count: > 0 })
             {
-                "doughnut" => "donut",
-                "horizontalbar" => "bar",
-                "bargauge" => "barGauge",
-                "stackedbar" => "stackedBar",
-                "timeseries" => "timeSeries",
-                "statusmatrix" => "statusMatrix",
-                _ => w.Type
-            },
-            Title = w.Title,
-            DatasetType = (ReportDatasetType)primaryType,
-            GroupBy = w.GroupField ?? suggestedGroupBy,
-            DateBucket = w.BucketBy,
-            MetricField = w.ValueField ?? w.Field,
-            Aggregation = w.Aggregate switch
+                options = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                if (!string.IsNullOrWhiteSpace(w.Unit)) options["unit"] = w.Unit;
+                if (!string.IsNullOrWhiteSpace(w.ColorMode)) options["colorMode"] = w.ColorMode;
+                if (w.Thresholds is { Count: > 0 })
+                    options["thresholds"] = new Dictionary<string, object?>(w.Thresholds, StringComparer.OrdinalIgnoreCase);
+            }
+
+            return new ReportExploreWidgetSpec
             {
-                "countDistinct" => "count_distinct",
-                null or "" => w.Type == "table" ? null : "count",
-                _ => w.Aggregate.ToLowerInvariant()
-            },
-            ColSpan = w.ColSpan,
-            Order = idx,
-            Filters = w.Filters is { Count: > 0 }
-                ? new Dictionary<string, object?>(w.Filters, StringComparer.OrdinalIgnoreCase)
-                : null
+                Id = w.Id,
+                Type = w.Type switch
+                {
+                    "doughnut" => "donut",
+                    "horizontalbar" => "bar",
+                    "bargauge" => "barGauge",
+                    "stackedbar" => "stackedBar",
+                    "timeseries" => "timeSeries",
+                    "statusmatrix" => "statusMatrix",
+                    _ => w.Type
+                },
+                Title = w.Title,
+                DatasetType = w.DatasetType.HasValue
+                    ? (ReportDatasetType)w.DatasetType.Value
+                    : (ReportDatasetType)primaryType,
+                GroupBy = w.GroupField ?? suggestedGroupBy,
+                DateBucket = w.BucketBy,
+                MetricField = w.ValueField ?? w.Field,
+                Aggregation = w.Aggregate switch
+                {
+                    "countDistinct" => "count_distinct",
+                    null or "" => w.Type == "table" ? null : "count",
+                    _ => w.Aggregate.ToLowerInvariant()
+                },
+                ColSpan = w.ColSpan,
+                Order = idx,
+                Filters = w.Filters is { Count: > 0 }
+                    ? new Dictionary<string, object?>(w.Filters, StringComparer.OrdinalIgnoreCase)
+                    : null,
+                Options = options
+            };
         }).ToList();
 
         return new ReportExplorerAiProposal

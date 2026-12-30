@@ -32,7 +32,11 @@ public sealed record AiValidatedWidget(
     string? BucketBy,
     string? Format,
     int ColSpan,
-    IReadOnlyDictionary<string, object?>? Filters = null);
+    IReadOnlyDictionary<string, object?>? Filters = null,
+    int? DatasetType = null,
+    string? Unit = null,
+    string? ColorMode = null,
+    IReadOnlyDictionary<string, object?>? Thresholds = null);
 
 /// <summary>
 /// Resultado da validação determinística de um plano retornado pelo LLM.
@@ -240,7 +244,7 @@ public sealed partial class ReportExplorerAiPlanValidator
         }
 
         // 10. Valida e sanitiza widgets
-        var widgets = ParseAndSanitizeWidgets(rootObj["widgets"] as JsonArray, warnings);
+        var widgets = ParseAndSanitizeWidgets(rootObj["widgets"] as JsonArray, allowedCatalog, warnings);
 
         // 11. Valida e sanitiza entityFilterIntents
         var intents = ParseEntityFilterIntents(rootObj["entityFilterIntents"] as JsonArray, warnings);
@@ -445,6 +449,7 @@ public sealed partial class ReportExplorerAiPlanValidator
 
     private static IReadOnlyList<AiValidatedWidget> ParseAndSanitizeWidgets(
         JsonArray? rawWidgets,
+        IReadOnlyList<ReportDatasetCatalogItemDto> allowedCatalog,
         List<string> warnings)
     {
         if (rawWidgets is null || rawWidgets.Count == 0)
@@ -482,6 +487,46 @@ public sealed partial class ReportExplorerAiPlanValidator
 
             var format = SanitizeText(GetString(w, "format"), 30);
             var colSpan = Math.Clamp(GetInt(w, "colSpan") ?? (type == "kpi" ? 4 : type == "table" ? 12 : 6), 2, 12);
+
+            int? widgetDatasetType = null;
+            var rawWidgetDs = GetInt(w, "datasetType");
+            if (rawWidgetDs.HasValue && allowedCatalog.Any(c => c.DatasetType == rawWidgetDs.Value))
+            {
+                widgetDatasetType = rawWidgetDs.Value;
+            }
+            else
+            {
+                var rawWidgetDsKey = GetString(w, "datasetType")?.Trim();
+                if (!string.IsNullOrWhiteSpace(rawWidgetDsKey))
+                {
+                    var matched = allowedCatalog.FirstOrDefault(c =>
+                        string.Equals(c.Key, rawWidgetDsKey, StringComparison.OrdinalIgnoreCase));
+                    if (matched is not null)
+                        widgetDatasetType = matched.DatasetType;
+                }
+            }
+
+            var unit = SanitizeText(GetString(w, "unit"), 16);
+            var colorModeRaw = GetString(w, "colorMode")?.Trim().ToLowerInvariant();
+            var colorMode = colorModeRaw is "background" or "value" ? colorModeRaw : null;
+
+            Dictionary<string, object?>? thresholds = null;
+            if (w["thresholds"] is JsonObject thObj)
+            {
+                var dirRaw = GetString(thObj, "direction")?.Trim().ToLowerInvariant();
+                var direction = dirRaw is "desc" or "asc" ? dirRaw : "asc";
+                double? warn = thObj["warn"] is JsonValue wv && wv.TryGetValue<double>(out var wd) ? wd : null;
+                double? critical = thObj["critical"] is JsonValue cv && cv.TryGetValue<double>(out var cd) ? cd : null;
+                if (warn.HasValue || critical.HasValue)
+                {
+                    thresholds = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["direction"] = direction,
+                        ["warn"] = warn ?? critical ?? 1,
+                        ["critical"] = critical ?? warn ?? 3
+                    };
+                }
+            }
 
             Dictionary<string, object?>? widgetFilters = null;
             if (w["filters"] is JsonObject wfObj && wfObj.Count > 0)
@@ -527,7 +572,11 @@ public sealed partial class ReportExplorerAiPlanValidator
                 BucketBy: bucketBy,
                 Format: format,
                 ColSpan: colSpan,
-                Filters: widgetFilters));
+                Filters: widgetFilters,
+                DatasetType: widgetDatasetType,
+                Unit: unit,
+                ColorMode: colorMode,
+                Thresholds: thresholds));
         }
 
         return result;

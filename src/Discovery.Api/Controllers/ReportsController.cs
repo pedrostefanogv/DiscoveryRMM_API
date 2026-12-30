@@ -541,6 +541,7 @@ public class ReportsController(
     public async Task<IActionResult> ListExplorers(
         [FromQuery] string? visibility = null,
         [FromQuery] bool includeArchived = false,
+        [FromQuery] string? kind = null,
         CancellationToken cancellationToken = default)
     {
         if (explorerService is null)
@@ -550,7 +551,7 @@ public class ReportsController(
         if (!userId.HasValue)
             return Unauthorized();
 
-        var items = await explorerService.ListAsync(userId.Value, visibility, includeArchived, cancellationToken);
+        var items = await explorerService.ListAsync(userId.Value, visibility, includeArchived, kind, cancellationToken);
         return Ok(items);
     }
 

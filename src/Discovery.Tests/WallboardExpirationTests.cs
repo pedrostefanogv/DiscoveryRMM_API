@@ -235,7 +235,7 @@ public sealed class WallboardExpirationTests
             => Task.FromResult(new ReportExploreResponse());
         public Task<ReportExploreExportResult> ExportAsync(ReportExploreExportRequest request, ReportScopeResolution scope, Guid? userId, CancellationToken cancellationToken = default)
             => throw new NotImplementedException();
-        public Task<IReadOnlyList<ReportExplorerDto>> ListAsync(Guid userId, string? visibility, bool includeArchived, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<ReportExplorerDto>> ListAsync(Guid userId, string? visibility, bool includeArchived, string? kind = null, CancellationToken cancellationToken = default)
             => throw new NotImplementedException();
         public Task<ReportExplorerDto?> GetByIdAsync(Guid id, Guid userId, CancellationToken cancellationToken = default)
             => throw new NotImplementedException();

@@ -10,6 +10,7 @@ public interface IReportExplorerRepository
         Guid userId,
         bool includeArchived = false,
         string? visibility = null,
+        string? kind = null,
         CancellationToken cancellationToken = default);
     Task<ReportExplorer> UpdateAsync(ReportExplorer explorer, CancellationToken cancellationToken = default);
     Task<bool> ArchiveAsync(Guid id, Guid actorUserId, CancellationToken cancellationToken = default);

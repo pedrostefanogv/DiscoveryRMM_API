@@ -888,14 +888,7 @@ public sealed partial class WallboardService(
         }
         catch { /* fallback seguro */ }
 
-        List<ReportExploreWidgetSpec> widgets = [];
-        try
-        {
-            widgets = JsonSerializer.Deserialize<List<ReportExploreWidgetSpec>>(
-                string.IsNullOrWhiteSpace(explorer.WidgetsJson) ? "[]" : explorer.WidgetsJson,
-                JsonOpts) ?? [];
-        }
-        catch { /* fallback */ }
+        var widgets = ParseSavedWidgets(explorer.WidgetsJson);
 
         return new ReportExploreRequest
         {
@@ -912,6 +905,134 @@ public sealed partial class WallboardService(
             Widgets = widgets
         };
     }
+
+    /// <summary>
+    /// Lê widgets_json aceitando tanto o formato salvo pelo frontend
+    /// (groupByField, timeBucket, limitGroups, unit, tone, thresholds, colorMode, seriesField, columns)
+    /// quanto o formato canônico do backend (groupBy, dateBucket, limit, options).
+    /// </summary>
+    public static List<ReportExploreWidgetSpec> ParseSavedWidgets(string? widgetsJson)
+    {
+        var result = new List<ReportExploreWidgetSpec>();
+        if (string.IsNullOrWhiteSpace(widgetsJson))
+            return result;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(widgetsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return result;
+
+            var idx = 0;
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.Object) continue;
+
+                var id = GetPropString(el, "id") ?? $"w-{idx + 1}";
+                var type = GetPropString(el, "type") ?? "kpi";
+                var title = GetPropString(el, "title") ?? id;
+
+                ReportDatasetType? datasetType = null;
+                if (el.TryGetProperty("datasetType", out var dtEl) && dtEl.ValueKind is JsonValueKind.Number or JsonValueKind.String)
+                    datasetType = ParseDatasetType(dtEl);
+
+                var groupBy = GetPropString(el, "groupBy") ?? GetPropString(el, "groupByField");
+                var dateBucket = GetPropString(el, "dateBucket") ?? GetPropString(el, "timeBucket");
+                var metricField = GetPropString(el, "metricField");
+                var aggregation = GetPropString(el, "aggregation");
+
+                int? limit = GetPropInt(el, "limit") ?? GetPropInt(el, "limitGroups");
+                int? colSpan = GetPropInt(el, "colSpan");
+                int? rowSpan = GetPropInt(el, "rowSpan");
+                int? order = GetPropInt(el, "order") ?? idx;
+                bool? sortDesc = el.TryGetProperty("sortDesc", out var sdEl) && sdEl.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? sdEl.GetBoolean()
+                    : null;
+
+                Dictionary<string, object?>? filters = null;
+                if (el.TryGetProperty("filters", out var fEl) && fEl.ValueKind == JsonValueKind.Object)
+                {
+                    var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var prop in fEl.EnumerateObject())
+                    {
+                        if (ForbiddenWallboardFilterKeys.Contains(prop.Name)) continue;
+                        dict[prop.Name] = ExtractJsonScalar(prop.Value);
+                    }
+                    if (dict.Count > 0) filters = dict;
+                }
+
+                var options = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                if (el.TryGetProperty("options", out var optEl) && optEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in optEl.EnumerateObject())
+                        options[prop.Name] = ExtractOptionValue(prop.Value);
+                }
+
+                // Copia metadados visuais do formato frontend para Options (unificado)
+                foreach (var key in new[] { "unit", "tone", "seriesField", "colorMode", "crossFilterField" })
+                {
+                    var strVal = GetPropString(el, key);
+                    if (!string.IsNullOrWhiteSpace(strVal) && !options.ContainsKey(key))
+                        options[key] = strVal;
+                }
+
+                if (el.TryGetProperty("thresholds", out var thEl) && thEl.ValueKind == JsonValueKind.Object && !options.ContainsKey("thresholds"))
+                    options["thresholds"] = ExtractOptionValue(thEl);
+
+                if (el.TryGetProperty("columns", out var colsEl) && colsEl.ValueKind == JsonValueKind.Array && !options.ContainsKey("columns"))
+                    options["columns"] = ExtractOptionValue(colsEl);
+
+                result.Add(new ReportExploreWidgetSpec
+                {
+                    Id = id,
+                    Type = type,
+                    Title = title,
+                    DatasetType = datasetType,
+                    GroupBy = groupBy,
+                    DateBucket = dateBucket,
+                    MetricField = metricField,
+                    Aggregation = aggregation,
+                    Limit = limit,
+                    SortDesc = sortDesc,
+                    ColSpan = colSpan,
+                    RowSpan = rowSpan,
+                    Order = order,
+                    Filters = filters,
+                    Options = options.Count > 0 ? options : null
+                });
+                idx++;
+            }
+        }
+        catch
+        {
+            // Retorna o que foi possível ler com segurança
+        }
+
+        return result;
+    }
+
+    private static string? GetPropString(JsonElement el, string name)
+        => el.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
+    private static int? GetPropInt(JsonElement el, string name)
+    {
+        if (!el.TryGetProperty(name, out var prop)) return null;
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var i)) return i;
+        return null;
+    }
+
+    private static object? ExtractOptionValue(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Number => el.TryGetInt64(out var l) ? l : el.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Array => el.EnumerateArray().Select(ExtractOptionValue).ToList(),
+        JsonValueKind.Object => el.EnumerateObject().ToDictionary(p => p.Name, p => ExtractOptionValue(p.Value), StringComparer.OrdinalIgnoreCase),
+        _ => null
+    };
 
     private static object? ExtractJsonScalar(JsonElement el) => el.ValueKind switch
     {

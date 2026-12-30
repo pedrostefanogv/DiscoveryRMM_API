@@ -21,6 +21,7 @@ public interface IReportExplorerService
         Guid userId,
         string? visibility,
         bool includeArchived,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 
     Task<ReportExplorerDto?> GetByIdAsync(

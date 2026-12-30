@@ -85,7 +85,7 @@ public sealed class ReportExplorerService(
         var sw = Stopwatch.StartNew();
         var warnings = new List<string>();
 
-        // 1. Validacao de datasets GlobalOnly
+        // 1. Validacao de datasets GlobalOnly (raiz, multi-source e por widget)
         ValidateDatasetScope(request.DatasetType, scope);
         if (request.DataSources is { Count: > 0 })
         {
@@ -94,6 +94,14 @@ public sealed class ReportExplorerService(
 
             foreach (var ds in request.DataSources)
                 ValidateDatasetScope(ds.DatasetType, scope);
+        }
+        if (request.Widgets is { Count: > 0 })
+        {
+            foreach (var w in request.Widgets)
+            {
+                if (w.DatasetType.HasValue)
+                    ValidateDatasetScope(w.DatasetType.Value, scope);
+            }
         }
 
         // 2. Amostra estrita <= 100 (nunca allRows: true)
@@ -129,20 +137,37 @@ public sealed class ReportExplorerService(
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(InteractiveQueryTimeout);
 
-        ReportQueryResult queryResult;
-        try
-        {
-            queryResult = await queryService.QueryAsync(syntheticTemplate, filtersJson, timeoutCts.Token);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new TimeoutException("A consulta interativa excedeu o tempo limite de 8 segundos. Refine os filtros ou reduza a janela de datas.");
-        }
+        // Otimização TV/Wallboard: se não há widget de tabela e todos os widgets executam em SQL puro,
+        // pula o carregamento da amostra de 100 linhas para aliviar o banco de dados em polling 24/7.
+        var skipSampleLoad = ReportExplorerAggregationService.CanRunPureSql(request);
+        List<IReadOnlyDictionary<string, object?>> previewRows;
+        bool truncated;
+        IReadOnlyList<string> queryColumns;
 
-        // 6. Trunca estritamente em sampleLimit usando limit+1 para sinalizar truncated
-        var rawRows = queryResult.Rows ?? [];
-        var truncated = rawRows.Count > sampleLimit;
-        var previewRows = rawRows.Take(sampleLimit).ToList();
+        if (skipSampleLoad)
+        {
+            previewRows = [];
+            truncated = false;
+            queryColumns = [];
+        }
+        else
+        {
+            ReportQueryResult queryResult;
+            try
+            {
+                queryResult = await queryService.QueryAsync(syntheticTemplate, filtersJson, timeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException("A consulta interativa excedeu o tempo limite de 8 segundos. Refine os filtros ou reduza a janela de datas.");
+            }
+
+            // 6. Trunca estritamente em sampleLimit usando limit+1 para sinalizar truncated
+            var rawRows = queryResult.Rows ?? [];
+            truncated = rawRows.Count > sampleLimit;
+            previewRows = rawRows.Take(sampleLimit).ToList();
+            queryColumns = queryResult.Columns;
+        }
 
         // 7. Agregacao SQL server-side (passa sampleRows para fallback/filtros dinamicos/widget)
         Dictionary<string, ReportExploreAggregationResult> aggregations;
@@ -163,7 +188,7 @@ public sealed class ReportExplorerService(
             : (request.DataSources is { Count: > 1 } ? "sample" : (aggregations.Count == 0 ? "sql" : "sample"));
 
         // 8. Colunas tipadas a partir do catalogo
-        var columns = BuildColumnDtos(request.DatasetType, queryResult.Columns);
+        var columns = BuildColumnDtos(request.DatasetType, queryColumns);
 
         sw.Stop();
 
@@ -186,6 +211,7 @@ public sealed class ReportExplorerService(
             Columns = columns,
             Rows = previewRows,
             Aggregations = aggregations,
+            Widgets = request.Widgets,
             Meta = new ReportExploreMeta
             {
                 Sampled = true,
@@ -236,9 +262,10 @@ public sealed class ReportExplorerService(
         Guid userId,
         string? visibility,
         bool includeArchived,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
-        var items = await explorerRepository.ListVisibleToUserAsync(userId, includeArchived, visibility, cancellationToken);
+        var items = await explorerRepository.ListVisibleToUserAsync(userId, includeArchived, visibility, kind, cancellationToken);
         return items.Select(MapDto).ToList();
     }
 
@@ -267,6 +294,7 @@ public sealed class ReportExplorerService(
             throw new ArgumentException("O nome do modelo é obrigatório.");
 
         var visibility = NormalizeVisibility(request.Visibility);
+        var kind = NormalizeKind(request.Kind);
         var now = DateTime.UtcNow;
 
         var entity = new ReportExplorer
@@ -274,6 +302,7 @@ public sealed class ReportExplorerService(
             Id = Guid.NewGuid(),
             OwnerUserId = userId,
             Visibility = visibility,
+            Kind = kind,
             Name = request.Name.Trim(),
             Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
             QueryDefinitionJson = string.IsNullOrWhiteSpace(request.QueryDefinitionJson) ? "{}" : request.QueryDefinitionJson,
@@ -307,6 +336,8 @@ public sealed class ReportExplorerService(
             entity.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
         if (!string.IsNullOrWhiteSpace(request.Visibility))
             entity.Visibility = NormalizeVisibility(request.Visibility);
+        if (!string.IsNullOrWhiteSpace(request.Kind))
+            entity.Kind = NormalizeKind(request.Kind);
         if (!string.IsNullOrWhiteSpace(request.QueryDefinitionJson))
             entity.QueryDefinitionJson = request.QueryDefinitionJson;
         if (!string.IsNullOrWhiteSpace(request.WidgetsJson))
@@ -405,6 +436,11 @@ public sealed class ReportExplorerService(
         => string.Equals(visibility?.Trim(), ReportExplorer.VisibilityTeam, StringComparison.OrdinalIgnoreCase)
             ? ReportExplorer.VisibilityTeam
             : ReportExplorer.VisibilityPrivate;
+
+    private static string NormalizeKind(string? kind)
+        => string.Equals(kind?.Trim(), ReportExplorer.KindDashboard, StringComparison.OrdinalIgnoreCase)
+            ? ReportExplorer.KindDashboard
+            : ReportExplorer.KindReport;
 
     private static (DateTime? From, DateTime? To, string? WindowLabel) ResolveInteractiveDateWindow(
         ReportDatasetType datasetType,
@@ -692,8 +728,29 @@ public sealed class ReportExplorerService(
     private List<ReportExploreColumnDto> BuildColumnDtos(ReportDatasetType datasetType, IReadOnlyList<string> columns)
     {
         var catalogItem = catalogProvider.GetAll().FirstOrDefault(c => c.DatasetType == (int)datasetType);
-        var metaByField = (catalogItem?.FieldMetadata ?? [])
-            .ToDictionary(f => f.Field, StringComparer.OrdinalIgnoreCase);
+        var metaList = catalogItem?.FieldMetadata ?? [];
+        var metaByField = metaList.ToDictionary(f => f.Field, StringComparer.OrdinalIgnoreCase);
+
+        // Quando skipSampleLoad=true (SQL puro sem tabela), devolve as colunas do catálogo
+        // para que o Inspetor e a Barra de Filtros continuem populados sem consultar a tabela.
+        if (columns.Count == 0)
+        {
+            if (metaList.Count > 0)
+            {
+                return metaList
+                    .Select(meta => new ReportExploreColumnDto(meta.Field, meta.Label ?? meta.Field, meta.DataType ?? "string"))
+                    .ToList();
+            }
+
+            if (catalogItem?.Fields is { Count: > 0 })
+            {
+                return catalogItem.Fields
+                    .Select(f => new ReportExploreColumnDto(f, f, "string"))
+                    .ToList();
+            }
+
+            return [];
+        }
 
         return columns.Select(col =>
         {
@@ -752,6 +809,7 @@ public sealed class ReportExplorerService(
         Id = e.Id,
         OwnerUserId = e.OwnerUserId,
         Visibility = e.Visibility,
+        Kind = string.IsNullOrWhiteSpace(e.Kind) ? ReportExplorer.KindReport : e.Kind,
         Name = e.Name,
         Description = e.Description,
         QueryDefinitionJson = e.QueryDefinitionJson,

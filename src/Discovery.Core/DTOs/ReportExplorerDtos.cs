@@ -103,6 +103,7 @@ public sealed record ReportExploreResponse
     public List<ReportExploreColumnDto> Columns { get; init; } = [];
     public List<IReadOnlyDictionary<string, object?>> Rows { get; init; } = [];
     public Dictionary<string, ReportExploreAggregationResult> Aggregations { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<ReportExploreWidgetSpec>? Widgets { get; init; }
     public ReportExploreMeta Meta { get; init; } = new();
 }
 
@@ -127,6 +128,8 @@ public sealed record ReportExplorerDto
     public Guid Id { get; init; }
     public Guid OwnerUserId { get; init; }
     public string Visibility { get; init; } = "private";
+    /// <summary>report | dashboard</summary>
+    public string Kind { get; init; } = "report";
     public string Name { get; init; } = string.Empty;
     public string? Description { get; init; }
     public string QueryDefinitionJson { get; init; } = "{}";
@@ -144,6 +147,8 @@ public sealed record CreateReportExplorerRequest
     public string? Description { get; init; }
     /// <summary>private | team</summary>
     public string Visibility { get; init; } = "private";
+    /// <summary>report | dashboard</summary>
+    public string Kind { get; init; } = "report";
     public string QueryDefinitionJson { get; init; } = "{}";
     public string WidgetsJson { get; init; } = "[]";
 }
@@ -154,6 +159,8 @@ public sealed record UpdateReportExplorerRequest
     public string? Description { get; init; }
     /// <summary>private | team</summary>
     public string? Visibility { get; init; }
+    /// <summary>report | dashboard</summary>
+    public string? Kind { get; init; }
     public string? QueryDefinitionJson { get; init; }
     public string? WidgetsJson { get; init; }
     public bool? IsArchived { get; init; }

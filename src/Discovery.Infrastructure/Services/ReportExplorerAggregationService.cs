@@ -51,6 +51,67 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
     public static bool SupportsSqlAggregation(ReportDatasetType datasetType)
         => SqlSupportedDatasets.Contains(datasetType);
 
+    private static readonly HashSet<string> SupportedSqlFilterKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "status", "state", "isOpen", "unassigned", "priority", "severity", "slaBreached",
+        "pendingReboot", "maintenanceEnabled", "isPending", "isInstalled", "requiresReboot",
+        "isBillable", "category", "osName", "operatingSystem", "workflowStateName", "source",
+        "sourceType", "decision", "alertCode", "channel", "classification", "approvalState",
+        "dedupHit", "kind", "modelVersion", "role", "clientName", "siteName", "agentHostname",
+        "hostname", "departmentName", "assignedToUserName", "userName"
+    };
+
+    private static readonly HashSet<string> TimeSeriesWidgetTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "timeseries", "line", "area"
+    };
+
+    /// <summary>
+    /// Indica se toda a consulta pode ser respondida exclusivamente via agregação SQL
+    /// (sem precisar carregar a amostra de 100 linhas para tabela/fallback).
+    /// </summary>
+    public static bool CanRunPureSql(ReportExploreRequest request)
+    {
+        if (request.Widgets is null || request.Widgets.Count == 0)
+            return false;
+
+        if (HasUnhandledFilters(request.Filters))
+            return false;
+
+        var isMultiSource = request.DataSources is { Count: > 1 };
+        foreach (var w in request.Widgets)
+        {
+            if (string.Equals(w.Type, "table", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (HasUnhandledFilters(w.Filters))
+                return false;
+
+            var target = w.DatasetType ?? request.DatasetType;
+            if ((isMultiSource && !w.DatasetType.HasValue) || !SqlSupportedDatasets.Contains(target))
+                return false;
+        }
+
+        return true;
+    }
+
+    public static bool HasUnhandledFilters(Dictionary<string, object?>? filters)
+    {
+        if (filters is null || filters.Count == 0)
+            return false;
+
+        foreach (var (key, value) in filters)
+        {
+            if (string.IsNullOrWhiteSpace(key) || value is null || string.IsNullOrWhiteSpace(value.ToString()))
+                continue;
+            if (StandardScopeOrMetaKeys.Contains(key) || SupportedSqlFilterKeys.Contains(key))
+                continue;
+            return true;
+        }
+
+        return false;
+    }
+
     public async Task<Dictionary<string, ReportExploreAggregationResult>> AggregateAsync(
         ReportExploreRequest request,
         ReportScopeResolution scope,
@@ -87,11 +148,11 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
 
             var targetDataset = widget.DatasetType ?? request.DatasetType;
 
-            if (isMultiSource || !SqlSupportedDatasets.Contains(targetDataset))
+            if ((isMultiSource && !widget.DatasetType.HasValue) || !SqlSupportedDatasets.Contains(targetDataset))
             {
                 var fallback = AggregateOverSample(widget, widgetId, targetDataset, sampleRows);
                 if (isMultiSource)
-                    fallback.Warnings.Add("Consulta multi-source complexa: agregacao executada sobre a amostra retornada (aggregationMode = 'sample').");
+                    fallback.Warnings.Add("Consulta multi-source sem datasetType explícito no widget: agregação executada sobre a amostra (aggregationMode = 'sample').");
                 else
                     fallback.Warnings.Add($"Dataset '{targetDataset}' sem agregacao SQL dedicada; exibindo calculo sobre a amostra.");
                 results[widgetId] = fallback;
@@ -149,12 +210,11 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         }
 
         var mergedFilters = MergeWidgetFilters(filters, widget.Filters);
-        var hasCustomOrWidgetFilters = HasCustomOrWidgetFilters(mergedFilters, widget.Filters);
 
-        // Quando ha filtros dinamicos / cross-filters / filtros de widget (ex.: status, priority, osName, agentId),
-        // aplica os filtros de widget sobre sampleRows (que ja vem filtrada pelos filtros globais e cross-filters)
-        // para garantir 100% de consistencia entre KPIs, graficos e tabela.
-        if (hasCustomOrWidgetFilters)
+        // Apenas cai para a amostra quando houver algum filtro customizado não suportado diretamente em SQL.
+        // Filtros comuns (status, priority, severity, slaBreached, pendingReboot, isPending, isInstalled,
+        // isBillable, category, osName, isOpen, unassigned, etc.) são aplicados em SQL sobre a tabela inteira!
+        if (HasUnhandledFilters(mergedFilters))
         {
             var filteredSample = FilterSampleRows(sampleRows, widget.Filters);
             var sampleResult = AggregateOverSample(widget, widgetId, datasetType, filteredSample);
@@ -234,11 +294,20 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             });
 
         var isTemporal = !string.IsNullOrWhiteSpace(dateBucket);
-        var buckets = isTemporal
-            ? grouped.OrderBy(b => b.Label, StringComparer.Ordinal).Take(limit).ToList()
-            : (sortDesc
+        List<ReportExploreAggregationBucket> buckets;
+        if (isTemporal)
+        {
+            var rawBuckets = grouped.ToList();
+            if (TimeSeriesWidgetTypes.Contains(widget.Type))
+                rawBuckets = FillTemporalGapBuckets(rawBuckets, from, to, dateBucket!, limit);
+            buckets = rawBuckets.OrderBy(b => b.Label, StringComparer.Ordinal).TakeLast(limit).ToList();
+        }
+        else
+        {
+            buckets = sortDesc
                 ? grouped.OrderByDescending(b => b.Value).ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase).Take(limit).ToList()
-                : grouped.OrderBy(b => b.Value).ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase).Take(limit).ToList());
+                : grouped.OrderBy(b => b.Value).ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase).Take(limit).ToList();
+        }
 
         return new ReportExploreAggregationResult
         {
@@ -287,25 +356,100 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         "clientId", "siteId", "from", "to", "limit", "allRows", "orderBy", "descending", "__exploreMode", "__userScope"
     };
 
-    private static bool HasCustomOrWidgetFilters(
-        Dictionary<string, object?>? mergedFilters,
-        Dictionary<string, object?>? widgetFilters)
+    private static string? GetFilterString(Dictionary<string, object?>? filters, params string[] keys)
     {
-        if (widgetFilters is { Count: > 0 })
-            return true;
+        if (filters is null || filters.Count == 0)
+            return null;
 
-        if (mergedFilters is null || mergedFilters.Count == 0)
-            return false;
-
-        foreach (var (key, value) in mergedFilters)
+        foreach (var k in keys)
         {
-            if (StandardScopeOrMetaKeys.Contains(key))
-                continue;
-            if (value is not null && !string.IsNullOrWhiteSpace(value.ToString()))
-                return true;
+            if (filters.TryGetValue(k, out var val) && val is not null)
+            {
+                var s = val.ToString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(s))
+                    return s;
+            }
+        }
+        return null;
+    }
+
+    private static bool? GetFilterBool(Dictionary<string, object?>? filters, params string[] keys)
+    {
+        var raw = GetFilterString(filters, keys);
+        if (raw is null) return null;
+        if (bool.TryParse(raw, out var b)) return b;
+        return raw.ToLowerInvariant() switch
+        {
+            "1" or "sim" or "yes" or "violado" => true,
+            "0" or "nao" or "não" or "no" or "ok" => false,
+            _ => null
+        };
+    }
+
+    private static bool MatchesEqualsOrContains(string? actual, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(actual))
+            return false;
+        return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)
+               || actual.Contains(expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<ReportExploreAggregationBucket> FillTemporalGapBuckets(
+        List<ReportExploreAggregationBucket> existing,
+        DateTime? from,
+        DateTime? to,
+        string dateBucket,
+        int limit)
+    {
+        if (!from.HasValue || !to.HasValue || to.Value < from.Value)
+            return existing;
+
+        const int maxGeneratedBuckets = 120;
+        var map = existing.ToDictionary(b => b.Label, StringComparer.Ordinal);
+        var filled = new List<ReportExploreAggregationBucket>();
+
+        var cursor = DateTime.SpecifyKind(from.Value, DateTimeKind.Utc);
+        var end = DateTime.SpecifyKind(to.Value, DateTimeKind.Utc);
+        var count = 0;
+
+        cursor = dateBucket switch
+        {
+            "hour" => new DateTime(cursor.Year, cursor.Month, cursor.Day, cursor.Hour, 0, 0, DateTimeKind.Utc),
+            "month" => new DateTime(cursor.Year, cursor.Month, 1, 0, 0, 0, DateTimeKind.Utc),
+            _ => new DateTime(cursor.Year, cursor.Month, cursor.Day, 0, 0, 0, DateTimeKind.Utc)
+        };
+
+        while (cursor <= end)
+        {
+            if (++count > maxGeneratedBuckets)
+                return existing;
+
+            var label = FormatGroupLabel(null, cursor, dateBucket);
+            if (filled.Count == 0 || !string.Equals(filled[^1].Label, label, StringComparison.Ordinal))
+            {
+                filled.Add(map.TryGetValue(label, out var found)
+                    ? found
+                    : new ReportExploreAggregationBucket(label, 0d, 0));
+            }
+
+            cursor = dateBucket switch
+            {
+                "hour" => cursor.AddHours(1),
+                "week" => cursor.AddDays(7),
+                "month" => cursor.AddMonths(1),
+                _ => cursor.AddDays(1)
+            };
         }
 
-        return false;
+        // Garante que qualquer bucket existente fora da grade exata não seja perdido
+        var filledLabels = filled.Select(b => b.Label).ToHashSet(StringComparer.Ordinal);
+        foreach (var b in existing)
+        {
+            if (!filledLabels.Contains(b.Label))
+                filled.Add(b);
+        }
+
+        return filled.Count > 0 ? filled : existing;
     }
 
     private static IReadOnlyList<IReadOnlyDictionary<string, object?>> FilterSampleRows(
@@ -374,26 +518,26 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
 
         return datasetType switch
         {
-            ReportDatasetType.Agents => await ProjectAgentsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.AgentHardware => await ProjectAgentHardwareAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, gKey, mKey, ct),
-            ReportDatasetType.Tickets => await ProjectTicketsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.TicketWorklogs => await ProjectTicketWorklogsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.TicketCsat => await ProjectTicketCsatAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.PatchCompliance => await ProjectPatchComplianceAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, gKey, mKey, ct),
-            ReportDatasetType.WindowsUpdates => await ProjectWindowsUpdatesAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.SensorRollups => await ProjectSensorRollupsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.AgentSensors => await ProjectAgentSensorsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, gKey, mKey, ct),
-            ReportDatasetType.RemoteSessions => await ProjectRemoteSessionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.AutomationExecutions => await ProjectAutomationExecutionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.AgentMonitoringEvents => await ProjectMonitoringEventsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.AutoTicketExecutions => await ProjectAutoTicketExecutionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.AiCostUsage => await ProjectAiCostUsageAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, gKey, mKey, ct),
-            ReportDatasetType.TechnicianMetrics => await ProjectTechnicianMetricsAsync(scope, effectiveClientId, from, to, gKey, mKey, ct),
+            ReportDatasetType.Agents => await ProjectAgentsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.AgentHardware => await ProjectAgentHardwareAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, filters, gKey, mKey, ct),
+            ReportDatasetType.Tickets => await ProjectTicketsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.TicketWorklogs => await ProjectTicketWorklogsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.TicketCsat => await ProjectTicketCsatAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.PatchCompliance => await ProjectPatchComplianceAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, filters, gKey, mKey, ct),
+            ReportDatasetType.WindowsUpdates => await ProjectWindowsUpdatesAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.SensorRollups => await ProjectSensorRollupsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.AgentSensors => await ProjectAgentSensorsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, filters, gKey, mKey, ct),
+            ReportDatasetType.RemoteSessions => await ProjectRemoteSessionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.AutomationExecutions => await ProjectAutomationExecutionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.AgentMonitoringEvents => await ProjectMonitoringEventsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.AutoTicketExecutions => await ProjectAutoTicketExecutionsAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.AiCostUsage => await ProjectAiCostUsageAsync(scope, effectiveClientId, effectiveSiteId, allowedClients, from, to, filters, gKey, mKey, ct),
+            ReportDatasetType.TechnicianMetrics => await ProjectTechnicianMetricsAsync(scope, effectiveClientId, from, to, filters, gKey, mKey, ct),
             _ => []
         };
     }
 
-    private async Task<List<AggRow>> ProjectAgentsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectAgentsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from a in db.Agents.AsNoTracking()
                 join s in db.Sites.AsNoTracking() on a.SiteId equals s.Id
@@ -416,9 +560,33 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             Status = x.a.Status.ToString(),
             OsName = x.a.OperatingSystem,
             PendingReboot = x.a.PendingReboot,
+            MaintenanceEnabled = x.a.MaintenanceEnabled,
             LastSeenAt = x.a.LastSeenAt,
             CreatedAt = x.a.CreatedAt
         }).ToListAsync(ct);
+
+        var statusFilter = GetFilterString(filters, "status", "state");
+        var osFilter = GetFilterString(filters, "osName", "operatingSystem");
+        var pendingRebootFilter = GetFilterBool(filters, "pendingReboot");
+        var maintFilter = GetFilterBool(filters, "maintenanceEnabled");
+        var clientNameFilter = GetFilterString(filters, "clientName");
+        var siteNameFilter = GetFilterString(filters, "siteName");
+        var hostFilter = GetFilterString(filters, "agentHostname", "hostname");
+
+        if (statusFilter is not null)
+            items = items.Where(x => string.Equals(x.Status, statusFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (osFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.OsName, osFilter)).ToList();
+        if (pendingRebootFilter.HasValue)
+            items = items.Where(x => x.PendingReboot == pendingRebootFilter.Value).ToList();
+        if (maintFilter.HasValue)
+            items = items.Where(x => x.MaintenanceEnabled == maintFilter.Value).ToList();
+        if (clientNameFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.ClientName, clientNameFilter)).ToList();
+        if (siteNameFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.SiteName, siteNameFilter)).ToList();
+        if (hostFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.AgentHostname, hostFilter)).ToList();
 
         return items.Select(x => new AggRow(
             GroupKey: g switch
@@ -436,7 +604,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectAgentHardwareAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectAgentHardwareAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from hw in db.AgentHardwareInfos.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on hw.AgentId equals a.Id
@@ -467,6 +635,15 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.hw.CollectedAt
         }).ToListAsync(ct);
 
+        var osFilter = GetFilterString(filters, "osName", "operatingSystem");
+        var clientNameFilter = GetFilterString(filters, "clientName");
+        var siteNameFilter = GetFilterString(filters, "siteName");
+        var hostFilter = GetFilterString(filters, "agentHostname", "hostname");
+        if (osFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.OsName, osFilter)).ToList();
+        if (clientNameFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.ClientName, clientNameFilter)).ToList();
+        if (siteNameFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.SiteName, siteNameFilter)).ToList();
+        if (hostFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.AgentHostname, hostFilter)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -492,7 +669,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectTicketsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectTicketsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from t in db.Tickets.AsNoTracking().Where(t => t.DeletedAt == null)
                 join c in db.Clients.AsNoTracking() on t.ClientId equals c.Id into cj
@@ -533,6 +710,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.DepartmentName,
             x.WorkflowStateName,
             x.AssignedToUserName,
+            x.t.AssignedToUserId,
             x.t.Category,
             Priority = x.t.Priority.ToString(),
             x.t.SlaBreached,
@@ -541,6 +719,53 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.t.CreatedAt,
             x.t.ClosedAt
         }).ToListAsync(ct);
+
+        var isOpenFilter = GetFilterBool(filters, "isOpen");
+        var unassignedFilter = GetFilterBool(filters, "unassigned");
+        var statusFilter = GetFilterString(filters, "status", "state", "workflowStateName");
+        var priorityFilter = GetFilterString(filters, "priority");
+        var slaBreachedFilter = GetFilterBool(filters, "slaBreached");
+        var categoryFilter = GetFilterString(filters, "category");
+        var clientNameFilter = GetFilterString(filters, "clientName");
+        var siteNameFilter = GetFilterString(filters, "siteName");
+        var hostFilter = GetFilterString(filters, "agentHostname", "hostname");
+        var deptFilter = GetFilterString(filters, "departmentName");
+        var assigneeFilter = GetFilterString(filters, "assignedToUserName", "userName");
+
+        if (isOpenFilter.HasValue)
+            items = items.Where(x => isOpenFilter.Value ? x.ClosedAt == null : x.ClosedAt != null).ToList();
+        if (unassignedFilter.HasValue)
+            items = items.Where(x => unassignedFilter.Value ? x.AssignedToUserId == null : x.AssignedToUserId != null).ToList();
+        if (statusFilter is not null)
+        {
+            var sl = statusFilter.ToLowerInvariant();
+            if (sl is "open" or "aberto" or "abertos")
+                items = items.Where(x => x.ClosedAt == null).ToList();
+            else if (sl is "closed" or "fechado" or "fechados" or "resolved" or "resolvido")
+                items = items.Where(x => x.ClosedAt != null).ToList();
+            else if (sl is "unassigned" or "sem atribuicao" or "sem atribuição" or "nao atribuido" or "não atribuído")
+                items = items.Where(x => x.ClosedAt == null && x.AssignedToUserId == null).ToList();
+            else if (sl is "in_progress" or "inprogress" or "em atendimento")
+                items = items.Where(x => x.ClosedAt == null && x.AssignedToUserId != null).ToList();
+            else
+                items = items.Where(x => MatchesEqualsOrContains(x.WorkflowStateName, statusFilter)).ToList();
+        }
+        if (priorityFilter is not null)
+            items = items.Where(x => string.Equals(x.Priority, priorityFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (slaBreachedFilter.HasValue)
+            items = items.Where(x => x.SlaBreached == slaBreachedFilter.Value).ToList();
+        if (categoryFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.Category, categoryFilter)).ToList();
+        if (clientNameFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.ClientName, clientNameFilter)).ToList();
+        if (siteNameFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.SiteName, siteNameFilter)).ToList();
+        if (hostFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.AgentHostname, hostFilter)).ToList();
+        if (deptFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.DepartmentName, deptFilter)).ToList();
+        if (assigneeFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.AssignedToUserName, assigneeFilter)).ToList();
 
         var nowUtc = DateTime.UtcNow;
         return items.Select(x => new AggRow(
@@ -571,7 +796,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectTicketWorklogsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectTicketWorklogsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from w in db.TicketWorklogs.AsNoTracking()
                 join t in db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null) on w.TicketId equals t.Id
@@ -608,6 +833,15 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.UserName
         }).ToListAsync(ct);
 
+        var isBillableFilter = GetFilterBool(filters, "isBillable");
+        var userFilter = GetFilterString(filters, "userName", "assignedToUserName");
+        var clientNameFilter = GetFilterString(filters, "clientName");
+        var siteNameFilter = GetFilterString(filters, "siteName");
+        if (isBillableFilter.HasValue) items = items.Where(x => x.IsBillable == isBillableFilter.Value).ToList();
+        if (userFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.UserName, userFilter)).ToList();
+        if (clientNameFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.ClientName, clientNameFilter)).ToList();
+        if (siteNameFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.SiteName, siteNameFilter)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -623,7 +857,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectTicketCsatAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectTicketCsatAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         // Estritamente Rating != null (null != 0)
         var q = from t in db.Tickets.AsNoTracking().Where(x => x.DeletedAt == null && x.Rating != null)
@@ -656,6 +890,16 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.ClientName,
             x.UserName
         }).ToListAsync(ct);
+
+        var priorityFilter = GetFilterString(filters, "priority");
+        var clientNameFilter = GetFilterString(filters, "clientName");
+        var userFilter = GetFilterString(filters, "assignedToUserName", "userName");
+        if (priorityFilter is not null)
+            items = items.Where(x => string.Equals(x.Priority, priorityFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (clientNameFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.ClientName, clientNameFilter)).ToList();
+        if (userFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.UserName, userFilter)).ToList();
 
         Dictionary<Guid, string>? siteNames = null;
         Dictionary<Guid, string>? agentNames = null;
@@ -697,7 +941,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectPatchComplianceAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectPatchComplianceAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from u in db.AgentWindowsUpdates.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on u.AgentId equals a.Id
@@ -723,6 +967,17 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             Status = x.u.Status.ToString()
         }).ToListAsync(ct);
 
+        var sevFilter = GetFilterString(filters, "severity");
+        var statusFilter = GetFilterString(filters, "status");
+        var isPendingFilter = GetFilterBool(filters, "isPending");
+        var isInstalledFilter = GetFilterBool(filters, "isInstalled");
+        var reqRebootFilter = GetFilterBool(filters, "requiresReboot");
+        if (sevFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.Severity, sevFilter)).ToList();
+        if (statusFilter is not null) items = items.Where(x => string.Equals(x.Status, statusFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (isPendingFilter.HasValue) items = items.Where(x => x.IsPending == isPendingFilter.Value).ToList();
+        if (isInstalledFilter.HasValue) items = items.Where(x => x.IsInstalled == isInstalledFilter.Value).ToList();
+        if (reqRebootFilter.HasValue) items = items.Where(x => x.RequiresReboot == reqRebootFilter.Value).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -745,7 +1000,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectWindowsUpdatesAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectWindowsUpdatesAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from u in db.AgentWindowsUpdates.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on u.AgentId equals a.Id
@@ -776,6 +1031,21 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.u.ReportedAt
         }).ToListAsync(ct);
 
+        var sevFilter = GetFilterString(filters, "severity");
+        var classFilter = GetFilterString(filters, "classification");
+        var approvalFilter = GetFilterString(filters, "approvalState");
+        var statusFilter = GetFilterString(filters, "status");
+        var isPendingFilter = GetFilterBool(filters, "isPending");
+        var isInstalledFilter = GetFilterBool(filters, "isInstalled");
+        var reqRebootFilter = GetFilterBool(filters, "requiresReboot");
+        if (sevFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.Severity, sevFilter)).ToList();
+        if (classFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.Classification, classFilter)).ToList();
+        if (approvalFilter is not null) items = items.Where(x => string.Equals(x.ApprovalState, approvalFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (statusFilter is not null) items = items.Where(x => string.Equals(x.Status, statusFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (isPendingFilter.HasValue) items = items.Where(x => x.IsPending == isPendingFilter.Value).ToList();
+        if (isInstalledFilter.HasValue) items = items.Where(x => x.IsInstalled == isInstalledFilter.Value).ToList();
+        if (reqRebootFilter.HasValue) items = items.Where(x => x.RequiresReboot == reqRebootFilter.Value).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -799,7 +1069,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectSensorRollupsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectSensorRollupsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from r in db.AgentSensorRollups.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on r.AgentId equals a.Id
@@ -830,6 +1100,9 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.r.Failures
         }).ToListAsync(ct);
 
+        var chFilter = GetFilterString(filters, "channel");
+        if (chFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.Channel, chFilter)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -853,7 +1126,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectAgentSensorsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectAgentSensorsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from st in db.AgentSensorStates.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on st.AgentId equals a.Id
@@ -876,6 +1149,11 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             Severity = x.st.Severity.HasValue ? x.st.Severity.Value.ToString() : "Sem severidade"
         }).ToListAsync(ct);
 
+        var statusFilter = GetFilterString(filters, "status");
+        var sevFilter = GetFilterString(filters, "severity");
+        if (statusFilter is not null) items = items.Where(x => string.Equals(x.Status, statusFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (sevFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.Severity, sevFilter)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -891,7 +1169,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectRemoteSessionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectRemoteSessionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from rs in db.RemoteSessions.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on rs.AgentId equals a.Id
@@ -922,6 +1200,11 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.rs.StartedAt
         }).ToListAsync(ct);
 
+        var kindFilter = GetFilterString(filters, "kind");
+        var statusFilter = GetFilterString(filters, "status");
+        if (kindFilter is not null) items = items.Where(x => string.Equals(x.Kind, kindFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (statusFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.Status, statusFilter)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -943,7 +1226,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectAutomationExecutionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectAutomationExecutionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from aer in db.AutomationExecutionReports.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on aer.AgentId equals a.Id
@@ -970,6 +1253,11 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.aer.CreatedAt
         }).ToListAsync(ct);
 
+        var statusFilter = GetFilterString(filters, "status");
+        var srcFilter = GetFilterString(filters, "sourceType");
+        if (statusFilter is not null) items = items.Where(x => string.Equals(x.Status, statusFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (srcFilter is not null) items = items.Where(x => string.Equals(x.SourceType, srcFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -986,7 +1274,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectMonitoringEventsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectMonitoringEventsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from ev in db.AgentMonitoringEvents.AsNoTracking()
                 join c in db.Clients.AsNoTracking() on ev.ClientId equals c.Id into cj
@@ -1022,6 +1310,13 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.ev.OccurredAt
         }).ToListAsync(ct);
 
+        var sevFilter = GetFilterString(filters, "severity");
+        var sourceFilter = GetFilterString(filters, "source");
+        var alertFilter = GetFilterString(filters, "alertCode");
+        if (sevFilter is not null) items = items.Where(x => string.Equals(x.Severity, sevFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (sourceFilter is not null) items = items.Where(x => string.Equals(x.Source, sourceFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (alertFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.AlertCode, alertFilter)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -1038,7 +1333,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectAutoTicketExecutionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectAutoTicketExecutionsAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from ex in db.AutoTicketRuleExecutions.AsNoTracking()
                 join a in db.Agents.AsNoTracking() on ex.AgentId equals a.Id into aj
@@ -1074,6 +1369,11 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.ex.EvaluatedAt
         }).ToListAsync(ct);
 
+        var decFilter = GetFilterString(filters, "decision");
+        var dedupFilter = GetFilterBool(filters, "dedupHit");
+        if (decFilter is not null) items = items.Where(x => string.Equals(x.Decision, decFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (dedupFilter.HasValue) items = items.Where(x => x.DedupHit == dedupFilter.Value).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -1089,7 +1389,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectAiCostUsageAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectAiCostUsageAsync(ReportScopeResolution scope, Guid? clientId, Guid? siteId, IReadOnlyList<Guid> allowedClients, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from msg in db.AiChatMessages.AsNoTracking()
                 join s in db.AiChatSessions.AsNoTracking().Where(x => x.DeletedAt == null) on msg.SessionId equals s.Id
@@ -1127,6 +1427,11 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.msg.CreatedAt
         }).ToListAsync(ct);
 
+        var modelFilter = GetFilterString(filters, "modelVersion");
+        var roleFilter = GetFilterString(filters, "role");
+        if (modelFilter is not null) items = items.Where(x => MatchesEqualsOrContains(x.ModelVersion, modelFilter)).ToList();
+        if (roleFilter is not null) items = items.Where(x => string.Equals(x.Role, roleFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
         return items.Select(x => new AggRow(
             GroupKey: g switch
             {
@@ -1146,7 +1451,7 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
         )).ToList();
     }
 
-    private async Task<List<AggRow>> ProjectTechnicianMetricsAsync(ReportScopeResolution scope, Guid? clientId, DateTime? from, DateTime? to, string g, string m, CancellationToken ct)
+    private async Task<List<AggRow>> ProjectTechnicianMetricsAsync(ReportScopeResolution scope, Guid? clientId, DateTime? from, DateTime? to, Dictionary<string, object?>? filters, string g, string m, CancellationToken ct)
     {
         var q = from snap in db.TechnicianMetricsSnapshots.AsNoTracking()
                 join u in db.Users.AsNoTracking() on snap.UserId equals u.Id into uj
@@ -1178,6 +1483,13 @@ public sealed class ReportExplorerAggregationService(DiscoveryDbContext db) : IR
             x.snap.OpenNow,
             x.snap.ComputedAt
         }).ToListAsync(ct);
+
+        var clientNameFilter = GetFilterString(filters, "clientName");
+        var userFilter = GetFilterString(filters, "userName", "assignedToUserName");
+        if (clientNameFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.ClientName, clientNameFilter)).ToList();
+        if (userFilter is not null)
+            items = items.Where(x => MatchesEqualsOrContains(x.UserName, userFilter)).ToList();
 
         return items.Select(x => new AggRow(
             GroupKey: g switch
