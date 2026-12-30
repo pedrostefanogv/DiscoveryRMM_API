@@ -12,6 +12,129 @@ namespace Discovery.Infrastructure.Services;
 /// </summary>
 public sealed class ReportExplorerHtmlComposer
 {
+    private static readonly HashSet<string> KnownTechnicalIdFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "id", "clientId", "siteId", "agentId", "ticketId", "departmentId",
+        "workflowStateId", "assignedToUserId", "requesterUserId", "ownerUserId",
+        "createdByUserId", "updatedByUserId", "ruleId", "runId", "sensorId",
+        "targetId", "parentId", "policyId", "approvalId", "templateId",
+        "scheduleId", "executionId", "sessionId", "scriptId", "packageId",
+        "userId", "groupId", "roleId", "externalId", "alertId", "eventId"
+    };
+
+    /// <summary>
+    /// Identifica colunas técnicas de ID/GUID (ex.: clientId, siteId, agentId, workflowStateId)
+    /// para ocultá-las por padrão na exibição/exportação — mantendo identificadores humanos como kbId (KB5066383).
+    /// </summary>
+    public static bool IsTechnicalIdColumn(
+        ReportExploreColumnDto col,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>>? sampleRows = null)
+    {
+        var rawField = col.Field?.Trim() ?? string.Empty;
+        var baseField = rawField.Contains('.') ? rawField[(rawField.LastIndexOf('.') + 1)..] : rawField;
+
+        if (string.Equals(baseField, "kbId", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(baseField, "kb_id", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var typeLower = col.DataType?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (typeLower is "guid" or "uuid")
+            return true;
+
+        if (KnownTechnicalIdFields.Contains(baseField))
+            return true;
+
+        if (baseField.EndsWith("Id", StringComparison.Ordinal) || baseField.EndsWith("_id", StringComparison.OrdinalIgnoreCase))
+        {
+            if (sampleRows is { Count: > 0 })
+            {
+                var nonEmpty = sampleRows
+                    .Select(r => r.TryGetValue(col.Field, out var v) ? v?.ToString()?.Trim() : null)
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Take(5)
+                    .ToList();
+
+                if (nonEmpty.Count > 0 && nonEmpty.All(s => Guid.TryParse(s, out _)))
+                    return true;
+                if (nonEmpty.Count == 0)
+                    return true;
+                return false;
+            }
+            return true;
+        }
+
+        // Mesmo sem sufixo "Id", se os valores forem GUIDs puros (ex.: coluna "agent" ou "client"), oculta
+        if (sampleRows is { Count: > 0 })
+        {
+            var nonEmpty = sampleRows
+                .Select(r => r.TryGetValue(col.Field, out var v) ? v?.ToString()?.Trim() : null)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Take(5)
+                .ToList();
+
+            if (nonEmpty.Count > 0 && nonEmpty.All(s => Guid.TryParse(s, out _)))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Seleciona as colunas visíveis da tabela: se o widget 'table' definir explicitamente
+    /// `options.columns`, respeita exatamente a escolha do usuário; caso contrário, oculta
+    /// automaticamente colunas técnicas de ID/GUID.
+    /// </summary>
+    public static IReadOnlyList<ReportExploreColumnDto> SelectDisplayColumns(
+        IReadOnlyList<ReportExploreColumnDto> columns,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> rows,
+        IReadOnlyList<ReportExploreWidgetSpec>? widgets = null)
+    {
+        var tableWidget = widgets?.FirstOrDefault(w => string.Equals(w.Type, "table", StringComparison.OrdinalIgnoreCase));
+        if (tableWidget?.Options is not null
+            && tableWidget.Options.TryGetValue("columns", out var rawCols)
+            && rawCols is not null)
+        {
+            var explicitNames = ExtractStringList(rawCols);
+            if (explicitNames.Count > 0)
+            {
+                var byField = columns.ToDictionary(c => c.Field, StringComparer.OrdinalIgnoreCase);
+                var chosen = new List<ReportExploreColumnDto>(explicitNames.Count);
+                foreach (var name in explicitNames)
+                {
+                    if (byField.TryGetValue(name, out var matched))
+                        chosen.Add(matched);
+                    else
+                        chosen.Add(new ReportExploreColumnDto(name, name, "string"));
+                }
+                return chosen;
+            }
+        }
+
+        var filtered = columns.Where(c => !IsTechnicalIdColumn(c, rows)).ToList();
+        return filtered.Count > 0 ? filtered : columns;
+    }
+
+    private static List<string> ExtractStringList(object raw)
+    {
+        if (raw is IEnumerable<string> strEnum)
+            return strEnum.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList();
+
+        if (raw is System.Text.Json.JsonElement je && je.ValueKind == System.Text.Json.JsonValueKind.Array)
+            return je.EnumerateArray()
+                .Where(e => e.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(e.GetString()))
+                .Select(e => e.GetString()!.Trim())
+                .ToList();
+
+        if (raw is System.Collections.IEnumerable enumerable and not string)
+            return enumerable.Cast<object?>()
+                .Select(x => x?.ToString()?.Trim())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Cast<string>()
+                .ToList();
+
+        return [];
+    }
+
     public string Compose(
         string title,
         string? subtitle,
@@ -229,10 +352,11 @@ public sealed class ReportExplorerHtmlComposer
         sb.Append(data.Meta.SampleLimit);
         sb.Append(" linhas)</div>");
 
-        if (data.Columns.Count > 0)
+        var displayColumns = SelectDisplayColumns(data.Columns, data.Rows, widgets).Take(16).ToList();
+        if (displayColumns.Count > 0)
         {
             sb.Append("<table><thead><tr>");
-            foreach (var col in data.Columns.Take(14))
+            foreach (var col in displayColumns)
             {
                 sb.Append("<th>");
                 sb.Append(WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(col.Label) ? col.Field : col.Label));
@@ -243,7 +367,7 @@ public sealed class ReportExplorerHtmlComposer
             foreach (var row in data.Rows.Take(100))
             {
                 sb.Append("<tr>");
-                foreach (var col in data.Columns.Take(14))
+                foreach (var col in displayColumns)
                 {
                     row.TryGetValue(col.Field, out var rawVal);
                     var text = FormatCell(rawVal);

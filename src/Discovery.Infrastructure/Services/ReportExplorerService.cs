@@ -218,7 +218,7 @@ public sealed class ReportExplorerService(
         return format switch
         {
             "xlsx" => new ReportExploreExportResult(
-                BuildXlsx(title, data),
+                BuildXlsx(title, data, request.Query.Widgets),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 $"{safeFileBase}.xlsx"),
             "pdf" => new ReportExploreExportResult(
@@ -226,7 +226,7 @@ public sealed class ReportExplorerService(
                 "application/pdf",
                 $"{safeFileBase}.pdf"),
             _ => new ReportExploreExportResult(
-                BuildCsv(data),
+                BuildCsv(data, request.Query.Widgets),
                 "text/csv; charset=utf-8",
                 $"{safeFileBase}.csv")
         };
@@ -770,13 +770,14 @@ public sealed class ReportExplorerService(
         return string.IsNullOrWhiteSpace(cleaned) ? "consulta-interativa" : cleaned[..Math.Min(cleaned.Length, 80)];
     }
 
-    public static byte[] BuildCsv(ReportExploreResponse data)
+    public static byte[] BuildCsv(ReportExploreResponse data, IReadOnlyList<ReportExploreWidgetSpec>? widgets = null)
     {
+        var displayColumns = ReportExplorerHtmlComposer.SelectDisplayColumns(data.Columns, data.Rows, widgets);
         var sb = new StringBuilder();
-        sb.AppendLine(string.Join(",", data.Columns.Select(c => EscapeCsvCell(c.Label ?? c.Field))));
+        sb.AppendLine(string.Join(",", displayColumns.Select(c => EscapeCsvCell(c.Label ?? c.Field))));
         foreach (var row in data.Rows)
         {
-            sb.AppendLine(string.Join(",", data.Columns.Select(c =>
+            sb.AppendLine(string.Join(",", displayColumns.Select(c =>
             {
                 row.TryGetValue(c.Field, out var val);
                 return EscapeCsvCell(val?.ToString() ?? string.Empty);
@@ -796,15 +797,16 @@ public sealed class ReportExplorerService(
         return $"\"{safe.Replace("\"", "\"\"")}\"";
     }
 
-    public static byte[] BuildXlsx(string title, ReportExploreResponse data)
+    public static byte[] BuildXlsx(string title, ReportExploreResponse data, IReadOnlyList<ReportExploreWidgetSpec>? widgets = null)
     {
+        var displayColumns = ReportExplorerHtmlComposer.SelectDisplayColumns(data.Columns, data.Rows, widgets);
         using var wb = new XLWorkbook();
         var ws = wb.Worksheets.Add("Dados");
 
-        for (var c = 0; c < data.Columns.Count; c++)
+        for (var c = 0; c < displayColumns.Count; c++)
         {
             var cell = ws.Cell(1, c + 1);
-            cell.Value = string.IsNullOrWhiteSpace(data.Columns[c].Label) ? data.Columns[c].Field : data.Columns[c].Label;
+            cell.Value = string.IsNullOrWhiteSpace(displayColumns[c].Label) ? displayColumns[c].Field : displayColumns[c].Label;
             cell.Style.Font.Bold = true;
             cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#0f4c81");
             cell.Style.Font.FontColor = XLColor.White;
@@ -813,9 +815,9 @@ public sealed class ReportExplorerService(
         for (var r = 0; r < data.Rows.Count; r++)
         {
             var row = data.Rows[r];
-            for (var c = 0; c < data.Columns.Count; c++)
+            for (var c = 0; c < displayColumns.Count; c++)
             {
-                row.TryGetValue(data.Columns[c].Field, out var val);
+                row.TryGetValue(displayColumns[c].Field, out var val);
                 var cell = ws.Cell(r + 2, c + 1);
                 if (val is null) continue;
                 if (val is int i) cell.Value = i;
