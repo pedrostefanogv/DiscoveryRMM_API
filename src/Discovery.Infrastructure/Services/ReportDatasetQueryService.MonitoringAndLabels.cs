@@ -374,6 +374,14 @@ public partial class ReportDatasetQueryService
 
         var rowsRaw = await query.Take(limit).ToListAsync(cancellationToken);
 
+        var agentIds = rowsRaw.Select(x => x.AgentId).Distinct().ToList();
+        var hostnamesByAgentId = agentIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Agents.AsNoTracking()
+                .Where(a => agentIds.Contains(a.Id))
+                .Select(a => new { a.Id, a.Hostname })
+                .ToDictionaryAsync(a => a.Id, a => a.Hostname, cancellationToken);
+
         // Os contadores do agent são CUMULATIVOS e zeram quando ele reinicia. Expor
         // o valor cru fazia qualquer agregação do relatório (SUM/AVG) somar o
         // acumulado em vez do tráfego do período. As colunas de métrica passam a
@@ -384,9 +392,11 @@ public partial class ReportDatasetQueryService
         var rows = rowsRaw.Select(x =>
         {
             var delta = deltas[x.Id];
+            hostnamesByAgentId.TryGetValue(x.AgentId, out var hostname);
             return (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
             {
-                ["id"] = x.Id, ["agentId"] = x.AgentId, ["siteId"] = x.SiteId, ["clientId"] = x.ClientId,
+                ["id"] = x.Id, ["agentId"] = x.AgentId, ["agentHostname"] = hostname ?? x.AgentId.ToString(),
+                ["siteId"] = x.SiteId, ["clientId"] = x.ClientId,
                 ["collectedAt"] = x.CollectedAt, ["receivedAt"] = x.ReceivedAt,
                 ["publishedArtifacts"] = x.PublishedArtifacts,
                 ["replicationsStarted"] = delta.Started,
@@ -409,7 +419,7 @@ public partial class ReportDatasetQueryService
 
         return new ReportQueryResult
         {
-            Columns = ["id", "agentId", "siteId", "clientId", "collectedAt", "receivedAt", "publishedArtifacts",
+            Columns = ["id", "agentId", "agentHostname", "siteId", "clientId", "collectedAt", "receivedAt", "publishedArtifacts",
                 "replicationsStarted", "replicationsSucceeded", "replicationsFailed", "bytesServed", "bytesDownloaded",
                 "replicationsStartedCumulative", "replicationsSucceededCumulative", "replicationsFailedCumulative",
                 "bytesServedCumulative", "bytesDownloadedCumulative", "activeReplications",

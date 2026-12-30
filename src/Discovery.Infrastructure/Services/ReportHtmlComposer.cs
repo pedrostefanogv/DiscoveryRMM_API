@@ -123,7 +123,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
                     }
 
                     @media screen {
-                        .report-shell { max-width: 1280px; margin: 0 auto; padding: 14px 16px; }
+                        .report-shell { width: 100%; max-width: none; margin: 0; padding: 12px 16px; }
                         .report-page-break { border-top: 1px dashed var(--report-border); margin: 14px 0; }
                     }
 

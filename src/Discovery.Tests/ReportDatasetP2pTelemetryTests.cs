@@ -21,6 +21,19 @@ public class ReportDatasetP2pTelemetryTests
         var (agentId, siteId, clientId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         var now = DateTime.UtcNow;
 
+        db.Agents.Add(new Agent
+        {
+            Id = agentId,
+            SiteId = siteId,
+            Hostname = "P2P-NODE-01",
+            OperatingSystem = "Windows 11 Pro",
+            OsVersion = "10.0",
+            AgentVersion = "1.4.0",
+            Status = AgentStatus.Online,
+            LastSeenAt = now,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
         db.P2pAgentTelemetries.AddRange(
             Snapshot(1, agentId, siteId, clientId, now.AddMinutes(-30), served: 500, downloaded: 100, started: 0, succeeded: 0, failed: 0),
             Snapshot(2, agentId, siteId, clientId, now.AddMinutes(-20), served: 900, downloaded: 400, started: 10, succeeded: 8, failed: 1),
@@ -49,6 +62,7 @@ public class ReportDatasetP2pTelemetryTests
         // Valor cru permanece acessível explicitamente.
         Assert.That(rows[1]["bytesServedCumulative"], Is.EqualTo(900L));
         Assert.That(rows[1]["replicationsSucceededCumulative"], Is.EqualTo(8L));
+        Assert.That(rows[0]["agentHostname"], Is.EqualTo("P2P-NODE-01"));
     }
 
     [Test]
@@ -108,7 +122,7 @@ public class ReportDatasetP2pTelemetryTests
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            var allowedTypes = new HashSet<Type> { typeof(P2pAgentTelemetry) };
+            var allowedTypes = new HashSet<Type> { typeof(P2pAgentTelemetry), typeof(Agent) };
             foreach (var entityType in typeof(P2pAgentTelemetry).Assembly.GetTypes()
                          .Where(type => type.IsClass && type.Namespace is not null &&
                                         type.Namespace.StartsWith("Discovery.Core.Entities", StringComparison.Ordinal))
@@ -117,6 +131,7 @@ public class ReportDatasetP2pTelemetryTests
                 modelBuilder.Ignore(entityType);
             }
             modelBuilder.Entity<P2pAgentTelemetry>(entity => entity.HasKey(item => item.Id));
+            modelBuilder.Entity<Agent>(entity => entity.HasKey(item => item.Id));
         }
     }
 }
