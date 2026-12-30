@@ -185,7 +185,7 @@ public class ReportHtmlComposer : IReportHtmlComposer
         foreach (var group in grouped)
         {
             var groupRows = group.ToList();
-            var title = BuildGroupTitle(layout, group.Key, groupRows.Count);
+            var title = BuildGroupTitle(layout, group.Key, groupRows.Count, groupRows.FirstOrDefault());
             builder.Append("<section class=\"report-group\">");
             builder.Append($"<h2 class=\"report-group-title\">{HtmlEscape(title)}</h2>");
             builder.Append($"<p class=\"report-group-meta\">{groupRows.Count} registro(s)</p>");
@@ -219,9 +219,12 @@ public class ReportHtmlComposer : IReportHtmlComposer
         {
             var groupRows = group.ToList();
             var titleTemplate = level.TitleTemplate ?? "{{value}} ({{count}})";
-            var title = titleTemplate
-                .Replace("{{value}}", group.Key ?? "Nao informado", StringComparison.OrdinalIgnoreCase)
-                .Replace("{{count}}", groupRows.Count.ToString(), StringComparison.OrdinalIgnoreCase);
+            var title = ReportGroupTitleFormatter.Format(
+                titleTemplate,
+                null,
+                group.Key,
+                groupRows.Count,
+                groupRows.FirstOrDefault());
 
             builder.Append("<section class=\"report-group\">");
             builder.Append($"<h2 class=\"report-group-title\">{HtmlEscape(title)}</h2>");
@@ -660,23 +663,22 @@ public class ReportHtmlComposer : IReportHtmlComposer
         return $"{bytes:F0} B";
     }
 
-    private static string BuildGroupTitle(ReportLayoutDefinition layout, string? key, int count)
-    {
-        var value = string.IsNullOrWhiteSpace(key) ? "Nao informado" : key;
-        if (!string.IsNullOrWhiteSpace(layout.GroupTitleTemplate))
-        {
-            return layout.GroupTitleTemplate!
-                .Replace("{{value}}", value, StringComparison.OrdinalIgnoreCase)
-                .Replace("{{count}}", count.ToString(), StringComparison.OrdinalIgnoreCase)
-                .Replace("{value}", value, StringComparison.OrdinalIgnoreCase)
-                .Replace("{count}", count.ToString(), StringComparison.OrdinalIgnoreCase);
-        }
-
-        return string.IsNullOrWhiteSpace(layout.GroupTitlePrefix) ? value : $"{layout.GroupTitlePrefix} {value}";
-    }
+    private static string BuildGroupTitle(
+        ReportLayoutDefinition layout,
+        string? key,
+        int count,
+        IReadOnlyDictionary<string, object?>? sampleRow = null)
+        => ReportGroupTitleFormatter.Format(
+            layout.GroupTitleTemplate,
+            layout.GroupTitlePrefix,
+            key,
+            count,
+            sampleRow);
 
     private static string? GetGroupValue(IReadOnlyDictionary<string, object?> row, string groupBy)
-        => row.TryGetValue(groupBy, out var value) ? value?.ToString() : null;
+        => ReportGroupTitleFormatter.TryResolveFieldValue(row, groupBy, out var value)
+            ? value?.ToString()
+            : null;
 
     private static string CssValueOrDefault(params string?[] values)
     {

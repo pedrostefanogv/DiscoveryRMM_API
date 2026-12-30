@@ -441,6 +441,48 @@ public class ReportCompositeLayoutRenderingTests
     }
 
     [Test]
+    public async Task GroupTitleTemplate_ResolvesFieldTokensFromGroupSampleRow_InHtmlAndMarkdown()
+    {
+        var layoutJson = """
+        {
+          "groupBy": "hw.agentId",
+          "groupTitleTemplate": "Agente: {{hw.agentHostname}} ({{count}})",
+          "hideGroupColumn": true,
+          "columns": [
+            { "field": "hw.agentId", "header": "ID" },
+            { "field": "hw.osName", "header": "SO" }
+          ]
+        }
+        """;
+
+        var data = new ReportQueryResult
+        {
+            Columns = ["hw.agentId", "hw.agentHostname", "hw.osName"],
+            Rows =
+            [
+                new Dictionary<string, object?> { ["hw.agentId"] = "agent-1", ["hw.agentHostname"] = "AORUSAXV2", ["hw.osName"] = "Windows 11" },
+                new Dictionary<string, object?> { ["hw.agentId"] = "agent-1", ["hw.agentHostname"] = "AORUSAXV2", ["hw.osName"] = "Windows 11" },
+                new Dictionary<string, object?> { ["hw.agentId"] = "agent-2", ["hw.agentHostname"] = "PVE01", ["hw.osName"] = "Debian 13" }
+            ]
+        };
+
+        var context = new ReportRenderContext
+        {
+            TemplateName = "Agrupamento por ID",
+            LayoutJson = layoutJson
+        };
+
+        var html = new ReportHtmlComposer().Compose(context, data);
+        Assert.That(html, Does.Contain("<h2 class=\"report-group-title\">Agente: AORUSAXV2 (2)</h2>"));
+        Assert.That(html, Does.Contain("<h2 class=\"report-group-title\">Agente: PVE01 (1)</h2>"));
+
+        var mdDoc = await new MarkdownReportRenderer().RenderAsync(context, data);
+        var md = System.Text.Encoding.UTF8.GetString(mdDoc.Content);
+        Assert.That(md, Does.Contain("## Agente: AORUSAXV2 (2)"));
+        Assert.That(md, Does.Contain("## Agente: PVE01 (1)"));
+    }
+
+    [Test]
     public async Task MarkdownRenderer_WhenRowsExceedPageThreshold_InsertsPageBreakMarkers()
     {
         var renderer = new MarkdownReportRenderer();

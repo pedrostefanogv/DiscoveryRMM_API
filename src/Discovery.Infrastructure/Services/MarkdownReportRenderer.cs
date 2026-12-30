@@ -100,7 +100,7 @@ public class MarkdownReportRenderer : IReportRenderer
         foreach (var group in grouped)
         {
             var groupRows = group.ToList();
-            var title = BuildGroupTitle(layout, group.Key, groupRows.Count);
+            var title = BuildGroupTitle(layout, group.Key, groupRows.Count, groupRows.FirstOrDefault());
 
             sb.AppendLine($"## {EscapeHeading(title)}");
 
@@ -355,20 +355,22 @@ public class MarkdownReportRenderer : IReportRenderer
         return "(sem valor)";
     }
 
-    private static string BuildGroupTitle(ReportLayoutDefinition layout, string? groupValue, int count)
+    private static string BuildGroupTitle(
+        ReportLayoutDefinition layout,
+        string? groupValue,
+        int count,
+        IReadOnlyDictionary<string, object?>? sampleRow = null)
     {
-        var safeValue = groupValue ?? string.Empty;
-        if (!string.IsNullOrWhiteSpace(layout.GroupTitleTemplate))
-        {
-            return layout.GroupTitleTemplate
-                .Replace("{{value}}", safeValue, StringComparison.OrdinalIgnoreCase)
-                .Replace("{{count}}", count.ToString(), StringComparison.OrdinalIgnoreCase)
-                .Replace("{value}", safeValue, StringComparison.OrdinalIgnoreCase)
-                .Replace("{count}", count.ToString(), StringComparison.OrdinalIgnoreCase);
-        }
-
         var prefix = string.IsNullOrWhiteSpace(layout.GroupTitlePrefix) ? "" : layout.GroupTitlePrefix + " ";
-        return $"{prefix}{groupValue ?? "Grupo"} ({count} registro(s))";
+        var fallbackTitle = $"{prefix}{groupValue ?? "Grupo"} ({count} registro(s))";
+        return ReportGroupTitleFormatter.Format(
+            layout.GroupTitleTemplate,
+            layout.GroupTitlePrefix,
+            groupValue,
+            count,
+            sampleRow,
+            fallbackWhenEmpty: string.Empty,
+            defaultWithoutTemplate: fallbackTitle);
     }
 
     private static string ResolveDisplayHeader(ReportLayoutColumnDefinition column)
