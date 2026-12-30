@@ -273,6 +273,61 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
         }
     }
 
+    private string? _lastWarnedServerIdMismatch;
+
+    /// <summary>
+    /// Resolve a chave publica esperada do servidor NATS para validar o claim "iss"
+    /// do auth request. Quando o servidor NATS local reinicia sem server_id fixo,
+    /// ele gera um novo NKey efemero em memoria; nesse caso, se a conexao atual
+    /// for para loopback (ou Nats:AuthCallout:TrustConnectedServerId = true),
+    /// confiamos tambem no ServerInfo.Id da propria conexao autenticada.
+    /// </summary>
+    private string? ResolveExpectedServerPublicKey()
+    {
+        var configured = _configuration["Nats:ServerPublicKey"];
+        var trustConnected = _configuration.GetValue<bool?>("Nats:AuthCallout:TrustConnectedServerId")
+            ?? IsLoopbackNatsUrl(_configuration["Nats:Url"]);
+
+        if (!trustConnected)
+            return configured;
+
+        var liveServerId = _natsConnection.ServerInfo?.Id;
+        if (string.IsNullOrWhiteSpace(liveServerId))
+            return configured;
+
+        if (string.IsNullOrWhiteSpace(configured))
+            return liveServerId;
+
+        var trustedKeys = configured.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (trustedKeys.Contains(liveServerId, StringComparer.Ordinal))
+            return configured;
+
+        if (!string.Equals(_lastWarnedServerIdMismatch, liveServerId, StringComparison.Ordinal))
+        {
+            _lastWarnedServerIdMismatch = liveServerId;
+            _logger.LogWarning(
+                "NATS auth callout: Nats:ServerPublicKey ({Configured}) difere do server_id ativo ({LiveServerId}) na conexao local autenticada. " +
+                "Aceitando o server_id ativo automaticamente para evitar queda dos agentes apos restart/reboot do nats-server.",
+                configured,
+                liveServerId);
+        }
+
+        return $"{configured},{liveServerId}";
+    }
+
+    internal static bool IsLoopbackNatsUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+            return false;
+
+        var host = uri.DnsSafeHost;
+        return string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || (System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip));
+    }
+
     private async Task<string> HandleAuthRequestAsync(
         string requestJwt,
         IAgentAuthService agentAuthService,
@@ -283,7 +338,7 @@ public class NatsAuthCalloutBackgroundService : BackgroundService
         IPortalJwtService? portalJwtService = null,
         CancellationToken ct = default)
     {
-        var expectedServerPublicKey = _configuration["Nats:ServerPublicKey"];
+        var expectedServerPublicKey = ResolveExpectedServerPublicKey();
         var request = ParseAuthRequest(requestJwt, expectedServerPublicKey, out var parseFailureReason);
         if (request is null)
         {
