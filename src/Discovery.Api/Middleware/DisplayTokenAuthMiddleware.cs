@@ -39,17 +39,37 @@ public sealed class DisplayTokenAuthMiddleware(RequestDelegate next)
 
         var tokenHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken)));
         var device = await db.DisplayDevices
-            .AsNoTracking()
             .FirstOrDefaultAsync(d => d.TokenHash == tokenHash, context.RequestAborted);
 
-        if (device is null || !string.Equals(device.Status, DisplayDevice.StatusActive, StringComparison.OrdinalIgnoreCase) || device.RevokedAt.HasValue)
+        if (device is null || device.ArchivedAt.HasValue || !string.Equals(device.Status, DisplayDevice.StatusActive, StringComparison.OrdinalIgnoreCase) || device.RevokedAt.HasValue)
         {
             await WriteUnauthorizedAsync(context, "display_revoked", "Este dispositivo foi revogado ou não está mais autorizado.");
             return;
         }
 
-        if (device.ExpiresAt <= DateTime.UtcNow)
+        var now = DateTime.UtcNow;
+
+        if (string.Equals(device.ExpirationMode, DisplayDevice.ExpirationModeOfflineTimeout, StringComparison.OrdinalIgnoreCase)
+            && device.OfflineRevokeMinutes.HasValue)
         {
+            var lastReference = device.LastSeenAt ?? device.LastPairedAt ?? device.CreatedAt;
+            if (now - lastReference > TimeSpan.FromMinutes(device.OfflineRevokeMinutes.Value))
+            {
+                device.Status = DisplayDevice.StatusRevoked;
+                device.RevokedAt = now;
+                device.RevokeReason = DisplayDevice.RevokeReasonOfflineTimeout;
+                device.UpdatedAt = now;
+                await db.SaveChangesAsync(context.RequestAborted);
+                await WriteUnauthorizedAsync(context, "display_revoked_offline", "O acesso desta TV foi revogado por inatividade (tempo offline excedido).");
+                return;
+            }
+        }
+
+        if (device.ExpiresAt <= now)
+        {
+            device.Status = DisplayDevice.StatusExpired;
+            device.UpdatedAt = now;
+            await db.SaveChangesAsync(context.RequestAborted);
             await WriteUnauthorizedAsync(context, "display_expired", "O prazo de autorização deste dispositivo expirou.");
             return;
         }

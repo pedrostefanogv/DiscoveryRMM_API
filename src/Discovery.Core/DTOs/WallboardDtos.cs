@@ -73,7 +73,9 @@ public sealed record ApproveDisplayPairingRequest(
     int RefreshIntervalSeconds = 60,
     string Theme = "dark_noc",
     bool MaskSensitiveFields = true,
-    int ValidDays = 30);
+    int ValidDays = 30,
+    string ExpirationMode = "fixed_days",
+    int? OfflineRevokeMinutes = null);
 
 public sealed record UpdateDisplayDeviceRequest(
     string? Name = null,
@@ -84,9 +86,20 @@ public sealed record UpdateDisplayDeviceRequest(
     List<DisplayPlaylistItemDto>? Playlist = null,
     int? RefreshIntervalSeconds = null,
     string? Theme = null,
-    bool? MaskSensitiveFields = null);
+    bool? MaskSensitiveFields = null,
+    string? ExpirationMode = null,
+    int? OfflineRevokeMinutes = null);
 
-public sealed record RenewDisplayRequest(int ValidDays = 30);
+public sealed record RenewDisplayRequest(
+    int ValidDays = 30,
+    string? ExpirationMode = null,
+    int? OfflineRevokeMinutes = null);
+
+public sealed record RepairDisplayRequest(
+    string UserCode,
+    string? ExpirationMode = null,
+    int? ValidDays = null,
+    int? OfflineRevokeMinutes = null);
 
 public sealed record DisplayDeviceDto(
     Guid Id,
@@ -94,9 +107,18 @@ public sealed record DisplayDeviceDto(
     string? LocationLabel,
     string TokenPrefix,
     string Status,
+    string EffectiveStatus,
+    string ExpirationMode,
+    int? OfflineRevokeMinutes,
+    string? RevokeReason,
     Guid AuthorizedByUserId,
+    string? AuthorizedByName,
+    Guid? RevokedByUserId,
+    string? RevokedByName,
     Guid? ClientId,
+    string? ClientName,
     Guid? SiteId,
+    string? SiteName,
     Guid? PrimaryExplorerId,
     string? PrimaryExplorerName,
     IReadOnlyList<DisplayPlaylistItemDto> Playlist,
@@ -106,8 +128,11 @@ public sealed record DisplayDeviceDto(
     int ConfigVersion,
     DateTime ExpiresAt,
     DateTime? LastSeenAt,
+    DateTime? LastPairedAt,
+    DateTime? LastIpChangedAt,
     string? LastIp,
     string? UserAgent,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    DateTime? RevokedAt);
+    DateTime? RevokedAt,
+    DateTime? ArchivedAt);

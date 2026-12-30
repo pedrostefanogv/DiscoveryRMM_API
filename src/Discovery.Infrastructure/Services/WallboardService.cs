@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Discovery.Core.DTOs;
 using Discovery.Core.Entities;
+using Discovery.Core.Entities.Identity;
 using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
@@ -25,6 +26,8 @@ public sealed partial class WallboardService(
     private const string ClaimCachePrefix = "wallboard:pair:claim:";
     private const string DataCachePrefix = "wallboard:data:";
     private const string SeenCachePrefix = "wallboard:seen:";
+    private const string SeenDbCachePrefix = "wallboard:seen:db:";
+    private static readonly TimeSpan HeartbeatPersistInterval = TimeSpan.FromMinutes(5);
 
     private static readonly ConcurrentDictionary<string, Lazy<Task<CachedWallboardData>>> InFlight = new();
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
@@ -119,7 +122,7 @@ public sealed partial class WallboardService(
 
             var device = await db.DisplayDevices.AsNoTracking()
                 .FirstOrDefaultAsync(d => d.Id == entity.DisplayDeviceId.Value, ct);
-            var config = device is null ? null : await BuildPublicConfigAsync(device, ct);
+            var config = device is null ? null : await BuildPublicConfigAsync(device, null, ct);
 
             return new PollDisplayPairingResponse("approved", rawToken, entity.DisplayDeviceId, config);
         }
@@ -185,6 +188,8 @@ public sealed partial class WallboardService(
         var primaryExplorerId = request.PrimaryExplorerId ?? playlist.FirstOrDefault()?.ExplorerId;
         var rawToken = "dtv_" + Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         var now = DateTime.UtcNow;
+        var (expMode, offlineMins, expiresAt) = NormalizeExpirationPolicy(
+            request.ExpirationMode, request.ValidDays, request.OfflineRevokeMinutes, now);
 
         var snapshot = new DisplayScopeSnapshotDto(
             scope.IsGlobal,
@@ -200,6 +205,8 @@ public sealed partial class WallboardService(
             TokenHash = Sha256Hex(rawToken),
             TokenPrefix = rawToken[..Math.Min(12, rawToken.Length)],
             Status = DisplayDevice.StatusActive,
+            ExpirationMode = expMode,
+            OfflineRevokeMinutes = offlineMins,
             AuthorizedByUserId = userId,
             AuthorizedScopeJson = JsonSerializer.Serialize(snapshot, JsonOpts),
             ClientId = snapshot.ClientId,
@@ -210,7 +217,8 @@ public sealed partial class WallboardService(
             Theme = theme,
             MaskSensitiveFields = request.MaskSensitiveFields,
             ConfigVersion = 1,
-            ExpiresAt = now.AddDays(validDays),
+            ExpiresAt = expiresAt,
+            LastPairedAt = now,
             LastIp = pairing.ClientIp,
             UserAgent = pairing.UserAgent,
             CreatedAt = now,
@@ -231,16 +239,19 @@ public sealed partial class WallboardService(
             Size = 1
         });
 
-        var explorerNames = await LoadExplorerNamesAsync([device], ct);
-        return MapDeviceDto(device, explorerNames);
+        var dtos = await MapDeviceDtosAsync([device], ct);
+        return dtos[0];
     }
 
     public async Task<IReadOnlyList<DisplayDeviceDto>> ListAsync(
         Guid? clientId,
         ReportScopeResolution scope,
+        bool includeArchived = false,
         CancellationToken ct = default)
     {
-        var q = db.DisplayDevices.AsNoTracking().AsQueryable();
+        var q = db.DisplayDevices.AsQueryable();
+        if (!includeArchived)
+            q = q.Where(d => d.ArchivedAt == null);
 
         if (!scope.IsGlobal)
         {
@@ -256,9 +267,10 @@ public sealed partial class WallboardService(
             q = q.Where(d => d.ClientId == clientId.Value);
 
         var items = await q.OrderByDescending(d => d.UpdatedAt).ToListAsync(ct);
-        var explorerNames = await LoadExplorerNamesAsync(items, ct);
+        var now = DateTime.UtcNow;
+        var changed = false;
 
-        return items.Select(d =>
+        foreach (var d in items)
         {
             // Lê lastSeen mais recente em cache (evita write amplification no Postgres)
             if (memoryCache.TryGetValue(SeenCachePrefix + d.Id.ToString("N"), out DateTime seenAt)
@@ -266,8 +278,15 @@ public sealed partial class WallboardService(
             {
                 d.LastSeenAt = seenAt;
             }
-            return MapDeviceDto(d, explorerNames);
-        }).ToList();
+
+            if (EvaluateExpiration(d, now))
+                changed = true;
+        }
+
+        if (changed)
+            await db.SaveChangesAsync(ct);
+
+        return await MapDeviceDtosAsync(items, ct);
     }
 
     private static bool CanManageDevice(DisplayDevice device, ReportScopeResolution scope)
@@ -280,21 +299,26 @@ public sealed partial class WallboardService(
         Guid id,
         UpdateDisplayDeviceRequest request,
         ReportScopeResolution scope,
+        Guid userId,
         CancellationToken ct = default)
     {
-        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id, ct);
+        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id && d.ArchivedAt == null, ct);
         if (device is null || !CanManageDevice(device, scope)) return null;
 
         if (!string.IsNullOrWhiteSpace(request.Name))
             device.Name = request.Name.Trim();
         if (request.LocationLabel is not null)
             device.LocationLabel = string.IsNullOrWhiteSpace(request.LocationLabel) ? null : request.LocationLabel.Trim();
-        if (request.ClientId.HasValue || scope.IsGlobal)
+
+        // Hardening multi-tenant: não-globais não podem zerar ClientId nem mover para cliente fora de AllowedClientIds
+        if (request.ClientId.HasValue)
         {
-            var nextClientId = scope.IsGlobal ? request.ClientId : scope.ClientId;
-            if (nextClientId != device.ClientId)
+            if (!scope.IsGlobal && !scope.AllowedClientIds.Contains(request.ClientId.Value))
+                throw new UnauthorizedAccessException("Cliente fora do escopo autorizado.");
+
+            if (request.ClientId.Value != device.ClientId)
             {
-                device.ClientId = nextClientId;
+                device.ClientId = request.ClientId.Value;
                 device.SiteId = request.SiteId;
             }
             else if (request.SiteId.HasValue)
@@ -302,10 +326,24 @@ public sealed partial class WallboardService(
                 device.SiteId = request.SiteId;
             }
         }
+        else if (scope.IsGlobal)
+        {
+            device.ClientId = null;
+            device.SiteId = null;
+        }
         else if (request.SiteId.HasValue)
         {
-            device.SiteId = scope.SiteId ?? request.SiteId;
+            device.SiteId = request.SiteId;
         }
+
+        if (device.SiteId.HasValue && device.ClientId.HasValue)
+        {
+            var siteBelongsToClient = await db.Sites.AsNoTracking()
+                .AnyAsync(s => s.Id == device.SiteId.Value && s.ClientId == device.ClientId.Value, ct);
+            if (!siteBelongsToClient)
+                throw new InvalidOperationException("O site selecionado não pertence ao cliente informado.");
+        }
+
         if (request.PrimaryExplorerId.HasValue)
             device.PrimaryExplorerId = request.PrimaryExplorerId.Value;
         if (request.Playlist is not null)
@@ -325,43 +363,158 @@ public sealed partial class WallboardService(
         if (request.MaskSensitiveFields.HasValue)
             device.MaskSensitiveFields = request.MaskSensitiveFields.Value;
 
+        if (!string.IsNullOrWhiteSpace(request.ExpirationMode) || request.OfflineRevokeMinutes.HasValue)
+        {
+            var now = DateTime.UtcNow;
+            var targetMode = string.IsNullOrWhiteSpace(request.ExpirationMode)
+                ? device.ExpirationMode
+                : request.ExpirationMode;
+            var (expMode, offlineMins, expiresAt) = NormalizeExpirationPolicy(
+                targetMode, DisplayDevice.DefaultValidDays, request.OfflineRevokeMinutes ?? device.OfflineRevokeMinutes, now);
+            device.ExpirationMode = expMode;
+            device.OfflineRevokeMinutes = offlineMins;
+            if (expMode == DisplayDevice.ExpirationModeOfflineTimeout)
+                device.ExpiresAt = expiresAt;
+        }
+
         var snapshot = new DisplayScopeSnapshotDto(
             scope.IsGlobal,
             device.ClientId,
             device.SiteId,
             scope.AllowedClientIds);
+        device.AuthorizedByUserId = userId;
         device.AuthorizedScopeJson = JsonSerializer.Serialize(snapshot, JsonOpts);
         device.ConfigVersion++;
         device.UpdatedAt = DateTime.UtcNow;
 
         await db.SaveChangesAsync(ct);
-        var names = await LoadExplorerNamesAsync([device], ct);
-        return MapDeviceDto(device, names);
+        var dtos = await MapDeviceDtosAsync([device], ct);
+        return dtos[0];
     }
 
-    public async Task<DisplayDeviceDto?> RenewAsync(Guid id, int validDays, ReportScopeResolution scope, CancellationToken ct = default)
+    public async Task<DisplayDeviceDto?> RenewAsync(
+        Guid id,
+        RenewDisplayRequest request,
+        ReportScopeResolution scope,
+        Guid userId,
+        CancellationToken ct = default)
     {
-        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id, ct);
+        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id && d.ArchivedAt == null, ct);
         if (device is null || !CanManageDevice(device, scope)) return null;
 
-        var days = Math.Clamp(validDays <= 0 ? DisplayDevice.DefaultValidDays : validDays, 1, DisplayDevice.MaxValidDays);
-        device.ExpiresAt = DateTime.UtcNow.AddDays(days);
+        var now = DateTime.UtcNow;
+        var mode = string.IsNullOrWhiteSpace(request.ExpirationMode) ? device.ExpirationMode : request.ExpirationMode;
+        var (expMode, offlineMins, expiresAt) = NormalizeExpirationPolicy(
+            mode, request.ValidDays, request.OfflineRevokeMinutes ?? device.OfflineRevokeMinutes, now);
+
+        device.ExpirationMode = expMode;
+        device.OfflineRevokeMinutes = offlineMins;
+        device.ExpiresAt = expiresAt;
+        device.AuthorizedByUserId = userId;
         if (device.Status == DisplayDevice.StatusExpired)
             device.Status = DisplayDevice.StatusActive;
         device.ConfigVersion++;
-        device.UpdatedAt = DateTime.UtcNow;
+        device.UpdatedAt = now;
 
         await db.SaveChangesAsync(ct);
-        var names = await LoadExplorerNamesAsync([device], ct);
-        return MapDeviceDto(device, names);
+        var dtos = await MapDeviceDtosAsync([device], ct);
+        return dtos[0];
+    }
+
+    public async Task<DisplayDeviceDto?> RepairAsync(
+        Guid id,
+        RepairDisplayRequest request,
+        ReportScopeResolution scope,
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id && d.ArchivedAt == null, ct);
+        if (device is null || !CanManageDevice(device, scope)) return null;
+
+        var normalized = NormalizeUserCode(request.UserCode);
+        var pairing = await db.DisplayPairingCodes
+            .FirstOrDefaultAsync(p => p.UserCode == normalized && p.Status == DisplayPairingCode.StatusPending, ct)
+            ?? throw new KeyNotFoundException("Código de pareamento inválido ou já utilizado.");
+
+        var now = DateTime.UtcNow;
+        if (pairing.ExpiresAt <= now)
+        {
+            pairing.Status = DisplayPairingCode.StatusExpired;
+            await db.SaveChangesAsync(ct);
+            throw new InvalidOperationException("Código de pareamento expirado.");
+        }
+
+        var mode = string.IsNullOrWhiteSpace(request.ExpirationMode) ? device.ExpirationMode : request.ExpirationMode;
+        var (expMode, offlineMins, expiresAt) = NormalizeExpirationPolicy(
+            mode,
+            request.ValidDays ?? DisplayDevice.DefaultValidDays,
+            request.OfflineRevokeMinutes ?? device.OfflineRevokeMinutes,
+            now);
+
+        var rawToken = "dtv_" + Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        var snapshot = new DisplayScopeSnapshotDto(
+            scope.IsGlobal,
+            device.ClientId,
+            device.SiteId,
+            scope.AllowedClientIds);
+
+        // Rotaciona token e reativa o mesmo registro preservando painel/playlist/tema/PII
+        device.TokenHash = Sha256Hex(rawToken);
+        device.TokenPrefix = rawToken[..Math.Min(12, rawToken.Length)];
+        device.Status = DisplayDevice.StatusActive;
+        device.RevokedAt = null;
+        device.RevokedByUserId = null;
+        device.RevokeReason = null;
+        device.ExpirationMode = expMode;
+        device.OfflineRevokeMinutes = offlineMins;
+        device.ExpiresAt = expiresAt;
+        device.AuthorizedByUserId = userId;
+        device.AuthorizedScopeJson = JsonSerializer.Serialize(snapshot, JsonOpts);
+        device.LastPairedAt = now;
+        device.LastSeenAt = now;
+        if (!string.IsNullOrWhiteSpace(pairing.ClientIp) && !string.Equals(pairing.ClientIp, device.LastIp, StringComparison.OrdinalIgnoreCase))
+        {
+            device.LastIp = pairing.ClientIp;
+            device.LastIpChangedAt = now;
+        }
+        else if (!string.IsNullOrWhiteSpace(pairing.ClientIp))
+        {
+            device.LastIp = pairing.ClientIp;
+        }
+        if (!string.IsNullOrWhiteSpace(pairing.UserAgent))
+            device.UserAgent = pairing.UserAgent;
+        device.ConfigVersion++;
+        device.UpdatedAt = now;
+
+        pairing.Status = DisplayPairingCode.StatusApproved;
+        pairing.DisplayDeviceId = device.Id;
+        pairing.ApprovedByUserId = userId;
+        pairing.ApprovedAt = now;
+
+        await db.SaveChangesAsync(ct);
+
+        memoryCache.Set(ClaimCachePrefix + pairing.Id.ToString("N"), rawToken, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(120),
+            Size = 1
+        });
+        memoryCache.Set(SeenCachePrefix + device.Id.ToString("N"), now, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15),
+            Size = 1
+        });
+
+        var dtos = await MapDeviceDtosAsync([device], ct);
+        return dtos[0];
     }
 
     public async Task<bool> RevokeAsync(Guid id, Guid revokedByUserId, ReportScopeResolution scope, CancellationToken ct = default)
     {
-        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id, ct);
+        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id && d.ArchivedAt == null, ct);
         if (device is null || !CanManageDevice(device, scope)) return false;
 
         device.Status = DisplayDevice.StatusRevoked;
+        device.RevokeReason = DisplayDevice.RevokeReasonManual;
         device.RevokedAt = DateTime.UtcNow;
         device.RevokedByUserId = revokedByUserId;
         device.UpdatedAt = DateTime.UtcNow;
@@ -369,11 +522,25 @@ public sealed partial class WallboardService(
         return true;
     }
 
+    public async Task<bool> ArchiveAsync(Guid id, ReportScopeResolution scope, CancellationToken ct = default)
+    {
+        var device = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == id && d.ArchivedAt == null, ct);
+        if (device is null || !CanManageDevice(device, scope)) return false;
+
+        if (string.Equals(device.Status, DisplayDevice.StatusActive, StringComparison.OrdinalIgnoreCase) && device.ExpiresAt > DateTime.UtcNow)
+            throw new InvalidOperationException("Revogue a TV antes de arquivá-la.");
+
+        device.ArchivedAt = DateTime.UtcNow;
+        device.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
     // ── Public Authenticated TV Endpoints (/api/v1/displays/me*) ─────────────
 
-    public async Task<DisplayPublicConfigDto> BuildPublicConfigAsync(DisplayDevice device, CancellationToken ct = default)
+    public async Task<DisplayPublicConfigDto> BuildPublicConfigAsync(DisplayDevice device, string? clientIp = null, CancellationToken ct = default)
     {
-        TouchLastSeen(device.Id);
+        await TouchHeartbeatAsync(device, clientIp, ct);
         var playlistItems = DeserializePlaylist(device.PlaylistJson);
         var ids = playlistItems.Select(p => p.ExplorerId).ToList();
         if (device.PrimaryExplorerId.HasValue && !ids.Contains(device.PrimaryExplorerId.Value))
@@ -408,9 +575,10 @@ public sealed partial class WallboardService(
     public async Task<(ReportExploreResponse Payload, string ETag, bool CacheHit)> GetDisplayDataAsync(
         DisplayDevice device,
         Guid explorerId,
+        string? clientIp = null,
         CancellationToken ct = default)
     {
-        TouchLastSeen(device.Id);
+        await TouchHeartbeatAsync(device, clientIp, ct);
 
         // Verifica se explorerId está explicitamente vinculado à TV
         var playlist = DeserializePlaylist(device.PlaylistJson);
@@ -479,13 +647,108 @@ public sealed partial class WallboardService(
         }
     }
 
-    private void TouchLastSeen(Guid displayId)
+    public async Task TouchHeartbeatAsync(DisplayDevice device, string? clientIp, CancellationToken ct = default)
     {
-        memoryCache.Set(SeenCachePrefix + displayId.ToString("N"), DateTime.UtcNow, new MemoryCacheEntryOptions
+        var now = DateTime.UtcNow;
+        var seenKey = SeenCachePrefix + device.Id.ToString("N");
+        memoryCache.Set(seenKey, now, new MemoryCacheEntryOptions
         {
             AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15),
             Size = 1
         });
+
+        var normalizedIp = Clip(clientIp, 64);
+        var ipChanged = !string.IsNullOrWhiteSpace(normalizedIp) &&
+                        !string.Equals(normalizedIp, device.LastIp, StringComparison.OrdinalIgnoreCase);
+
+        var dbKey = SeenDbCachePrefix + device.Id.ToString("N");
+        var shouldFlush = ipChanged || !memoryCache.TryGetValue(dbKey, out _);
+        if (!shouldFlush) return;
+
+        memoryCache.Set(dbKey, now, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = HeartbeatPersistInterval,
+            Size = 1
+        });
+
+        try
+        {
+            var entity = await db.DisplayDevices.FirstOrDefaultAsync(d => d.Id == device.Id, ct);
+            if (entity is null) return;
+
+            entity.LastSeenAt = now;
+            if (ipChanged)
+            {
+                entity.LastIp = normalizedIp;
+                entity.LastIpChangedAt = now;
+            }
+            else if (string.IsNullOrWhiteSpace(entity.LastIp) && !string.IsNullOrWhiteSpace(normalizedIp))
+            {
+                entity.LastIp = normalizedIp;
+            }
+
+            // No modo offline_timeout deslizante, renova o teto de 30d enquanto a TV está online
+            if (string.Equals(entity.ExpirationMode, DisplayDevice.ExpirationModeOfflineTimeout, StringComparison.OrdinalIgnoreCase))
+            {
+                var slidingExpiry = now.AddDays(DisplayDevice.MaxValidDays);
+                if (slidingExpiry > entity.ExpiresAt)
+                    entity.ExpiresAt = slidingExpiry;
+            }
+
+            await db.SaveChangesAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Falha não bloqueante ao persistir heartbeat da TV {DisplayId}.", device.Id);
+        }
+    }
+
+    internal static (string ExpirationMode, int? OfflineRevokeMinutes, DateTime ExpiresAt) NormalizeExpirationPolicy(
+        string? rawMode,
+        int validDays,
+        int? offlineRevokeMinutes,
+        DateTime nowUtc)
+    {
+        if (string.Equals(rawMode, DisplayDevice.ExpirationModeOfflineTimeout, StringComparison.OrdinalIgnoreCase))
+        {
+            var mins = Math.Clamp(
+                offlineRevokeMinutes ?? DisplayDevice.DefaultOfflineRevokeMinutes,
+                DisplayDevice.MinOfflineRevokeMinutes,
+                DisplayDevice.MaxOfflineRevokeMinutes);
+            return (DisplayDevice.ExpirationModeOfflineTimeout, mins, nowUtc.AddDays(DisplayDevice.MaxValidDays));
+        }
+
+        var days = Math.Clamp(validDays <= 0 ? DisplayDevice.DefaultValidDays : validDays, 1, DisplayDevice.MaxValidDays);
+        return (DisplayDevice.ExpirationModeFixedDays, null, nowUtc.AddDays(days));
+    }
+
+    internal static bool EvaluateExpiration(DisplayDevice device, DateTime nowUtc)
+    {
+        if (!string.Equals(device.Status, DisplayDevice.StatusActive, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (string.Equals(device.ExpirationMode, DisplayDevice.ExpirationModeOfflineTimeout, StringComparison.OrdinalIgnoreCase)
+            && device.OfflineRevokeMinutes.HasValue)
+        {
+            var reference = device.LastSeenAt ?? device.LastPairedAt ?? device.CreatedAt;
+            if (nowUtc - reference > TimeSpan.FromMinutes(device.OfflineRevokeMinutes.Value))
+            {
+                device.Status = DisplayDevice.StatusRevoked;
+                device.RevokedAt = nowUtc;
+                device.RevokeReason = DisplayDevice.RevokeReasonOfflineTimeout;
+                device.UpdatedAt = nowUtc;
+                return true;
+            }
+        }
+
+        if (device.ExpiresAt <= nowUtc)
+        {
+            device.Status = DisplayDevice.StatusExpired;
+            device.UpdatedAt = nowUtc;
+            return true;
+        }
+
+        return false;
     }
 
     private static readonly HashSet<string> ForbiddenWallboardFilterKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -731,18 +994,98 @@ public sealed partial class WallboardService(
         throw new InvalidOperationException("Não foi possível gerar um código de pareamento único.");
     }
 
-    private async Task<Dictionary<Guid, string>> LoadExplorerNamesAsync(IReadOnlyList<DisplayDevice> devices, CancellationToken ct)
+    private async Task<List<DisplayDeviceDto>> MapDeviceDtosAsync(IReadOnlyList<DisplayDevice> devices, CancellationToken ct)
     {
-        var ids = devices
+        if (devices.Count == 0) return [];
+
+        var explorerIds = devices
             .Where(d => d.PrimaryExplorerId.HasValue)
             .Select(d => d.PrimaryExplorerId!.Value)
             .Distinct()
             .ToList();
+        var clientIds = devices
+            .Where(d => d.ClientId.HasValue)
+            .Select(d => d.ClientId!.Value)
+            .Distinct()
+            .ToList();
+        var siteIds = devices
+            .Where(d => d.SiteId.HasValue)
+            .Select(d => d.SiteId!.Value)
+            .Distinct()
+            .ToList();
+        var userIds = devices
+            .SelectMany(d => d.RevokedByUserId.HasValue ? new[] { d.AuthorizedByUserId, d.RevokedByUserId.Value } : new[] { d.AuthorizedByUserId })
+            .Distinct()
+            .ToList();
 
-        if (ids.Count == 0) return [];
-        return await db.ReportExplorers.AsNoTracking()
-            .Where(e => ids.Contains(e.Id))
-            .ToDictionaryAsync(e => e.Id, e => e.Name, ct);
+        var explorerNames = explorerIds.Count == 0 || db.Model.FindEntityType(typeof(ReportExplorer)) is null
+            ? new Dictionary<Guid, string>()
+            : await db.ReportExplorers.AsNoTracking()
+                .Where(e => explorerIds.Contains(e.Id))
+                .ToDictionaryAsync(e => e.Id, e => e.Name, ct);
+
+        var clientNames = clientIds.Count == 0 || db.Model.FindEntityType(typeof(Client)) is null
+            ? new Dictionary<Guid, string>()
+            : await db.Clients.AsNoTracking()
+                .Where(c => clientIds.Contains(c.Id))
+                .ToDictionaryAsync(c => c.Id, c => c.Name, ct);
+
+        var siteNames = siteIds.Count == 0 || db.Model.FindEntityType(typeof(Site)) is null
+            ? new Dictionary<Guid, string>()
+            : await db.Sites.AsNoTracking()
+                .Where(s => siteIds.Contains(s.Id))
+                .ToDictionaryAsync(s => s.Id, s => s.Name, ct);
+
+        var userNames = userIds.Count == 0 || db.Model.FindEntityType(typeof(User)) is null
+            ? new Dictionary<Guid, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => userIds.Contains(u.Id))
+                .Select(u => new { u.Id, Name = !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName : u.Login })
+                .ToDictionaryAsync(u => u.Id, u => u.Name, ct);
+
+        var now = DateTime.UtcNow;
+        return devices.Select(d =>
+        {
+            var effectiveStatus = d.Status;
+            if (string.Equals(d.Status, DisplayDevice.StatusActive, StringComparison.OrdinalIgnoreCase) && d.ExpiresAt <= now)
+                effectiveStatus = DisplayDevice.StatusExpired;
+
+            return new DisplayDeviceDto(
+                d.Id,
+                d.Name,
+                d.LocationLabel,
+                d.TokenPrefix,
+                d.Status,
+                effectiveStatus,
+                d.ExpirationMode,
+                d.OfflineRevokeMinutes,
+                d.RevokeReason,
+                d.AuthorizedByUserId,
+                userNames.GetValueOrDefault(d.AuthorizedByUserId),
+                d.RevokedByUserId,
+                d.RevokedByUserId.HasValue ? userNames.GetValueOrDefault(d.RevokedByUserId.Value) : null,
+                d.ClientId,
+                d.ClientId.HasValue ? clientNames.GetValueOrDefault(d.ClientId.Value) : null,
+                d.SiteId,
+                d.SiteId.HasValue ? siteNames.GetValueOrDefault(d.SiteId.Value) : null,
+                d.PrimaryExplorerId,
+                d.PrimaryExplorerId.HasValue ? explorerNames.GetValueOrDefault(d.PrimaryExplorerId.Value) : null,
+                DeserializePlaylist(d.PlaylistJson),
+                d.RefreshIntervalSeconds,
+                d.Theme,
+                d.MaskSensitiveFields,
+                d.ConfigVersion,
+                d.ExpiresAt,
+                d.LastSeenAt,
+                d.LastPairedAt,
+                d.LastIpChangedAt,
+                d.LastIp,
+                d.UserAgent,
+                d.CreatedAt,
+                d.UpdatedAt,
+                d.RevokedAt,
+                d.ArchivedAt);
+        }).ToList();
     }
 
     private static List<DisplayPlaylistItemDto> DeserializePlaylist(string json)
@@ -754,30 +1097,6 @@ public sealed partial class WallboardService(
         }
         catch { return []; }
     }
-
-    private static DisplayDeviceDto MapDeviceDto(DisplayDevice d, Dictionary<Guid, string> explorerNames) => new(
-        d.Id,
-        d.Name,
-        d.LocationLabel,
-        d.TokenPrefix,
-        d.Status,
-        d.AuthorizedByUserId,
-        d.ClientId,
-        d.SiteId,
-        d.PrimaryExplorerId,
-        d.PrimaryExplorerId.HasValue ? explorerNames.GetValueOrDefault(d.PrimaryExplorerId.Value) : null,
-        DeserializePlaylist(d.PlaylistJson),
-        d.RefreshIntervalSeconds,
-        d.Theme,
-        d.MaskSensitiveFields,
-        d.ConfigVersion,
-        d.ExpiresAt,
-        d.LastSeenAt,
-        d.LastIp,
-        d.UserAgent,
-        d.CreatedAt,
-        d.UpdatedAt,
-        d.RevokedAt);
 
     private static string NormalizeUserCode(string? raw)
     {

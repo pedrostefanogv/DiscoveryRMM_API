@@ -6,6 +6,12 @@ public sealed class DisplayDevice
     public const string StatusRevoked = "revoked";
     public const string StatusExpired = "expired";
 
+    public const string ExpirationModeFixedDays = "fixed_days";
+    public const string ExpirationModeOfflineTimeout = "offline_timeout";
+
+    public const string RevokeReasonManual = "manual";
+    public const string RevokeReasonOfflineTimeout = "offline_timeout";
+
     public const string ThemeDarkNoc = "dark_noc";
     public const string ThemeLight = "light";
 
@@ -14,6 +20,9 @@ public sealed class DisplayDevice
     public const int MaxRefreshSeconds = 3600;
     public const int MaxValidDays = 30;
     public const int DefaultValidDays = 30;
+    public const int MinOfflineRevokeMinutes = 5;
+    public const int DefaultOfflineRevokeMinutes = 1440; // 24h
+    public const int MaxOfflineRevokeMinutes = 43200; // 30 dias
 
     public Guid Id { get; set; }
     public string Name { get; set; } = string.Empty;
@@ -21,6 +30,9 @@ public sealed class DisplayDevice
     public string TokenHash { get; set; } = string.Empty;
     public string TokenPrefix { get; set; } = string.Empty;
     public string Status { get; set; } = StatusActive;
+    public string ExpirationMode { get; set; } = ExpirationModeFixedDays;
+    public int? OfflineRevokeMinutes { get; set; }
+    public string? RevokeReason { get; set; }
     public Guid AuthorizedByUserId { get; set; }
     public string AuthorizedScopeJson { get; set; } = "{}";
     public Guid? ClientId { get; set; }
@@ -33,12 +45,15 @@ public sealed class DisplayDevice
     public int ConfigVersion { get; set; } = 1;
     public DateTime ExpiresAt { get; set; }
     public DateTime? LastSeenAt { get; set; }
+    public DateTime? LastPairedAt { get; set; }
+    public DateTime? LastIpChangedAt { get; set; }
     public string? LastIp { get; set; }
     public string? UserAgent { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? RevokedAt { get; set; }
     public Guid? RevokedByUserId { get; set; }
+    public DateTime? ArchivedAt { get; set; }
 }
 
 public sealed class DisplayPairingCode

@@ -59,13 +59,17 @@ public sealed class WallboardPublicController(WallboardService wallboardService)
         if (HttpContext.Items[DisplayTokenAuthMiddleware.DisplayDeviceItemKey] is not DisplayDevice device)
             return Unauthorized(new { error = "display_token_missing" });
 
+        var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
         var etag = $"\"v{device.ConfigVersion}\"";
         if (Request.Headers.IfNoneMatch.Any(v => v == etag))
+        {
+            await wallboardService.TouchHeartbeatAsync(device, clientIp, ct);
             return StatusCode(StatusCodes.Status304NotModified);
+        }
 
         Response.Headers.CacheControl = "no-store, private";
         Response.Headers.ETag = etag;
-        var config = await wallboardService.BuildPublicConfigAsync(device, ct);
+        var config = await wallboardService.BuildPublicConfigAsync(device, clientIp, ct);
         return Ok(config);
     }
 
@@ -76,9 +80,10 @@ public sealed class WallboardPublicController(WallboardService wallboardService)
         if (HttpContext.Items[DisplayTokenAuthMiddleware.DisplayDeviceItemKey] is not DisplayDevice device)
             return Unauthorized(new { error = "display_token_missing" });
 
+        var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
         try
         {
-            var (payload, etag, cacheHit) = await wallboardService.GetDisplayDataAsync(device, explorerId, ct);
+            var (payload, etag, cacheHit) = await wallboardService.GetDisplayDataAsync(device, explorerId, clientIp, ct);
             if (Request.Headers.IfNoneMatch.Any(v => v == etag))
                 return StatusCode(StatusCodes.Status304NotModified);
 

@@ -309,6 +309,9 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
             entity.Property(e => e.TokenHash).HasColumnName("token_hash").HasMaxLength(64).IsRequired();
             entity.Property(e => e.TokenPrefix).HasColumnName("token_prefix").HasMaxLength(16).IsRequired();
             entity.Property(e => e.Status).HasColumnName("status").HasMaxLength(16).IsRequired();
+            entity.Property(e => e.ExpirationMode).HasColumnName("expiration_mode").HasMaxLength(24).IsRequired();
+            entity.Property(e => e.OfflineRevokeMinutes).HasColumnName("offline_revoke_minutes");
+            entity.Property(e => e.RevokeReason).HasColumnName("revoke_reason").HasMaxLength(32);
             entity.Property(e => e.AuthorizedByUserId).HasColumnName("authorized_by_user_id");
             entity.Property(e => e.AuthorizedScopeJson).HasColumnName("authorized_scope_json").HasColumnType("jsonb");
             entity.Property(e => e.ClientId).HasColumnName("client_id");
@@ -321,12 +324,15 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
             entity.Property(e => e.ConfigVersion).HasColumnName("config_version");
             entity.Property(e => e.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamptz");
             entity.Property(e => e.LastSeenAt).HasColumnName("last_seen_at").HasColumnType("timestamptz");
+            entity.Property(e => e.LastPairedAt).HasColumnName("last_paired_at").HasColumnType("timestamptz");
+            entity.Property(e => e.LastIpChangedAt).HasColumnName("last_ip_changed_at").HasColumnType("timestamptz");
             entity.Property(e => e.LastIp).HasColumnName("last_ip").HasMaxLength(64);
             entity.Property(e => e.UserAgent).HasColumnName("user_agent").HasMaxLength(300);
             entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
             entity.Property(e => e.RevokedAt).HasColumnName("revoked_at").HasColumnType("timestamptz");
             entity.Property(e => e.RevokedByUserId).HasColumnName("revoked_by_user_id");
+            entity.Property(e => e.ArchivedAt).HasColumnName("archived_at").HasColumnType("timestamptz");
             entity.HasIndex(e => e.TokenHash).IsUnique().HasDatabaseName("ux_display_devices_token_hash");
         });
 
