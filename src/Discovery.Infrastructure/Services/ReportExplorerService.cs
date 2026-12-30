@@ -10,6 +10,7 @@ using Discovery.Core.Enums;
 using Discovery.Core.Interfaces;
 using Discovery.Core.ValueObjects;
 using Discovery.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Playwright;
@@ -266,7 +267,27 @@ public sealed class ReportExplorerService(
         CancellationToken cancellationToken = default)
     {
         var items = await explorerRepository.ListVisibleToUserAsync(userId, includeArchived, visibility, kind, cancellationToken);
-        return items.Select(MapDto).ToList();
+        var linkedIds = items
+            .Where(i => i.LinkedTemplateId.HasValue)
+            .Select(i => i.LinkedTemplateId!.Value)
+            .Distinct()
+            .ToList();
+
+        Dictionary<Guid, DateTime> templateUpdatedMap = [];
+        if (linkedIds.Count > 0)
+        {
+            templateUpdatedMap = await db.ReportTemplates.AsNoTracking()
+                .Where(t => linkedIds.Contains(t.Id))
+                .ToDictionaryAsync(t => t.Id, t => t.UpdatedAt, cancellationToken);
+        }
+
+        return items.Select(e =>
+        {
+            var outdated = e.LinkedTemplateId.HasValue
+                && templateUpdatedMap.TryGetValue(e.LinkedTemplateId.Value, out var tUpdated)
+                && e.UpdatedAt > tUpdated.AddSeconds(1);
+            return MapDto(e, outdated);
+        }).ToList();
     }
 
     public async Task<ReportExplorerDto?> GetByIdAsync(
@@ -282,7 +303,18 @@ public sealed class ReportExplorerService(
             && entity.OwnerUserId != userId)
             return null;
 
-        return MapDto(entity);
+        var outdated = false;
+        if (entity.LinkedTemplateId.HasValue)
+        {
+            var templateUpdated = await db.ReportTemplates.AsNoTracking()
+                .Where(t => t.Id == entity.LinkedTemplateId.Value)
+                .Select(t => (DateTime?)t.UpdatedAt)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (templateUpdated.HasValue)
+                outdated = entity.UpdatedAt > templateUpdated.Value.AddSeconds(1);
+        }
+
+        return MapDto(entity, outdated);
     }
 
     public async Task<ReportExplorerDto> CreateAsync(
@@ -398,6 +430,42 @@ public sealed class ReportExplorerService(
             explorer.QueryDefinitionJson,
             explorer.WidgetsJson);
 
+        var now = DateTime.UtcNow;
+        var actor = userName ?? userId.ToString();
+
+        // Recomendação CTO: se já existe um template vinculado (não built-in), atualiza-o in-place
+        // em vez de criar uma cópia duplicada e deixar o anterior órfão.
+        if (explorer.LinkedTemplateId.HasValue)
+        {
+            var existing = await db.ReportTemplates
+                .FirstOrDefaultAsync(t => t.Id == explorer.LinkedTemplateId.Value, cancellationToken);
+            if (existing is not null
+                && !existing.IsBuiltIn
+                && (scope.IsGlobal || existing.ClientId == scope.ClientId))
+            {
+                existing.Name = templateName;
+                existing.Description = request.Description ?? explorer.Description;
+                existing.DatasetType = datasetType;
+                existing.DefaultFormat = request.Format;
+                if (scope.IsGlobal && request.ClientId.HasValue)
+                    existing.ClientId = request.ClientId;
+                else if (!scope.IsGlobal)
+                    existing.ClientId = scope.ClientId;
+                existing.FiltersJson = extractedFiltersJson;
+                existing.LayoutJson = layoutPayload;
+                existing.IsActive = request.IsActive;
+                existing.Version += 1;
+                existing.UpdatedAt = now;
+                existing.UpdatedBy = actor;
+
+                explorer.UpdatedAt = now;
+                explorer.UpdatedByUserId = userId;
+                await db.SaveChangesAsync(cancellationToken);
+
+                return new SaveExplorerAsTemplateResponse(explorer.Id, existing.Id, existing.Name, UpdatedExisting: true);
+            }
+        }
+
         var template = new ReportTemplate
         {
             Id = Guid.NewGuid(),
@@ -409,19 +477,19 @@ public sealed class ReportExplorerService(
             FiltersJson = extractedFiltersJson,
             LayoutJson = layoutPayload,
             IsActive = request.IsActive,
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow,
-            CreatedBy = userName ?? userId.ToString(),
-            UpdatedBy = userName ?? userId.ToString()
+            CreatedAt = now,
+            UpdatedAt = now,
+            CreatedBy = actor,
+            UpdatedBy = actor
         };
 
         db.ReportTemplates.Add(template);
         explorer.LinkedTemplateId = template.Id;
-        explorer.UpdatedAt = DateTime.UtcNow;
+        explorer.UpdatedAt = now;
         explorer.UpdatedByUserId = userId;
         await db.SaveChangesAsync(cancellationToken);
 
-        return new SaveExplorerAsTemplateResponse(explorer.Id, template.Id, template.Name);
+        return new SaveExplorerAsTemplateResponse(explorer.Id, template.Id, template.Name, UpdatedExisting: false);
     }
 
     // ── Helpers internos ─────────────────────────────────────────────────────
@@ -804,7 +872,9 @@ public sealed class ReportExplorerService(
         }
     }
 
-    private static ReportExplorerDto MapDto(ReportExplorer e) => new()
+    private static ReportExplorerDto MapDto(ReportExplorer e) => MapDto(e, isTemplateOutdated: false);
+
+    private static ReportExplorerDto MapDto(ReportExplorer e, bool isTemplateOutdated) => new()
     {
         Id = e.Id,
         OwnerUserId = e.OwnerUserId,
@@ -815,6 +885,7 @@ public sealed class ReportExplorerService(
         QueryDefinitionJson = e.QueryDefinitionJson,
         WidgetsJson = e.WidgetsJson,
         LinkedTemplateId = e.LinkedTemplateId,
+        IsTemplateOutdated = isTemplateOutdated,
         IsArchived = e.IsArchived,
         CreatedAt = e.CreatedAt,
         UpdatedAt = e.UpdatedAt,

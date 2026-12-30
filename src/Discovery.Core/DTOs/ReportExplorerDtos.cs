@@ -135,6 +135,8 @@ public sealed record ReportExplorerDto
     public string QueryDefinitionJson { get; init; } = "{}";
     public string WidgetsJson { get; init; } = "[]";
     public Guid? LinkedTemplateId { get; init; }
+    /// <summary>True quando o explorer foi editado após a última sincronização com o template vinculado.</summary>
+    public bool IsTemplateOutdated { get; init; }
     public bool IsArchived { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
@@ -178,7 +180,8 @@ public sealed record SaveExplorerAsTemplateRequest
 public sealed record SaveExplorerAsTemplateResponse(
     Guid ExplorerId,
     Guid TemplateId,
-    string TemplateName);
+    string TemplateName,
+    bool UpdatedExisting = false);
 
 // ── Assistente de IA Metadata-Only ───────────────────────────────────────────
 
