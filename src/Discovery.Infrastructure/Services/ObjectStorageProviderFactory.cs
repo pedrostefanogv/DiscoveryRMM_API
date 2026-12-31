@@ -47,115 +47,17 @@ public class ObjectStorageProviderFactory : IObjectStorageProviderFactory
     }
 
     /// <summary>
-    /// Configuracao efetiva: o banco manda. O modo interno (RustFS do servidor)
-    /// usa as chaves/endpoint do env do projeto (ObjectStorage__*). O env
-    /// (ObjectStorage__Mode=internal) atua APENAS como fallback para instalacoes
-    /// 100% automatizadas cujo banco ainda nao tem uma configuracao externa
-    /// completa — assim o console consegue migrar para um provedor externo
-    /// desligando o flag sem tocar no discovery.env.
+    /// Configuracao efetiva: exclusivamente o provedor S3 externo configurado
+    /// em ServerConfiguration no banco. O modo interno (RustFS local) foi removido.
     /// </summary>
     private ObjectStorageSettings ResolveSettings(ServerConfiguration serverConfig)
     {
-        var options = _objectStorageOptions.Value;
-        // Modo interno: ligado pelo console (ObjectStorageInternal). O env
-        // (ObjectStorage__Mode=internal) so prevalece enquanto o banco ainda nao
-        // tem uma configuracao externa completa (endpoint/bucket/credenciais).
-        if (!IsEffectiveInternal(serverConfig, options))
-        {
-            if (options.IsInternal && !serverConfig.ObjectStorageInternal)
-            {
-                _logger.LogInformation(
-                    "Modo interno do env (ObjectStorage__Mode=internal) ignorado: o console configurou um provedor externo no banco.");
-            }
-            return ObjectStorageSettingsFromServerConfiguration(serverConfig);
-        }
-
-        if (string.IsNullOrWhiteSpace(options.AccessKey) || string.IsNullOrWhiteSpace(options.SecretKey))
+        if (serverConfig.ObjectStorageInternal || string.Equals(_objectStorageOptions.Value.Mode, "internal", StringComparison.OrdinalIgnoreCase))
         {
             _logger.LogWarning(
-                "Storage interno habilitado, mas ObjectStorage__AccessKey/__SecretKey nao estao definidos no env do servidor. " +
-                "Configure as chaves do RustFS no discovery.env (o instalador faz isso na opcao RustFS).");
+                "Modo interno (RustFS) foi descontinuado e e ignorado. Configure um provedor S3 externo em Configuracoes do Servidor.");
         }
-
-        // O SERVIDOR opera pelo loopback; o AGENTE/navegador recebem as URLs
-        // pre-assinadas com o endpoint publico (Endpoint S3 do console), que e o
-        // host que o nginx publica — a assinatura SigV4 cobre o Host.
-        var internalEndpoint = string.IsNullOrWhiteSpace(options.InternalEndpoint)
-            ? "http://127.0.0.1:9000"
-            : options.InternalEndpoint;
-        var publicEndpoint = !string.IsNullOrWhiteSpace(serverConfig.ObjectStorageEndpoint)
-            ? serverConfig.ObjectStorageEndpoint
-            : options.PublicEndpoint;
-
-        return new ObjectStorageSettings
-        {
-            BucketName = FirstNonEmpty(serverConfig.ObjectStorageBucketName, options.Bucket),
-            Endpoint = internalEndpoint,
-            PresignEndpoint = string.IsNullOrWhiteSpace(publicEndpoint) ? null : publicEndpoint,
-            // Região efetiva: configurada no banco/env ou derivada do endpoint
-            // (R2 -> "auto", AWS -> região do host, MinIO -> us-east-1).
-            Region = ObjectStorageRegionResolver.Resolve(
-                FirstNonEmpty(serverConfig.ObjectStorageRegion, options.Region),
-                string.IsNullOrWhiteSpace(publicEndpoint) ? internalEndpoint : publicEndpoint),
-            AccessKey = options.AccessKey,
-            SecretKey = options.SecretKey,
-            UrlTtlHours = serverConfig.ObjectStorageUrlTtlHours > 0
-                ? serverConfig.ObjectStorageUrlTtlHours
-                : (options.UrlTtlHours > 0 ? options.UrlTtlHours : 24),
-            // RustFS/MinIO atras do nginx no mesmo host exigem path-style.
-            UsePathStyle = true,
-            SslVerify = serverConfig.ObjectStorageSslVerify,
-        };
-    }
-
-    /// <summary>
-    /// No modo interno (RustFS do servidor) as credenciais vem do ENV do projeto
-    /// (ObjectStorage__AccessKey/__SecretKey), nao do banco — e o console esconde
-    /// esses campos nesse modo. Sem esta mensagem o operador recebia apenas
-    /// "AccessKey e obrigatorio" e nao tinha onde informar o valor.
-    /// </summary>
-    private List<string> InternalModeMissingCredentialsErrors(ServerConfiguration serverConfig)
-    {
-        var options = _objectStorageOptions.Value;
-        if (!IsEffectiveInternal(serverConfig, options))
-            return [];
-
-        var errors = new List<string>();
-        if (string.IsNullOrWhiteSpace(options.AccessKey))
-            errors.Add("Modo interno (RustFS): ObjectStorage__AccessKey nao definido no discovery.env do servidor (rode a opcao RustFS do instalador ou defina a chave).");
-        if (string.IsNullOrWhiteSpace(options.SecretKey))
-            errors.Add("Modo interno (RustFS): ObjectStorage__SecretKey nao definido no discovery.env do servidor (rode a opcao RustFS do instalador ou defina a chave).");
-        return errors;
-    }
-
-    /// <summary>
-    /// Modo interno EFETIVO: o flag do banco (console) manda; o env
-    /// (ObjectStorage__Mode=internal) so prevalece enquanto o banco NAO TEM
-    /// NENHUMA configuracao externa (instalacao 100% automatizada com banco
-    /// virgem). Basta qualquer campo externo preenchido para o banco mandar —
-    /// assim uma migracao pela metade falha ALTO ("AccessKey e obrigatorio")
-    /// em vez de cair silenciosamente de volta no RustFS interno.
-    /// </summary>
-    private static bool IsEffectiveInternal(ServerConfiguration serverConfig, ObjectStorageOptions options)
-        => serverConfig.ObjectStorageInternal
-           || (options.IsInternal && !HasAnyExternalConfig(serverConfig));
-
-    /// <summary>Qualquer configuracao externa no banco (endpoint, bucket ou credenciais).</summary>
-    private static bool HasAnyExternalConfig(ServerConfiguration serverConfig)
-        => !string.IsNullOrWhiteSpace(serverConfig.ObjectStorageEndpoint)
-           || !string.IsNullOrWhiteSpace(serverConfig.ObjectStorageBucketName)
-           || !string.IsNullOrWhiteSpace(serverConfig.ObjectStorageAccessKey)
-           || !string.IsNullOrWhiteSpace(serverConfig.ObjectStorageSecretKey);
-
-    private static string FirstNonEmpty(params string?[] values)
-    {
-        foreach (var value in values)
-        {
-            if (!string.IsNullOrWhiteSpace(value))
-                return value;
-        }
-
-        return string.Empty;
+        return ObjectStorageSettingsFromServerConfiguration(serverConfig);
     }
 
     /// <summary>
@@ -179,9 +81,6 @@ public class ObjectStorageProviderFactory : IObjectStorageProviderFactory
                 await _serverConfigRepository.GetOrCreateDefaultAsync();
             var settings = ResolveSettings(config);
             var errors = settings.Validate();
-            var internalErrors = InternalModeMissingCredentialsErrors(config);
-            if (internalErrors.Count > 0)
-                errors = internalErrors;
             if (errors.Count > 0)
             {
                 _logger.LogWarning(
@@ -220,25 +119,18 @@ public class ObjectStorageProviderFactory : IObjectStorageProviderFactory
     {
         _ = cancellationToken;
         var config = await _serverConfigRepository.GetOrCreateDefaultAsync();
-        var options = _objectStorageOptions.Value;
-        var internalMode = IsEffectiveInternal(config, options);
         var settings = ResolveSettings(config);
-        return new ObjectStorageEffectiveSettings(settings, internalMode, settings.IsConfigured());
+        return new ObjectStorageEffectiveSettings(settings, InternalMode: false, settings.IsConfigured());
     }
 
     /// <summary>
-    /// Validar se a configuração é válida para o provider ativo.
+    /// Validar se a configuração é válida para o provider S3 externo ativo.
     /// </summary>
     public async Task<List<string>> ValidateConfigurationAsync()
     {
         var config = await _serverConfigRepository.GetOrCreateDefaultAsync();
-        // Usa o MESMO resolvedor do runtime: no modo interno as credenciais/endpoint
-        // vem do env (ObjectStorage__*), nao do banco. Antes esta validacao lia so o
-        // banco e acusava "AccessKey e obrigatorio" num modo em que o console nem
-        // exibe esses campos.
         var settings = ResolveSettings(config);
-        var internalErrors = InternalModeMissingCredentialsErrors(config);
-        return internalErrors.Count > 0 ? internalErrors : settings.Validate();
+        return settings.Validate();
     }
 
     /// <summary>
@@ -249,9 +141,6 @@ public class ObjectStorageProviderFactory : IObjectStorageProviderFactory
         var config = await _serverConfigRepository.GetOrCreateDefaultAsync();
         var settings = ResolveSettings(config);
         var validationErrors = settings.Validate();
-        var internalErrors = InternalModeMissingCredentialsErrors(config);
-        if (internalErrors.Count > 0)
-            validationErrors = internalErrors;
 
         if (validationErrors.Count > 0)
         {
@@ -274,9 +163,10 @@ public class ObjectStorageProviderFactory : IObjectStorageProviderFactory
         ArgumentNullException.ThrowIfNull(draft);
 
         var current = await _serverConfigRepository.GetOrCreateDefaultAsync();
+        // draft.Internal e aceito por compatibilidade de JSON e ignorado.
         var draftConfig = new ServerConfiguration
         {
-            ObjectStorageInternal = draft.Internal ?? current.ObjectStorageInternal,
+            ObjectStorageInternal = false,
             ObjectStorageEndpoint = draft.Endpoint ?? current.ObjectStorageEndpoint,
             ObjectStorageBucketName = draft.BucketName ?? current.ObjectStorageBucketName,
             ObjectStorageRegion = draft.Region ?? current.ObjectStorageRegion,
@@ -291,9 +181,6 @@ public class ObjectStorageProviderFactory : IObjectStorageProviderFactory
 
         var settings = ResolveSettings(draftConfig);
         var validationErrors = settings.Validate();
-        var internalErrors = InternalModeMissingCredentialsErrors(draftConfig);
-        if (internalErrors.Count > 0)
-            validationErrors = internalErrors;
 
         if (validationErrors.Count > 0)
         {

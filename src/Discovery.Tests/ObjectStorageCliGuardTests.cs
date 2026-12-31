@@ -53,20 +53,6 @@ public class ObjectStorageCliGuardTests
     }
 
     [Test]
-    public void DoesNotSkip_WhenStorageIsInternalMode()
-    {
-        var current = ExternalConsoleConfig();
-        current.ObjectStorageInternal = true;
-
-        var pending = new Dictionary<string, object>
-        {
-            [nameof(ServerConfiguration.ObjectStorageEndpoint)] = "https://outro.exemplo.com",
-        };
-
-        Assert.That(ObjectStorageCliMode.ShouldSkipConsoleManaged(current, pending, out _), Is.False);
-    }
-
-    [Test]
     public void DoesNotSkip_WhenExternalConfigIsIncomplete()
     {
         var current = ExternalConsoleConfig();
@@ -74,7 +60,7 @@ public class ObjectStorageCliGuardTests
 
         var pending = new Dictionary<string, object>
         {
-            [nameof(ServerConfiguration.ObjectStorageAccessKey)] = "discoveryrustfs",
+            [nameof(ServerConfiguration.ObjectStorageAccessKey)] = "chave-s3-externa",
         };
 
         Assert.That(ObjectStorageCliMode.ShouldSkipConsoleManaged(current, pending, out _), Is.False);
@@ -88,9 +74,5 @@ public class ObjectStorageCliGuardTests
         var withoutSecret = ExternalConsoleConfig();
         withoutSecret.ObjectStorageSecretKey = string.Empty;
         Assert.That(ObjectStorageCliMode.IsConsoleManagedExternal(withoutSecret), Is.False);
-
-        var internalMode = ExternalConsoleConfig();
-        internalMode.ObjectStorageInternal = true;
-        Assert.That(ObjectStorageCliMode.IsConsoleManagedExternal(internalMode), Is.False);
     }
 }

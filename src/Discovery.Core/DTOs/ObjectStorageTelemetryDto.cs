@@ -29,7 +29,7 @@ public sealed record ObjectStorageTrafficDto(
 /// Nunca carrega credenciais. O bloco ativo (Reachable/LatencyMs/CheckedAtUtc)
 /// vem de um snapshot cacheado com circuit breaker — a API do S3 nao e chamada
 /// a cada request/refresh. Campos anulaveis significam "nao verificado".
-/// Mode = "internal" | "external" | "not_configured".
+/// Mode = "external" | "not_configured".
 /// </summary>
 public sealed record ObjectStorageTelemetryDto(
     bool Configured,

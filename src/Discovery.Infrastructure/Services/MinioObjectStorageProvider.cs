@@ -932,9 +932,8 @@ public class MinioObjectStorageProvider : IObjectStorageService, IDisposable
 
         throw new InvalidOperationException(
             "O endpoint do object storage aponta para loopback (localhost/127.0.0.1). " +
-            "Agentes e navegadores nao alcancam o loopback do servidor: configure a URL PUBLICA " +
-            "(ex.: https://portal.suaempresa.com.br) no Endpoint S3 do console — no modo interno o servidor " +
-            "fala com o RustFS por loopback, mas as URLs pre-assinadas usam a URL publica.");
+            "Agentes e navegadores nao alcancam o loopback do servidor: configure o endpoint HTTPS publico " +
+            "do seu provedor S3 externo (AWS S3, Cloudflare R2, OCI Object Storage ou MinIO externo).");
     }
 
     /// <summary>

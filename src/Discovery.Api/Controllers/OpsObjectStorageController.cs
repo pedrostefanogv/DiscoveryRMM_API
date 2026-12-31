@@ -73,7 +73,7 @@ public class OpsObjectStorageController(
 
         return new ObjectStorageTelemetryDto(
             Configured: effective.Configured,
-            Mode: effective.Configured ? (effective.InternalMode ? "internal" : "external") : "not_configured",
+            Mode: effective.Configured ? "external" : "not_configured",
             Provider: "S3Compatible",
             EndpointHost: HostOf(settings.Endpoint),
             Bucket: string.IsNullOrWhiteSpace(settings.BucketName) ? null : settings.BucketName,

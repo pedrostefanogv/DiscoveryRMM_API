@@ -105,7 +105,7 @@ internal static class ObjectStorageCliMode
         foreach (var name in new[]
                  {
                      BucketEnv, EndpointEnv, RegionEnv, AccessKeyEnv, SecretKeyEnv,
-                     UsePathStyleEnv, SslVerifyEnv, UrlTtlHoursEnv, InternalEnv,
+                     UsePathStyleEnv, SslVerifyEnv, UrlTtlHoursEnv,
                  })
         {
             Console.WriteLine("  " + name);
@@ -139,11 +139,7 @@ internal static class ObjectStorageCliMode
             }
             else
             {
-                // Modo interno: chaves/loopback vem do env do servidor, entao a
-                // validacao de endpoint/credenciais no banco nao se aplica.
-                var internalMode = updates.TryGetValue(nameof(ServerConfiguration.ObjectStorageInternal), out var internalValue)
-                    && internalValue is bool flag && flag;
-                var validationErrors = internalMode ? [] : EffectiveSettings(current, updates).Validate();
+                var validationErrors = EffectiveSettings(current, updates).Validate();
                 if (validationErrors.Count > 0)
                 {
                     Console.Error.WriteLine("[object-storage] Configuracao invalida:");
@@ -264,10 +260,8 @@ internal static class ObjectStorageCliMode
             notes.Add($"Valor invalido em {SslVerifyEnv} ({sslVerifyRaw}): campo preservado.");
 
         var internalRaw = read(InternalEnv)?.Trim();
-        if (TryParseBool(internalRaw, out var internalStorage))
-            updates[nameof(ServerConfiguration.ObjectStorageInternal)] = internalStorage;
-        else if (!string.IsNullOrWhiteSpace(internalRaw))
-            notes.Add($"Valor invalido em {InternalEnv} ({internalRaw}): campo preservado.");
+        if (!string.IsNullOrWhiteSpace(internalRaw))
+            notes.Add($"{InternalEnv} foi descontinuado e ignorado (somente provedor S3 externo).");
 
         var ttlRaw = read(UrlTtlHoursEnv)?.Trim();
         if (!string.IsNullOrWhiteSpace(ttlRaw))
@@ -387,8 +381,7 @@ internal static class ObjectStorageCliMode
     /// Nesse estado o instalador nao deve reimpor as variaveis do env sem --force.
     /// </summary>
     internal static bool IsConsoleManagedExternal(ServerConfiguration current)
-        => !current.ObjectStorageInternal
-           && !string.IsNullOrWhiteSpace(current.ObjectStorageEndpoint)
+        => !string.IsNullOrWhiteSpace(current.ObjectStorageEndpoint)
            && !string.IsNullOrWhiteSpace(current.ObjectStorageBucketName)
            && !string.IsNullOrWhiteSpace(current.ObjectStorageAccessKey)
            && !string.IsNullOrWhiteSpace(current.ObjectStorageSecretKey);
@@ -455,7 +448,6 @@ internal static class ObjectStorageCliMode
             $"  usePathStyle: {config.ObjectStorageUsePathStyle}",
             $"  sslVerify: {config.ObjectStorageSslVerify}",
             $"  urlTtlHours: {config.ObjectStorageUrlTtlHours}",
-            $"  internal: {config.ObjectStorageInternal}",
             $"  secretConfigured: {secretConfigured}",
             $"  urlPrefix: {urlPrefix}",
         });

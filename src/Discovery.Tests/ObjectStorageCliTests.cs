@@ -326,7 +326,7 @@ public class ObjectStorageCliTests
     {
         var env = Env(
             (ObjectStorageCliMode.UsePathStyleEnv, "false"),
-            (ObjectStorageCliMode.InternalEnv, "true"));
+            (ObjectStorageCliMode.SslVerifyEnv, "false"));
         var updates = ObjectStorageCliMode.BuildUpdates(env, Configurado(), force: false, new List<string>());
 
         var changed = ObjectStorageCliMode.SelectChanged(Configurado(), updates);
@@ -334,7 +334,7 @@ public class ObjectStorageCliTests
         Assert.Multiple(() =>
         {
             Assert.That(changed[nameof(ServerConfiguration.ObjectStorageUsePathStyle)], Is.EqualTo(false));
-            Assert.That(changed[nameof(ServerConfiguration.ObjectStorageInternal)], Is.EqualTo(true));
+            Assert.That(changed[nameof(ServerConfiguration.ObjectStorageSslVerify)], Is.EqualTo(false));
         });
     }
 
