@@ -91,22 +91,22 @@ public class RemoteAccessWebRtcPolicy
     public bool FallbackToNats { get; set; } = true;
 
     /// <summary>
-    /// Modo de seleção do codec de vídeo: "auto" (AV1 HW → H.264 HW → OpenH264 → Tiles),
-    /// "h264", "av1" ou "tiles" (legado Dirty-Rect WebP/JPEG).
+    /// Modo de seleção do codec de vídeo: "tiles" (padrão 100% Canvas + Dirty-Rect WebP/JPEG),
+    /// "auto", "h264" ou "av1".
     /// </summary>
-    public string VideoCodecMode { get; set; } = "auto";
+    public string VideoCodecMode { get; set; } = "tiles";
 
     /// <summary>Habilita codificação por hardware (NVENC, AMF, QSV, Media Foundation, VideoToolbox).</summary>
-    public bool HardwareEncodeEnabled { get; set; } = true;
+    public bool HardwareEncodeEnabled { get; set; } = false;
 
     /// <summary>
     /// Habilita fallback CPU via Cisco OpenH264 (carregamento dinâmico) quando não houver GPU HW;
     /// se falhar, cai automaticamente para Dirty-Rect WebP/JPEG.
     /// </summary>
-    public bool OpenH264FallbackEnabled { get; set; } = true;
+    public bool OpenH264FallbackEnabled { get; set; } = false;
 
     /// <summary>Habilita streaming de vídeo HW (H.264/AV1 via WebCodecs) também no caminho NATS.</summary>
-    public bool NatsHardwareVideoEnabled { get; set; } = true;
+    public bool NatsHardwareVideoEnabled { get; set; } = false;
 
     /// <summary>Playout delay máximo em milissegundos (0 = render imediato sem jitter buffer; 0..500).</summary>
     public int PlayoutDelayMaxMs { get; set; } = 0;
@@ -114,7 +114,7 @@ public class RemoteAccessWebRtcPolicy
     /// <summary>
     /// Indica se H.264 está habilitado pela política (derivado de <see cref="VideoCodecMode"/>).
     /// </summary>
-    public bool H264Enabled { get; set; } = true;
+    public bool H264Enabled { get; set; } = false;
 
     /// <summary>True quando o WebRTC está ligado E há ao menos um kind válido.</summary>
     [JsonIgnore]

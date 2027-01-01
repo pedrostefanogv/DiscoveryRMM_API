@@ -365,12 +365,12 @@ public class RemoteAccessWebRtcInheritanceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(policy.VideoCodecMode, Is.EqualTo("auto"));
-            Assert.That(policy.HardwareEncodeEnabled, Is.True);
-            Assert.That(policy.OpenH264FallbackEnabled, Is.True);
-            Assert.That(policy.NatsHardwareVideoEnabled, Is.True);
+            Assert.That(policy.VideoCodecMode, Is.EqualTo("tiles"));
+            Assert.That(policy.HardwareEncodeEnabled, Is.False);
+            Assert.That(policy.OpenH264FallbackEnabled, Is.False);
+            Assert.That(policy.NatsHardwareVideoEnabled, Is.False);
             Assert.That(policy.PlayoutDelayMaxMs, Is.EqualTo(0));
-            Assert.That(policy.H264Enabled, Is.True);
+            Assert.That(policy.H264Enabled, Is.False);
         });
     }
 

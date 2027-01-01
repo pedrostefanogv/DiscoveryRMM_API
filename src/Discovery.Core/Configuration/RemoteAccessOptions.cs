@@ -200,10 +200,10 @@ public class RemoteAccessBandwidthOptions
     // ── Modo AUTO: o agente ajusta o teto sozinho ──
 
     /// <summary>Teto inicial do modo auto (kbps). 0 desliga o controle automático.</summary>
-    public int AutoStartKbps { get; set; } = 8000;
+    public int AutoStartKbps { get; set; } = 2500;
 
     /// <summary>Piso do teto automático (kbps). Nunca desce abaixo disso.</summary>
-    public int AutoMinKbps { get; set; } = 1000;
+    public int AutoMinKbps { get; set; } = 500;
 
     /// <summary>Teto máximo do teto automático (kbps).</summary>
     public int AutoMaxKbps { get; set; } = 30000;
@@ -221,7 +221,7 @@ public class RemoteAccessBandwidthOptions
     public double AutoLowerFactor { get; set; } = 0.6;
 
     /// <summary>Passo de ajuste do teto automático (kbps).</summary>
-    public int AutoStepKbps { get; set; } = 2000;
+    public int AutoStepKbps { get; set; } = 1000;
 
     /// <summary>
     /// Teto absoluto imposto pelo servidor (kbps), aplicável a QUALQUER modo —

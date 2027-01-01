@@ -440,16 +440,26 @@ public sealed class StartRemoteSessionCommandHandler(
             webrtc = webRtcEnabledForThisSession
                 ? BuildWebRtcPayload(webRtcPolicy, webRtcIceServers!)
                 : null,
-            // Política de vídeo HW compartilhada entre WebRTC e NATS: permite que
-            // sessões NATS-only também utilizem encode por hardware (H.264/AV1 + OpenH264).
+            // Política de mídia de tela: 100% Canvas + Tiles WebP/JPEG por padrão
+            // (sem streaming contínuo de vídeo RTP/HVID para manter baixa banda e nitidez).
             video = desktopSession
                 ? new
                 {
-                    codecMode = webRtcPolicy.VideoCodecMode,
-                    hardwareEncodeEnabled = webRtcPolicy.HardwareEncodeEnabled,
-                    openH264FallbackEnabled = webRtcPolicy.OpenH264FallbackEnabled,
-                    natsHardwareVideoEnabled = webRtcPolicy.NatsHardwareVideoEnabled,
+                    codecMode = "tiles",
+                    hardwareEncodeEnabled = false,
+                    openH264FallbackEnabled = false,
+                    natsHardwareVideoEnabled = false,
                     playoutDelayMaxMs = webRtcPolicy.PlayoutDelayMaxMs
+                }
+                : null,
+            // Dimensões do viewport do operador para viewport-aware downscaling em Auto.
+            viewport = desktopSession && cmd.ViewportWidth is > 0 && cmd.ViewportHeight is > 0
+                ? new
+                {
+                    width = cmd.ViewportWidth.Value,
+                    height = cmd.ViewportHeight.Value,
+                    dpr = cmd.ViewportDpr is > 0 ? Math.Min(cmd.ViewportDpr.Value, 1.25) : 1.0,
+                    scaleMode = string.Equals(cmd.ScaleMode, "native", StringComparison.OrdinalIgnoreCase) ? "native" : "fit"
                 }
                 : null
         });

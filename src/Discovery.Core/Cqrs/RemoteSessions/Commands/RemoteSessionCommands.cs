@@ -33,7 +33,11 @@ public sealed record StartRemoteSessionCommand(
     int? ImageQuality = null,
     int? MaxFps = null,
     string? BandwidthMode = null,
-    int? BandwidthMaxKbps = null
+    int? BandwidthMaxKbps = null,
+    int? ViewportWidth = null,
+    int? ViewportHeight = null,
+    double? ViewportDpr = null,
+    string? ScaleMode = null
 ) : ICommand<Result<RemoteSessionResponseDto>>;
 
 public sealed record StopRemoteSessionCommand(
