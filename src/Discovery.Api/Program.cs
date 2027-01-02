@@ -431,6 +431,9 @@ builder.Services.AddDiscoveryRedis(builder.Configuration);
 // Explicit registrations below preserve non-default lifetimes.
 builder.Services.AddSingleton<IJwtService, JwtService>();
 builder.Services.AddSingleton<ISecretProtector, SecretProtector>();
+builder.Services.AddSingleton<Discovery.Infrastructure.Services.BillingCalculationService>();
+builder.Services.AddSingleton<Discovery.Infrastructure.Services.BillingExportService>();
+builder.Services.AddSingleton<Discovery.Infrastructure.Services.NetworkAlertEvaluationService>();
 
 // ── Client Portal & SSO ───────────────────────────────────────────────────
 builder.Services.Configure<PortalOptions>(builder.Configuration.GetSection(PortalOptions.SectionName));

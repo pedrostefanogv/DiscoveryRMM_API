@@ -4,6 +4,8 @@ using Discovery.Core.Enums;
 using Discovery.Core.Helpers;
 using Discovery.Core.Interfaces;
 using Discovery.Infrastructure.Cqrs.Patches;
+using Discovery.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Quartz;
@@ -39,6 +41,7 @@ public sealed class PatchAutoInstallJob : IJob
         var redis = scope.ServiceProvider.GetRequiredService<IRedisService>();
         var dispatcher = scope.ServiceProvider.GetRequiredService<IAgentCommandDispatcher>();
         var reportRepo = scope.ServiceProvider.GetRequiredService<IAutomationExecutionReportRepository>();
+        var db = scope.ServiceProvider.GetRequiredService<DiscoveryDbContext>();
 
         try
         {
@@ -69,6 +72,26 @@ public sealed class PatchAutoInstallJob : IJob
             var now = DateTime.UtcNow;
             var dispatched = 0;
 
+            // Preload killed/paused rollouts & pins once outside the per-agent loop (scoped isolation).
+            var blockedRollouts = await db.PatchRingRollouts
+                .AsNoTracking()
+                .Where(r => r.Status == PatchRingRolloutStatus.Killed ||
+                            r.Status == PatchRingRolloutStatus.PausedByHealth ||
+                            r.Status == PatchRingRolloutStatus.PausedByOperator)
+                .Select(r => new { r.ScopeType, r.ClientId, r.SiteId, r.GroupKey })
+                .ToListAsync(ct);
+
+            var allPins = await db.PatchPackagePins
+                .AsNoTracking()
+                .Select(p => new { p.ScopeType, p.ClientId, p.SiteId, p.AgentId, p.PackageId })
+                .ToListAsync(ct);
+
+            var activeRingIds = (await db.PatchRings
+                .AsNoTracking()
+                .Where(r => r.IsActive)
+                .ToListAsync(ct))
+                .ToDictionary(r => r.Id);
+
             foreach (var group in approved)
             {
                 if (ct.IsCancellationRequested)
@@ -87,11 +110,19 @@ public sealed class PatchAutoInstallJob : IJob
                 if (policy is null || !policy.AutoInstallEnabled)
                     continue;
 
-                // Timezone: o JSON da política manda; sem ele, usa o timezone do
+                // Timezone: o JSON da política (ou override do anel) manda; sem ele, usa o timezone do
                 // site (SiteConfiguration.Timezone) antes de cair para UTC.
+                PatchRing? activeRing = null;
+                if (agent.PatchRingId is Guid ringId && activeRingIds.TryGetValue(ringId, out var r))
+                    activeRing = r;
+
+                var effectiveWindowJson = !string.IsNullOrWhiteSpace(activeRing?.MaintenanceWindowOverrideJson)
+                    ? activeRing!.MaintenanceWindowOverrideJson
+                    : policy.MaintenanceWindowJson;
+
                 var siteConfig = await configService.GetSiteConfigAsync(site.Id);
                 var recurringWindowOpen = PatchMaintenanceWindow.IsOpen(
-                    policy.MaintenanceWindowJson, nowUtc, siteConfig?.Timezone);
+                    effectiveWindowJson, nowUtc, siteConfig?.Timezone);
 
                 // WU-05/D03: deadline vencido AMPLIA a janela até o prazo. Usa a
                 // publicação mais antiga do lote: se qualquer alvo venceu, o lote
@@ -116,14 +147,27 @@ public sealed class PatchAutoInstallJob : IJob
                         agent.Id, policy.ScopeType, window.Reason);
                 }
 
-                var lockKey = $"patch:auto-install:{agent.Id}";
-                if (!await redis.SetIfNotExistsAsync(lockKey, now.ToString("O"), 3600))
-                    continue;
-
                 var targets = group
+                    .Where(update =>
+                        !blockedRollouts.Any(b =>
+                            string.Equals(b.GroupKey, update.GroupKey, StringComparison.OrdinalIgnoreCase) &&
+                            (b.ScopeType == PatchApprovalScopeType.Global ||
+                             (b.ScopeType == PatchApprovalScopeType.Client && b.ClientId == site.ClientId) ||
+                             (b.ScopeType == PatchApprovalScopeType.Site && b.SiteId == site.Id))) &&
+                        !allPins.Any(p =>
+                            (string.Equals(p.PackageId, update.UpdateKey, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(p.PackageId, update.GroupKey, StringComparison.OrdinalIgnoreCase)) &&
+                            (p.ScopeType == PatchApprovalScopeType.Global ||
+                             (p.ScopeType == PatchApprovalScopeType.Client && p.ClientId == site.ClientId) ||
+                             (p.ScopeType == PatchApprovalScopeType.Site && p.SiteId == site.Id) ||
+                             (p.ScopeType == PatchApprovalScopeType.Agent && p.AgentId == agent.Id))))
                     .Take(Math.Clamp(policy.MaxInstallsPerRun <= 0 ? 50 : policy.MaxInstallsPerRun, 1, 100))
                     .ToList();
                 if (targets.Count == 0)
+                    continue;
+
+                var lockKey = $"patch:auto-install:{agent.Id}";
+                if (!await redis.SetIfNotExistsAsync(lockKey, now.ToString("O"), 3600))
                     continue;
 
                 // WU-19/WU-20: OS e terceiros são comandos distintos (o agente

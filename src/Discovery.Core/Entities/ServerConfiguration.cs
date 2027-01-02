@@ -91,6 +91,9 @@ public class ServerConfiguration
     /// <summary>Habilita o portal público aberto em /download (opt-in, default false).</summary>
     public bool PublicDownloadPageEnabled { get; set; } = false;
 
+    /// <summary>Modo público de QR Code de ativos CMDB: "AuthenticatedOnly" | "PublicMinimalTicket".</summary>
+    public string AssetQrPublicMode { get; set; } = AssetQrPublicModes.AuthenticatedOnly;
+
     /// <summary>Habilita o download do instalador Zero-Touch no portal público /download (opt-in, default false).</summary>
     public bool PublicDownloadZeroTouchEnabled { get; set; } = false;
 

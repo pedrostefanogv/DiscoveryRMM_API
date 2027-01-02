@@ -668,6 +668,8 @@ public class UpdatesTabEnabledTests
         public string Protect(string plaintext) => plaintext;
         public string Unprotect(string protectedValue) => protectedValue;
         public string UnprotectOrSelf(string? value) => value ?? string.Empty;
+        public string ProtectRequired(string plaintext, string aadContext) => throw new InvalidOperationException("Noop");
+        public string UnprotectRequired(string protectedValue, string aadContext) => throw new InvalidOperationException("Noop");
     }
 
     private sealed class NoopNatsValidator : INatsConnectionValidator

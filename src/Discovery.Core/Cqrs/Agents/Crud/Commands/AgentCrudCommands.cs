@@ -100,7 +100,10 @@ public sealed record AgentDto(
     /// <summary>Tipo detectado originalmente pela telemetria (preservado mesmo com override manual).</summary>
     string? DetectedMachineType = null,
     /// <summary>Origem efetiva da classificação: "manual" ou "auto".</summary>
-    string MachineTypeSource = "auto"
+    string MachineTypeSource = "auto",
+    Guid? PatchRingId = null,
+    string? PatchRingName = null,
+    bool PatchRingManualOverride = false
 );
 
 /// <summary>Página de agentes na lixeira (soft-deleted), com o clientId já resolvido.</summary>

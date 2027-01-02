@@ -137,12 +137,13 @@ public sealed class PatchesController(
         [FromQuery] string? cursor = null,
         [FromQuery] int limit = 25,
         [FromQuery] string? search = null,
+        [FromQuery] string? source = null,
         CancellationToken ct = default)
     {
         var access = await scopeContext.GetAccessAsync(ResourceType.Patches, ActionType.View);
         var result = await mediator.Send(new GetPatchPendingQuery(
             scope, scopeId, cursor, limit, search,
-            access.HasGlobalAccess, access.AllowedClientIds), ct);
+            access.HasGlobalAccess, access.AllowedClientIds, source), ct);
         return result.ToActionResult();
     }
 

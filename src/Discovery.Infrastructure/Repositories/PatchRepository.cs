@@ -1226,7 +1226,8 @@ public sealed class PatchRepository(DiscoveryDbContext db) : IPatchRepository
         string? search,
         bool hasGlobalAccess,
         IReadOnlyCollection<Guid> allowedClientIds,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? source = null)
     {
         var safeLimit = Math.Clamp(limit, 1, MaxLimit);
         var query =
@@ -1237,6 +1238,21 @@ public sealed class PatchRepository(DiscoveryDbContext db) : IPatchRepository
             join snapshot in db.AgentWindowsUpdateSnapshots.AsNoTracking() on update.AgentId equals snapshot.AgentId
             where update.IsPresent && update.IsPending && agent.DeletedAt == null
             select new { update, agent, site, client, snapshot };
+
+        if (!string.IsNullOrWhiteSpace(source))
+        {
+            var normalized = source.Trim().ToLowerInvariant();
+            if (normalized is "winget" or "third_party")
+            {
+                query = query.Where(row => row.update.Source == "winget" || row.update.Source == "choco");
+            }
+            else if (normalized == "os")
+            {
+                query = query.Where(row =>
+                    row.update.Source == null ||
+                    (row.update.Source != "winget" && row.update.Source != "choco"));
+            }
+        }
 
         if (clientId.HasValue)
             query = query.Where(row => row.client.Id == clientId.Value);

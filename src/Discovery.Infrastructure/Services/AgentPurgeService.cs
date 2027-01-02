@@ -84,6 +84,7 @@ public class AgentPurgeService : IAgentPurgeService
         "patch_approvals",
         "patch_approval_audits",
         "patch_os_states",
+        "patch_package_pins",
         // Inventário de Windows Server (M273): snapshot corrente do host, sem
         // valor histórico após a exclusão do agente. O guard
         // PurgeTableLists_CoverEveryMappedAgentReference exige que toda tabela
@@ -109,6 +110,7 @@ public class AgentPurgeService : IAgentPurgeService
     [
         "tickets",
         "logs",
+        "assets",
         "auto_ticket_rule_executions",
         // Livro de sugestões da IA: é auditoria histórica ("a IA acertou?").
         // Sobrevive à exclusão do agente, apenas desvinculada.

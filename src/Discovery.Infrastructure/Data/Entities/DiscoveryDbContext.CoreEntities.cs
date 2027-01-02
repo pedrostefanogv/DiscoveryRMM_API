@@ -211,6 +211,12 @@ public partial class DiscoveryDbContext
             entity.Property(agent => agent.MachineTypeOverrideByUserId)
                 .HasColumnName("machine_type_override_by_user_id");
 
+            entity.Property(agent => agent.PatchRingId)
+                .HasColumnName("patch_ring_id");
+            entity.Property(agent => agent.PatchRingManualOverride)
+                .HasColumnName("patch_ring_manual_override")
+                .HasDefaultValue(false);
+
             entity.Ignore(agent => agent.EffectiveStatus);
 
             entity.HasOne<Site>()

@@ -40,7 +40,10 @@ public class PatchApprovalResolverTests
                 typeof(AgentWindowsUpdate),
                 typeof(AgentWindowsUpdateSnapshot),
                 typeof(PatchApproval),
-                typeof(PatchPolicy)
+                typeof(PatchPolicy),
+                typeof(PatchRing),
+                typeof(PatchRingRollout),
+                typeof(PatchPackagePin)
             };
 
             foreach (var entityType in typeof(Client).Assembly.GetTypes()
@@ -60,6 +63,9 @@ public class PatchApprovalResolverTests
             modelBuilder.Entity<AgentWindowsUpdateSnapshot>(entity => entity.HasKey(item => item.AgentId));
             modelBuilder.Entity<PatchApproval>(entity => entity.HasKey(item => item.Id));
             modelBuilder.Entity<PatchPolicy>(entity => entity.HasKey(item => item.Id));
+            modelBuilder.Entity<PatchRing>(entity => entity.HasKey(item => item.Id));
+            modelBuilder.Entity<PatchRingRollout>(entity => entity.HasKey(item => item.Id));
+            modelBuilder.Entity<PatchPackagePin>(entity => entity.HasKey(item => item.Id));
         }
     }
 

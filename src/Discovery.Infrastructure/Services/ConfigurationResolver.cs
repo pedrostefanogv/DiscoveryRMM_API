@@ -256,6 +256,7 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         var realtimeContractModeRaw = ResolveStringValue("RealtimeContractMode", blocked, null, null, server.RealtimeContractMode);
         var realtimeContractMode = (RealtimeContractModes.Normalize(realtimeContractModeRaw.Value), realtimeContractModeRaw.Source);
         var homeTab = ResolveStringValue("AgentHomeTab", blocked, site?.AgentHomeTab, client?.AgentHomeTab, server.AgentHomeTab);
+        var assetQrPublicMode = ResolveStringValue("AssetQrPublicMode", blocked, null, client?.AssetQrPublicMode, server.AssetQrPublicMode);
         var appStore = ResolveValue("AppStorePolicy", blocked, site?.AppStorePolicy, client?.AppStorePolicy, server.AppStorePolicy);
         var inventory = ResolveValue("InventoryIntervalHours", blocked, site?.InventoryIntervalHours, client?.InventoryIntervalHours, server.InventoryIntervalHours);
         var heartbeat = ResolveValue("AgentHeartbeatIntervalSeconds", blocked, (int?)null, client?.AgentHeartbeatIntervalSeconds, server.AgentHeartbeatIntervalSeconds);
@@ -424,6 +425,7 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
             MigrationsRunOnStartup = migrationsRunOnStartup.Value,
             RealtimeContractMode = realtimeContractMode.Item1,
             AgentHomeTab = AgentHomeTabCatalog.Normalize(homeTab.Value),
+            AssetQrPublicMode = AssetQrPublicModes.ResolveEffective(assetQrPublicMode.Value, server.AssetQrPublicMode),
             AppStorePolicy = appStore.Value,
             InventoryIntervalHours = inventory.Value,
             AgentHeartbeatIntervalSeconds = heartbeat.Value,
@@ -480,6 +482,7 @@ public class ConfigurationResolver : IConfigurationResolver, IEmailSettingsResol
         resolved.Inheritance["MigrationsRunOnStartup"] = (int)migrationsRunOnStartup.Source;
         resolved.Inheritance["RealtimeContractMode"] = (int)realtimeContractMode.Item2;
         resolved.Inheritance["AgentHomeTab"] = (int)homeTab.Source;
+        resolved.Inheritance["AssetQrPublicMode"] = (int)assetQrPublicMode.Source;
         resolved.Inheritance["AppStorePolicy"] = (int)appStore.Source;
         resolved.Inheritance["InventoryIntervalHours"] = (int)inventory.Source;
         resolved.Inheritance["AgentHeartbeatIntervalSeconds"] = (int)heartbeat.Source;

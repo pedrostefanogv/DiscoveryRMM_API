@@ -20,7 +20,8 @@ public sealed class GetAgentByIdQueryHandler(
     IHeartbeatCacheService heartbeatCache,
     IConfigurationResolver configResolver,
     ISiteRepository siteRepo,
-    IScopeContext scopeContext
+    IScopeContext scopeContext,
+    DiscoveryDbContext? db = null
 ) : IRequestHandler<GetAgentByIdQuery, Result<AgentDto>>
 {
     public async ValueTask<Result<AgentDto>> Handle(GetAgentByIdQuery q, CancellationToken ct)
@@ -58,6 +59,25 @@ public sealed class GetAgentByIdQueryHandler(
         // na interface de acesso remoto.
         if (site is not null)
             dto = dto with { ClientId = site.ClientId };
+
+        if (agent.PatchRingId.HasValue)
+        {
+            string? ringName = null;
+            if (db is not null)
+            {
+                ringName = await db.PatchRings.AsNoTracking()
+                    .Where(r => r.Id == agent.PatchRingId.Value)
+                    .Select(r => r.Name)
+                    .FirstOrDefaultAsync(ct);
+            }
+
+            dto = dto with
+            {
+                PatchRingId = agent.PatchRingId,
+                PatchRingName = ringName,
+                PatchRingManualOverride = agent.PatchRingManualOverride
+            };
+        }
 
         return Result<AgentDto>.Success(dto);
     }

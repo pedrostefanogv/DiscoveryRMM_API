@@ -99,6 +99,9 @@ public class ResolvedConfiguration
     /// <summary>Sync do catálogo winget habilitado.</summary>
     public bool WingetCatalogEnabled { get; set; }
 
+    /// <summary>Modo público efetivo de QR Code de ativos CMDB ("AuthenticatedOnly" | "PublicMinimalTicket").</summary>
+    public string AssetQrPublicMode { get; set; } = Discovery.Core.Entities.AssetQrPublicModes.AuthenticatedOnly;
+
     /// <summary>Acesso remoto habilitado.</summary>
     public bool RemoteAccessEnabled { get; set; }
 

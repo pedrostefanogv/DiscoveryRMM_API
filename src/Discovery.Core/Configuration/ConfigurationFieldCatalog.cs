@@ -29,6 +29,7 @@ public static class ConfigurationFieldCatalog
         "PublicDownloadZeroTouchEnabled",
         "PublicDownloadTitle",
         "PublicDownloadDescription",
+        "AssetQrPublicMode",
         "AgentHomeTab",
         "ZeroTouchEnabled",
         "KnowledgeEmbeddingEnabled",

@@ -236,5 +236,93 @@ public partial class DiscoveryDbContext
                 .HasForeignKey(state => state.AgentId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
+
+        modelBuilder.Entity<PatchRing>(entity =>
+        {
+            entity.ToTable("patch_rings");
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(r => r.ScopeType).HasColumnName("scope_type");
+            entity.Property(r => r.ClientId).HasColumnName("client_id");
+            entity.Property(r => r.SiteId).HasColumnName("site_id");
+            entity.Property(r => r.Name).HasColumnName("name").HasMaxLength(120).IsRequired();
+            entity.Property(r => r.RingOrder).HasColumnName("ring_order");
+            entity.Property(r => r.IsDefault).HasColumnName("is_default");
+            entity.Property(r => r.DeferralDays).HasColumnName("deferral_days");
+            entity.Property(r => r.SoakHours).HasColumnName("soak_hours");
+            entity.Property(r => r.MaxFailureRatePercent).HasColumnName("max_failure_rate_percent").HasColumnType("numeric(5,2)");
+            entity.Property(r => r.PostRebootOfflineMinutes).HasColumnName("post_reboot_offline_minutes");
+            entity.Property(r => r.AutoPauseOnBreach).HasColumnName("auto_pause_on_breach");
+            entity.Property(r => r.RequireManualPromotion).HasColumnName("require_manual_promotion");
+            entity.Property(r => r.MaintenanceWindowOverrideJson).HasColumnName("maintenance_window_override_json").HasColumnType("jsonb");
+            entity.Property(r => r.RebootPolicyOverride).HasColumnName("reboot_policy_override");
+            entity.Property(r => r.AutoAssignLabelId).HasColumnName("auto_assign_label_id");
+            entity.Property(r => r.IsActive).HasColumnName("is_active");
+            entity.Property(r => r.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(r => r.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+            entity.HasIndex(r => new { r.ScopeType, r.ClientId, r.SiteId, r.RingOrder }).HasDatabaseName("ix_patch_rings_scope");
+        });
+
+        modelBuilder.Entity<PatchRingRollout>(entity =>
+        {
+            entity.ToTable("patch_ring_rollouts");
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(r => r.ScopeType).HasColumnName("scope_type");
+            entity.Property(r => r.ClientId).HasColumnName("client_id");
+            entity.Property(r => r.SiteId).HasColumnName("site_id");
+            entity.Property(r => r.GroupKey).HasColumnName("group_key").HasMaxLength(120).IsRequired();
+            entity.Property(r => r.Source).HasColumnName("source").HasMaxLength(20).IsRequired();
+            entity.Property(r => r.CurrentRingId).HasColumnName("current_ring_id");
+            entity.Property(r => r.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
+            entity.Property(r => r.SoakStartedAt).HasColumnName("soak_started_at").HasColumnType("timestamptz");
+            entity.Property(r => r.SoakEndsAt).HasColumnName("soak_ends_at").HasColumnType("timestamptz");
+            entity.Property(r => r.EligibleAgents).HasColumnName("eligible_agents");
+            entity.Property(r => r.SucceededAgents).HasColumnName("succeeded_agents");
+            entity.Property(r => r.FailedAgents).HasColumnName("failed_agents");
+            entity.Property(r => r.OfflinePostRebootAgents).HasColumnName("offline_post_reboot_agents");
+            entity.Property(r => r.PauseReason).HasColumnName("pause_reason").HasMaxLength(1000);
+            entity.Property(r => r.UpdatedBy).HasColumnName("updated_by").HasMaxLength(200);
+            entity.Property(r => r.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(r => r.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+        });
+
+        modelBuilder.Entity<PatchRingRolloutAudit>(entity =>
+        {
+            entity.ToTable("patch_ring_rollout_audits");
+            entity.HasKey(a => a.Id);
+            entity.Property(a => a.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(a => a.RolloutId).HasColumnName("rollout_id");
+            entity.Property(a => a.Action).HasColumnName("action").HasMaxLength(48).IsRequired();
+            entity.Property(a => a.FromStatus).HasColumnName("from_status").HasMaxLength(32);
+            entity.Property(a => a.ToStatus).HasColumnName("to_status").HasMaxLength(32);
+            entity.Property(a => a.FromRingId).HasColumnName("from_ring_id");
+            entity.Property(a => a.ToRingId).HasColumnName("to_ring_id");
+            entity.Property(a => a.Reason).HasColumnName("reason").HasMaxLength(1000);
+            entity.Property(a => a.ActorUserId).HasColumnName("actor_user_id");
+            entity.Property(a => a.ActorName).HasColumnName("actor_name").HasMaxLength(200);
+            entity.Property(a => a.RemoteIp).HasColumnName("remote_ip").HasMaxLength(64);
+            entity.Property(a => a.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.HasOne<PatchRingRollout>()
+                .WithMany()
+                .HasForeignKey(a => a.RolloutId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PatchPackagePin>(entity =>
+        {
+            entity.ToTable("patch_package_pins");
+            entity.HasKey(p => p.Id);
+            entity.Property(p => p.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(p => p.ScopeType).HasColumnName("scope_type");
+            entity.Property(p => p.ClientId).HasColumnName("client_id");
+            entity.Property(p => p.SiteId).HasColumnName("site_id");
+            entity.Property(p => p.AgentId).HasColumnName("agent_id");
+            entity.Property(p => p.PackageId).HasColumnName("package_id").HasMaxLength(200).IsRequired();
+            entity.Property(p => p.PinnedVersion).HasColumnName("pinned_version").HasMaxLength(80);
+            entity.Property(p => p.Reason).HasColumnName("reason").HasMaxLength(500).IsRequired();
+            entity.Property(p => p.CreatedBy).HasColumnName("created_by").HasMaxLength(200);
+            entity.Property(p => p.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+        });
     }
 }

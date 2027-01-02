@@ -247,7 +247,7 @@ public sealed class GetPatchPendingQueryHandler(
 
         var items = await repo.GetPendingAgentsAsync(
             clientId, siteId, query.Cursor, limit + 1, query.Search,
-            query.HasGlobalAccess, query.AllowedClientIds, ct);
+            query.HasGlobalAccess, query.AllowedClientIds, ct, query.Source);
 
         var hasMore = items.Count > limit;
         if (hasMore)

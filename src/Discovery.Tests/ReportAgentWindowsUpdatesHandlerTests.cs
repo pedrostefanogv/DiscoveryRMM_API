@@ -264,7 +264,7 @@ public class ReportAgentWindowsUpdatesHandlerTests
 
         public Task<IReadOnlyList<PatchPendingAgentRow>> GetPendingAgentsAsync(
             Guid? clientId, Guid? siteId, string? cursor, int limit, string? search,
-            bool hasGlobalAccess, IReadOnlyCollection<Guid> allowedClientIds, CancellationToken ct = default)
+            bool hasGlobalAccess, IReadOnlyCollection<Guid> allowedClientIds, CancellationToken ct = default, string? source = null)
             // O row de pendências ganhou Status (string do enum persistido); este fake
             // não monta linhas, então só precisa continuar satisfazendo a interface.
             => Task.FromResult<IReadOnlyList<PatchPendingAgentRow>>([]);

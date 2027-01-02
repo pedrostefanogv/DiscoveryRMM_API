@@ -75,5 +75,8 @@ public enum CommandType
     // o serviço do agente —, por isso NÃO entra em CommandRedeliveryGuard
     // .IsPowerCommand nem em PowerCommandResultClassifier (a reentrega precisa
     // voltar a tentar caso o serviço não suba).
-    Recovery = 28
+    Recovery = 28,
+
+    // Probe SNMP/Rede: descoberta LAN sob demanda no site ativo.
+    NetworkProbeDiscover = 29
 }

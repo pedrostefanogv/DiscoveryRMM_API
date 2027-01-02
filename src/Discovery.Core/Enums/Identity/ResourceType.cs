@@ -52,5 +52,14 @@ public enum ResourceType
     ClientPortalSso,
 
     // Painéis de Monitoramento / Wallboards em TVs com pareamento QR Code.
-    Displays
+    Displays,
+
+    // CMDB (ativos não-gerenciados, licenças, domínios, certificados, QR Code).
+    Assets,
+
+    // Mini-PSA (contratos, pacotes de horas, banco de horas e fechamento financeiro).
+    Billing,
+
+    // Monitoramento Agentless / SNMP / Probe de Rede (Onda 3).
+    NetworkDevices
 }

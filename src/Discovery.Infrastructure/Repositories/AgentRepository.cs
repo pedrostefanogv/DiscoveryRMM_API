@@ -117,6 +117,8 @@ public class AgentRepository : IAgentRepository, IAgentSensorSyncRepository
         existingAgent.PendingReboot = agent.PendingReboot;
         existingAgent.PendingRebootReasons = agent.PendingRebootReasons;
         existingAgent.PendingRebootCheckedAt = agent.PendingRebootCheckedAt;
+        existingAgent.PatchRingId = agent.PatchRingId;
+        existingAgent.PatchRingManualOverride = agent.PatchRingManualOverride;
         // HasGraphicalSession e DisplayServer são gerenciados exclusivamente por UpdateGraphicalSessionAsync.
         existingAgent.UpdatedAt = DateTime.UtcNow;
 

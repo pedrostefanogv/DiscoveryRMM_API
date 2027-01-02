@@ -17,10 +17,8 @@ public class PermissionService : IPermissionService
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
     };
 
-    // v2: ignora caches gravados antes do RBAC SupportChat (M323). O startup não
-    // tem como limpar com segurança o Redis de todas as réplicas; trocar o
-    // namespace faz o cache antigo (TTL 5 min) deixar de ser lido imediatamente.
-    private const string CachePrefix = "perm:user:v2:";
+    // v3: ignora caches gravados antes do RBAC Assets/Billing/NetworkDevices (M349).
+    private const string CachePrefix = "perm:user:v3:";
     private const int CacheTtl = 300;
 
     public PermissionService(IUserGroupRepository groups, IRedisService redis)

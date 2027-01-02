@@ -176,7 +176,8 @@ public interface IPatchRepository
         string? search,
         bool hasGlobalAccess,
         IReadOnlyCollection<Guid> allowedClientIds,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? source = null);
 
     /// <summary>
     /// Estado AO VIVO por agente (status persistido + last_seen_at reais), lido num

@@ -86,6 +86,10 @@ public class Agent
     public DateTime? MachineTypeOverrideAt { get; set; }
     public Guid? MachineTypeOverrideByUserId { get; set; }
 
+    // ── Patch em Anéis (Onda 1) ───────────────────────────────────────────
+    public Guid? PatchRingId { get; set; }
+    public bool PatchRingManualOverride { get; set; }
+
     /// <summary>
     /// Status de conectividade real (Online/Offline). O modo de manutenção é
     /// ortogonal (ver <see cref="MaintenanceEnabled"/>), permitindo que o operador

@@ -101,6 +101,17 @@ public static class RateLimitingServiceCollectionExtensions
                         AutoReplenishment = true
                     }));
 
+            options.AddPolicy("PublicAssetQrTicket", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: $"public-asset-qr:ip:{ResolveClientIp(httpContext)}",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 5,
+                        Window = TimeSpan.FromSeconds(60),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    }));
+
             options.AddPolicy("DisplaysPairPoll", httpContext =>
                 RateLimitPartition.GetFixedWindowLimiter(
                     partitionKey: $"displays-pair-poll:ip:{ResolveClientIp(httpContext)}",

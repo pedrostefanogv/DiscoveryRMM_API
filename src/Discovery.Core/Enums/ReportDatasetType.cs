@@ -46,5 +46,11 @@ public enum ReportDatasetType
     SensorEvents = 37,
     AutoTicketExecutions = 38,
     TicketApprovals = 39,
-    PatchPolicies = 40
+    PatchPolicies = 40,
+    // Ondas 1-3: CMDB, Mini-PSA, SNMP/Rede e Patch em Anéis.
+    Assets = 41,
+    BillingClosings = 42,
+    NetworkDevices = 43,
+    NetworkMetricRollups = 44,
+    PatchRings = 45
 }

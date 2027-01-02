@@ -20,7 +20,8 @@ public class GodClassRefactorParityTests
         var agentAuthControllers = typeof(AgentAuthController).Assembly
             .GetTypes()
             .Where(t => !t.IsAbstract
-                        && typeof(AgentAuthControllerBase).IsAssignableFrom(t))
+                        && typeof(AgentAuthControllerBase).IsAssignableFrom(t)
+                        && t != typeof(AgentAuthNetworkProbeController))
             .ToList();
 
         Assert.That(agentAuthControllers, Has.Count.EqualTo(7),

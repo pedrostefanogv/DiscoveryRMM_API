@@ -67,6 +67,28 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<ReportExplorer> ReportExplorers => Set<ReportExplorer>();
     public DbSet<DisplayDevice> DisplayDevices => Set<DisplayDevice>();
     public DbSet<DisplayPairingCode> DisplayPairingCodes => Set<DisplayPairingCode>();
+
+    // CMDB (Onda 2)
+    public DbSet<Asset> Assets => Set<Asset>();
+    public DbSet<AssetExpirationAlert> AssetExpirationAlerts => Set<AssetExpirationAlert>();
+    public DbSet<AssetTicketLink> AssetTicketLinks => Set<AssetTicketLink>();
+
+    // Mini-PSA (Onda 2)
+    public DbSet<ClientContract> ClientContracts => Set<ClientContract>();
+    public DbSet<ClientHourPack> ClientHourPacks => Set<ClientHourPack>();
+    public DbSet<ClientHourBankLedger> ClientHourBankLedgers => Set<ClientHourBankLedger>();
+    public DbSet<WorklogClosing> WorklogClosings => Set<WorklogClosing>();
+    public DbSet<WorklogClosingItem> WorklogClosingItems => Set<WorklogClosingItem>();
+
+    // Probe SNMP / Rede (Onda 3)
+    public DbSet<SiteNetworkProbeConfig> SiteNetworkProbeConfigs => Set<SiteNetworkProbeConfig>();
+    public DbSet<NetworkCredentialProfile> NetworkCredentialProfiles => Set<NetworkCredentialProfile>();
+    public DbSet<NetworkDiscoveryCandidate> NetworkDiscoveryCandidates => Set<NetworkDiscoveryCandidate>();
+    public DbSet<NetworkDevice> NetworkDevices => Set<NetworkDevice>();
+    public DbSet<NetworkDeviceInterface> NetworkDeviceInterfaces => Set<NetworkDeviceInterface>();
+    public DbSet<NetworkMetricSample> NetworkMetricSamples => Set<NetworkMetricSample>();
+    public DbSet<NetworkMetricRollup> NetworkMetricRollups => Set<NetworkMetricRollup>();
+    public DbSet<NetworkDeviceEvent> NetworkDeviceEvents => Set<NetworkDeviceEvent>();
     public DbSet<AppNotification> AppNotifications => Set<AppNotification>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
 
@@ -131,6 +153,10 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     public DbSet<PatchApprovalAudit> PatchApprovalAudits => Set<PatchApprovalAudit>();
     public DbSet<PatchPolicy> PatchPolicies => Set<PatchPolicy>();
     public DbSet<PatchOsState> PatchOsStates => Set<PatchOsState>();
+    public DbSet<PatchRing> PatchRings => Set<PatchRing>();
+    public DbSet<PatchRingRollout> PatchRingRollouts => Set<PatchRingRollout>();
+    public DbSet<PatchRingRolloutAudit> PatchRingRolloutAudits => Set<PatchRingRolloutAudit>();
+    public DbSet<PatchPackagePin> PatchPackagePins => Set<PatchPackagePin>();
 
     // Knowledge Base
     public DbSet<KnowledgeArticle> KnowledgeArticles => Set<KnowledgeArticle>();
@@ -271,6 +297,12 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
 
         // Portal do Cliente & SSO
         ConfigurePortal(modelBuilder);
+
+        // CMDB & Mini-PSA (Onda 2)
+        ConfigureAssetsAndBilling(modelBuilder);
+
+        // Probe SNMP / Rede (Onda 3)
+        ConfigureNetwork(modelBuilder);
 
         modelBuilder.Entity<ReportExplorer>(entity =>
         {
@@ -449,6 +481,8 @@ public partial class DiscoveryDbContext(DbContextOptions<DiscoveryDbContext> opt
     static partial void ConfigureSensors(ModelBuilder modelBuilder);
     static partial void ConfigureFiles(ModelBuilder modelBuilder);
     static partial void ConfigurePortal(ModelBuilder modelBuilder);
+    static partial void ConfigureAssetsAndBilling(ModelBuilder modelBuilder);
+    static partial void ConfigureNetwork(ModelBuilder modelBuilder);
 
     private static void ApplySnakeCaseFallback(ModelBuilder modelBuilder)
     {

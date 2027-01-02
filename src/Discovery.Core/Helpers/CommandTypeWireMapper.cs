@@ -41,6 +41,7 @@ public static class CommandTypeWireMapper
             // identificador C# (um rename viraria mudança de protocolo
             // silenciosa). Todo membro tem mapeamento explícito.
             CommandType.Recovery => "recovery",
+            CommandType.NetworkProbeDiscover => "netprobe.discover",
             _ => commandType.ToString().ToLowerInvariant()
         };
     }

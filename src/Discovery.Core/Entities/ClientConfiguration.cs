@@ -98,6 +98,9 @@ public class ClientConfiguration
     /// <summary>Sync do catálogo winget habilitado (null = herda servidor).</summary>
     public bool? WingetCatalogEnabled { get; set; }
 
+    /// <summary>Override do modo público de QR Code de ativos CMDB (null = herda servidor).</summary>
+    public string? AssetQrPublicMode { get; set; }
+
     /// <summary>Acesso remoto habilitado (null = herda servidor).</summary>
     public bool? RemoteAccessEnabled { get; set; }
 

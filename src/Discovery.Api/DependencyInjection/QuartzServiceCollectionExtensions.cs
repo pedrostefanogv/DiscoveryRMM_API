@@ -264,6 +264,12 @@ public static class QuartzServiceCollectionExtensions
                     .WithDescription("Expira instalações de patch sem resultado e reconcilia aprovações"));
             }
 
+            // ── Patch Ring Evaluator: a cada 15 minutos ───────────────
+            q.ScheduleJob<PatchRingEvaluatorJob>(trigger => trigger
+                .WithIdentity(PatchRingEvaluatorJob.Key.Name, PatchRingEvaluatorJob.Key.Group)
+                .WithSimpleSchedule(s => s.WithInterval(TimeSpan.FromMinutes(15)).RepeatForever())
+                .WithDescription("Avalia soak time, health gate e promoções dos anéis de patch"));
+
             // ── Sincronização do agendamento (tick vindo do banco) ─────
             var scheduleSyncEnabled = configuration.GetValue<bool?>("BackgroundJobs:BackgroundProcessingScheduleSync:Enabled") ?? true;
             if (scheduleSyncEnabled)
@@ -282,6 +288,24 @@ public static class QuartzServiceCollectionExtensions
                 .StartAt(DateTimeOffset.UtcNow.AddSeconds(30))
                 .WithSimpleSchedule(s => s.WithInterval(TimeSpan.FromMinutes(1)).RepeatForever())
                 .WithDescription("Desativa automaticamente o modo de manutenção de agentes com prazo vencido"));
+
+            // ── Alertas de Vencimento CMDB (diário às 07:00 UTC) ────────
+            q.ScheduleJob<AssetExpirationAlertJob>(trigger => trigger
+                .WithIdentity(AssetExpirationAlertJob.Key.Name, AssetExpirationAlertJob.Key.Group)
+                .WithCronSchedule("0 0 7 * * ?")
+                .WithDescription("Verifica vencimentos de ativos CMDB (60/30/15/7/0 dias)"));
+
+            // ── Network Probe Lease Monitor (a cada 30s) ───────────────
+            q.ScheduleJob<NetworkProbeLeaseMonitorJob>(trigger => trigger
+                .WithIdentity(NetworkProbeLeaseMonitorJob.Key.Name, NetworkProbeLeaseMonitorJob.Key.Group)
+                .WithSimpleSchedule(s => s.WithInterval(TimeSpan.FromSeconds(30)).RepeatForever())
+                .WithDescription("Monitora leases de Probe SNMP e aciona failover para backup"));
+
+            // ── Network Metric Rollup & Retention (a cada 1h) ──────────
+            q.ScheduleJob<NetworkMetricRollupJob>(trigger => trigger
+                .WithIdentity(NetworkMetricRollupJob.Key.Name, NetworkMetricRollupJob.Key.Group)
+                .WithSimpleSchedule(s => s.WithInterval(TimeSpan.FromHours(1)).RepeatForever())
+                .WithDescription("Agrega métricas SNMP em rollups 1h e aplica retenção (7d/90d/365d)"));
         });
 
         services.AddQuartzHostedService(options =>

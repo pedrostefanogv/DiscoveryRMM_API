@@ -1659,6 +1659,8 @@ public class TicketsController(
                 minutes = w.Minutes,
                 description = w.Description,
                 isBillable = w.IsBillable,
+                rateType = w.RateType,
+                worklogClosingId = w.WorklogClosingId,
                 workDate = w.WorkDate,
                 createdAt = w.CreatedAt
             })
@@ -1693,6 +1695,10 @@ public class TicketsController(
         if (body.Minutes is < 1 or > 14400)
             return BadRequest(new { error = "Informe uma duraÃ§Ã£o entre 1 e 14.400 minutos." });
 
+        var rateType = string.IsNullOrWhiteSpace(body.RateType) ? WorklogRateTypes.Normal : body.RateType.Trim();
+        if (rateType is not (WorklogRateTypes.Normal or WorklogRateTypes.AfterHours or WorklogRateTypes.Emergency))
+            return BadRequest(new { error = "RateType inválido. Use Normal, AfterHours ou Emergency." });
+
         var now = DateTime.UtcNow;
         var worklog = new TicketWorklog
         {
@@ -1702,6 +1708,7 @@ public class TicketsController(
             Minutes = body.Minutes,
             Description = string.IsNullOrWhiteSpace(body.Description) ? null : body.Description.Trim(),
             IsBillable = body.IsBillable,
+            RateType = rateType,
             WorkDate = body.WorkDate?.ToUniversalTime() ?? now,
             CreatedAt = now
         };
@@ -1727,6 +1734,8 @@ public class TicketsController(
             minutes = worklog.Minutes,
             description = worklog.Description,
             isBillable = worklog.IsBillable,
+            rateType = worklog.RateType,
+            worklogClosingId = worklog.WorklogClosingId,
             workDate = worklog.WorkDate,
             createdAt = worklog.CreatedAt
         });
@@ -1747,6 +1756,9 @@ public class TicketsController(
             .FirstOrDefaultAsync(w => w.Id == worklogId && w.TicketId == id, ct);
         if (worklog is null)
             return NotFound();
+
+        if (worklog.WorklogClosingId.HasValue)
+            return Conflict(new { error = "Worklog pertence a uma competência fechada e não pode ser excluído.", closingId = worklog.WorklogClosingId });
 
         if (worklog.UserId != CurrentUserId && !await CanAccessTicketAsync(id, ActionType.Delete, ct))
             return Forbid();
@@ -1773,6 +1785,9 @@ public class TicketsController(
         if (worklog is null)
             return NotFound();
 
+        if (worklog.WorklogClosingId.HasValue)
+            return Conflict(new { error = "Worklog pertence a uma competência fechada e não pode ser alterado.", closingId = worklog.WorklogClosingId });
+
         if (worklog.UserId != CurrentUserId && !await CanAccessTicketAsync(id, ActionType.Delete, ct))
             return Forbid();
 
@@ -1786,6 +1801,13 @@ public class TicketsController(
             worklog.Description = string.IsNullOrWhiteSpace(body.Description) ? null : body.Description.Trim();
         if (body.IsBillable.HasValue)
             worklog.IsBillable = body.IsBillable.Value;
+        if (!string.IsNullOrWhiteSpace(body.RateType))
+        {
+            var rt = body.RateType.Trim();
+            if (rt is not (WorklogRateTypes.Normal or WorklogRateTypes.AfterHours or WorklogRateTypes.Emergency))
+                return BadRequest(new { error = "RateType inválido. Use Normal, AfterHours ou Emergency." });
+            worklog.RateType = rt;
+        }
         if (body.WorkDate.HasValue)
             worklog.WorkDate = body.WorkDate.Value.ToUniversalTime();
 
@@ -1806,6 +1828,8 @@ public class TicketsController(
             minutes = worklog.Minutes,
             description = worklog.Description,
             isBillable = worklog.IsBillable,
+            rateType = worklog.RateType,
+            worklogClosingId = worklog.WorklogClosingId,
             workDate = worklog.WorkDate,
             createdAt = worklog.CreatedAt
         });
@@ -2699,13 +2723,15 @@ public record CreateTicketWorklogRequestDto(
     int Minutes,
     string? Description = null,
     bool IsBillable = true,
-    DateTime? WorkDate = null);
+    DateTime? WorkDate = null,
+    string? RateType = null);
 
 public record UpdateTicketWorklogRequestDto(
     int? Minutes = null,
     string? Description = null,
     bool? IsBillable = null,
-    DateTime? WorkDate = null);
+    DateTime? WorkDate = null,
+    string? RateType = null);
 
 public record CreateTicketApprovalRequestDto(
     string Title,

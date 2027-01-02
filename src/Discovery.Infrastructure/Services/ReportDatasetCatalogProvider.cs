@@ -676,6 +676,61 @@ public sealed class ReportDatasetCatalogProvider : IReportDatasetCatalogProvider
             ("maxInstallsPerRun", "Máx. instalações/ciclo", "number", false),
             ("hideDeniedUpdates", "Ocultar recusados", "boolean", false));
 
+        Add("assets", 41, "Ativos (CMDB)",
+            "Ativos não-gerenciados, licenças, domínios, certificados e vencimentos.",
+            ["id", "clientId", "siteId", "assetTag", "name", "category", "status", "manufacturer", "model", "serialNumber", "assignedToName", "warrantyExpiresAt", "expiresAt", "updatedAt"],
+            JoinClientSite,
+            ["siteId", "category", "status"],
+            ("assetTag", "Tag", "string", false),
+            ("name", "Nome", "string", false),
+            ("category", "Categoria", "string", false),
+            ("status", "Status", "string", false),
+            ("expiresAt", "Vencimento", "datetime", false));
+
+        Add("billingClosings", 42, "Fechamentos de Horas (Mini-PSA)",
+            "Fechamentos mensais auditáveis de horas e contratos (mascarado em painéis públicos).",
+            ["id", "clientId", "contractId", "periodYear", "periodMonth", "status", "totalWorkedMinutes", "billableMinutes", "includedConsumedMinutes", "bankConsumedMinutes", "packConsumedMinutes", "overageMinutes", "currency", "snapshotSha256", "lockedAt"],
+            JoinClient,
+            ["periodYear", "periodMonth", "status"],
+            ("periodYear", "Ano", "number", false),
+            ("periodMonth", "Mês", "number", false),
+            ("status", "Status", "string", false),
+            ("totalWorkedMinutes", "Trabalhado (min)", "number", false),
+            ("overageMinutes", "Excedente (min)", "number", false));
+
+        Add("networkDevices", 43, "Dispositivos de Rede (SNMP)",
+            "Switches, firewalls, impressoras, nobreaks e hosts monitorados via probe SNMP/ICMP.",
+            ["id", "clientId", "siteId", "name", "ipAddress", "category", "vendor", "model", "profileKey", "status", "lastLatencyMs", "packetLossPct", "uptimeSeconds", "lastSeenAt"],
+            JoinClientSite,
+            ["siteId", "category", "status"],
+            ("name", "Nome", "string", false),
+            ("ipAddress", "IP", "string", false),
+            ("category", "Categoria", "string", false),
+            ("status", "Status", "string", false),
+            ("lastLatencyMs", "Latência (ms)", "number", false),
+            ("packetLossPct", "Perda (%)", "number", false));
+
+        Add("networkMetricRollups", 44, "Métricas de Rede (Rollups)",
+            "Séries agregadas (1h/1d) de métricas SNMP, ICMP, tráfego e energia.",
+            ["id", "networkDeviceId", "interfaceIndex", "metricKey", "granularity", "bucketStartUtc", "minVal", "avgVal", "maxVal", "sampleCount"],
+            [],
+            ["networkDeviceId", "metricKey", "granularity", "from", "to"],
+            ("metricKey", "Métrica", "string", false),
+            ("granularity", "Granularidade", "string", false),
+            ("bucketStartUtc", "Janela", "datetime", false),
+            ("avgVal", "Média", "number", false),
+            ("maxVal", "Máximo", "number", false));
+
+        Add("patchRings", 45, "Anéis de Patch",
+            "Configuração e saúde dos anéis de distribuição de patches (Windows + Winget).",
+            ["id", "scopeType", "clientId", "siteId", "name", "ringOrder", "isDefault", "deferralDays", "soakHours", "maxFailureRatePercent", "requireManualPromotion", "isActive", "updatedAt"],
+            JoinClientSite,
+            ["siteId", "scopeType", "isActive"],
+            ("name", "Nome", "string", false),
+            ("ringOrder", "Ordem", "number", false),
+            ("soakHours", "Soak (h)", "number", false),
+            ("isActive", "Ativo", "boolean", false));
+
         return BuildJoinCapabilities(items);
     }
 
@@ -826,6 +881,11 @@ public sealed class ReportDatasetCatalogProvider : IReportDatasetCatalogProvider
         "autoTicketExecutions" => "ate",
         "ticketApprovals" => "tappr",
         "patchPolicies" => "ppol",
+        "assets" => "ast",
+        "billingClosings" => "bcls",
+        "networkDevices" => "netdev",
+        "networkMetricRollups" => "netmet",
+        "patchRings" => "pring",
         _ => key[..Math.Min(3, key.Length)]
     };
 

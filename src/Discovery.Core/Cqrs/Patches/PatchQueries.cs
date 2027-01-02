@@ -54,7 +54,8 @@ public sealed record GetPatchPendingQuery(
     int Limit,
     string? Search,
     bool HasGlobalAccess,
-    IReadOnlyList<Guid> AllowedClientIds
+    IReadOnlyList<Guid> AllowedClientIds,
+    string? Source = null
 ) : IQuery<Result<PatchPendingListDto>>;
 
 public sealed record GetPatchSnapshotQuery(

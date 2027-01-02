@@ -113,6 +113,65 @@ public sealed class SecretProtector : ISecretProtector
         }
     }
 
+    public string ProtectRequired(string plaintext, string aadContext)
+    {
+        if (!IsEnabled || _masterKey is null)
+            throw new InvalidOperationException("Criptografia obrigatória indisponível: configure DISCOVERY_ENCRYPTION_KEY_BASE64 (32 bytes Base64) e habilite SecretEncryption.");
+
+        if (string.IsNullOrEmpty(plaintext))
+            throw new ArgumentException("Segredo obrigatório não pode ser vazio.", nameof(plaintext));
+
+        if (string.IsNullOrWhiteSpace(aadContext))
+            throw new ArgumentException("Contexto AAD é obrigatório para criptografia fail-closed.", nameof(aadContext));
+
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var plainBytes = Encoding.UTF8.GetBytes(plaintext);
+        var cipher = new byte[plainBytes.Length];
+        var tag = new byte[16];
+        var aad = Encoding.UTF8.GetBytes($"discovery:{_keyId}:{aadContext.Trim()}");
+
+        using var aes = new AesGcm(_masterKey, 16);
+        aes.Encrypt(nonce, plainBytes, cipher, tag, aad);
+
+        var payload = Convert.ToBase64String(Combine(nonce, tag, cipher));
+        return $"{Prefix}{_keyId}:{payload}";
+    }
+
+    public string UnprotectRequired(string protectedValue, string aadContext)
+    {
+        if (!IsEnabled || _masterKey is null)
+            throw new InvalidOperationException("Criptografia obrigatória indisponível; não é possível descriptografar segredo.");
+
+        if (!IsProtected(protectedValue))
+            throw new InvalidOperationException("Segredo não está protegido com envelope criptográfico.");
+
+        if (string.IsNullOrWhiteSpace(aadContext))
+            throw new ArgumentException("Contexto AAD é obrigatório para descriptografia fail-closed.", nameof(aadContext));
+
+        var marker = protectedValue.IndexOf(':', Prefix.Length);
+        if (marker < 0)
+            throw new InvalidOperationException("Formato de segredo criptografado inválido.");
+
+        var keyId = protectedValue[Prefix.Length..marker];
+        var base64Payload = protectedValue[(marker + 1)..];
+        if (!string.Equals(keyId, _keyId, StringComparison.Ordinal))
+            throw new InvalidOperationException($"KeyId '{keyId}' não suportado pela chave ativa.");
+
+        var blob = Convert.FromBase64String(base64Payload);
+        if (blob.Length < 12 + 16)
+            throw new InvalidOperationException("Payload criptografado inválido.");
+
+        var nonce = blob[..12];
+        var tag = blob[12..28];
+        var cipher = blob[28..];
+        var plain = new byte[cipher.Length];
+        var aad = Encoding.UTF8.GetBytes($"discovery:{keyId}:{aadContext.Trim()}");
+
+        using var aes = new AesGcm(_masterKey, 16);
+        aes.Decrypt(nonce, cipher, tag, plain, aad);
+        return Encoding.UTF8.GetString(plain);
+    }
+
     private static byte[]? ResolveMasterKey(string? configuredBase64)
     {
         var candidate = string.IsNullOrWhiteSpace(configuredBase64)

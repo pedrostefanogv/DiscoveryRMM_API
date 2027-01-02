@@ -128,6 +128,11 @@ public partial class ReportDatasetQueryService : IReportDatasetQueryService
             ReportDatasetType.AutoTicketExecutions => await QueryAutoTicketExecutionsAsync(clientId, filters, cancellationToken),
             ReportDatasetType.TicketApprovals => await QueryTicketApprovalsAsync(clientId, filters, cancellationToken),
             ReportDatasetType.PatchPolicies => await QueryPatchPoliciesAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.Assets => await QueryAssetsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.BillingClosings => await QueryBillingClosingsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.NetworkDevices => await QueryNetworkDevicesAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.NetworkMetricRollups => await QueryNetworkMetricRollupsAsync(clientId, filters, cancellationToken),
+            ReportDatasetType.PatchRings => await QueryPatchRingsAsync(clientId, filters, cancellationToken),
 
             // Antes o fallback devolvia um resultado de SUCESSO com uma linha
             // "Dataset not supported.": o usuario recebia um arquivo inutil com

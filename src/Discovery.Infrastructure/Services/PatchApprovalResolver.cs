@@ -62,7 +62,45 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
             .Where(update => update.AgentId == agentId && update.IsPresent)
             .ToListAsync(ct);
 
-        return await ApplyAsync(agentId, rows, approvals, effectivePolicy, ct);
+        var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(item => item.Id == agentId, ct);
+        PatchRing? effectiveRing = null;
+        if (agent?.PatchRingId is Guid ringId)
+        {
+            effectiveRing = await db.PatchRings.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Id == ringId && r.IsActive, ct);
+        }
+        else
+        {
+            effectiveRing = await db.PatchRings.AsNoTracking()
+                .Where(r => r.IsActive && r.IsDefault &&
+                            (r.ScopeType == PatchApprovalScopeType.Global ||
+                             (r.ScopeType == PatchApprovalScopeType.Client && r.ClientId == clientId) ||
+                             (r.ScopeType == PatchApprovalScopeType.Site && r.SiteId == siteId)))
+                .OrderByDescending(r => (int)r.ScopeType)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        var pins = await db.PatchPackagePins
+            .AsNoTracking()
+            .Where(p =>
+                p.ScopeType == PatchApprovalScopeType.Global ||
+                (p.ScopeType == PatchApprovalScopeType.Client && p.ClientId == clientId) ||
+                (p.ScopeType == PatchApprovalScopeType.Site && p.SiteId == siteId) ||
+                (p.ScopeType == PatchApprovalScopeType.Agent && p.AgentId == agentId))
+            .ToListAsync(ct);
+
+        var groupKeys = rows.Select(r => r.GroupKey).Distinct().ToList();
+        var rollouts = groupKeys.Count == 0
+            ? []
+            : await db.PatchRingRollouts
+                .AsNoTracking()
+                .Where(r => groupKeys.Contains(r.GroupKey) &&
+                            (r.ScopeType == PatchApprovalScopeType.Global ||
+                             (r.ScopeType == PatchApprovalScopeType.Client && r.ClientId == clientId) ||
+                             (r.ScopeType == PatchApprovalScopeType.Site && r.SiteId == siteId)))
+                .ToListAsync(ct);
+
+        return await ApplyAsync(agentId, rows, approvals, effectivePolicy, effectiveRing, pins, rollouts, ct);
     }
 
     public async Task<int> RecomputeForGroupKeyAsync(string groupKey, CancellationToken ct = default)
@@ -197,6 +235,9 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
         IReadOnlyList<AgentWindowsUpdate> rows,
         IReadOnlyList<PatchApproval> approvals,
         PatchPolicy? policy,
+        PatchRing? effectiveRing,
+        IReadOnlyList<PatchPackagePin> pins,
+        IReadOnlyList<PatchRingRollout> rollouts,
         CancellationToken ct)
     {
         var changed = 0;
@@ -204,7 +245,7 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
 
         foreach (var row in rows)
         {
-            var (state, source) = ResolveApproval(row, approvals, policy, now);
+            var (state, source) = ResolveApproval(row, approvals, policy, effectiveRing, pins, rollouts, now);
             var status = ResolveStatus(row, state);
 
             if (row.ApprovalState == state && row.ApprovalSource == source && row.Status == status)
@@ -230,6 +271,9 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
         AgentWindowsUpdate update,
         IReadOnlyList<PatchApproval> approvals,
         PatchPolicy? policy,
+        PatchRing? effectiveRing,
+        IReadOnlyList<PatchPackagePin> pins,
+        IReadOnlyList<PatchRingRollout> rollouts,
         DateTime now)
     {
         var candidates = approvals
@@ -247,20 +291,53 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
                 : (PatchApprovalState.Approved, "rule");
         }
 
+        // Pin de pacote Winget bloqueia auto-aprovação no escopo.
+        if (pins.Any(p =>
+                string.Equals(p.PackageId, update.UpdateKey, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.PackageId, update.GroupKey, StringComparison.OrdinalIgnoreCase)))
+        {
+            return (PatchApprovalState.Unknown, "pin");
+        }
+
+        // Kill-switch global/escopo bloqueia auto-aprovação.
+        var matchingRollout = rollouts
+            .Where(r => string.Equals(r.GroupKey, update.GroupKey, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(r => (int)r.ScopeType)
+            .FirstOrDefault();
+
+        if (matchingRollout is not null &&
+            matchingRollout.Status is PatchRingRolloutStatus.Killed or PatchRingRolloutStatus.PausedByHealth or PatchRingRolloutStatus.PausedByOperator)
+        {
+            return (PatchApprovalState.Unknown, "ring_paused");
+        }
+
         // Auto-aprovação por política passa antes pelo gate de deferral por
         // idade de publicação (D09). Regras explícitas acima NÃO são afetadas:
         // aprovação manual do operador vence o deferral por decisão de produto.
         if (policy is not null && AutoApproveMatches(update, policy))
         {
+            var effectiveDeferralDays = effectiveRing?.DeferralDays ?? policy.DeferralDays;
+
             // Deferral por idade só se aplica a update de OS: apps de terceiros
             // raramente têm data de publicação no inventário, e aplicar o gate
             // fail-closed (D09) os reteria para sempre. Para terceiros, o
             // controle é o duplo consentimento (D22) — já checado acima.
             if (!PatchSourcePolicy.IsThirdPartySource(update.Source) &&
-                !IsDeferralSatisfied(update, policy, now))
+                !IsDeferralSatisfied(update, effectiveDeferralDays, now))
                 return (PatchApprovalState.Unknown, null);
 
-            return (PatchApprovalState.AutoApproved, "policy");
+            // Gate de promoção do anel para ring_order > 0.
+            if (effectiveRing is not null && effectiveRing.RingOrder > 0)
+            {
+                var ringReleased = matchingRollout is not null &&
+                                   (matchingRollout.Status == PatchRingRolloutStatus.Promoted ||
+                                    (matchingRollout.CurrentRingId == effectiveRing.Id &&
+                                     matchingRollout.Status is PatchRingRolloutStatus.Deploying or PatchRingRolloutStatus.Soaking));
+                if (!ringReleased)
+                    return (PatchApprovalState.Unknown, "ring_gate");
+            }
+
+            return (PatchApprovalState.AutoApproved, effectiveRing is not null ? $"ring:{effectiveRing.Name}" : "policy");
         }
 
         return (PatchApprovalState.Unknown, null);
@@ -286,15 +363,15 @@ public sealed class PatchApprovalResolver(DiscoveryDbContext db) : IPatchApprova
     ///
     /// <c>DeferralDays &lt;= 0</c> = sem deferral (comportamento anterior).
     /// </summary>
-    private static bool IsDeferralSatisfied(AgentWindowsUpdate update, PatchPolicy policy, DateTime now)
+    private static bool IsDeferralSatisfied(AgentWindowsUpdate update, int deferralDays, DateTime now)
     {
-        if (policy.DeferralDays <= 0)
+        if (deferralDays <= 0)
             return true;
 
         if (!update.PublishedAt.HasValue)
             return false;
 
-        return update.PublishedAt.Value.AddDays(policy.DeferralDays) <= now;
+        return update.PublishedAt.Value.AddDays(deferralDays) <= now;
     }
 
     private static bool AutoApproveMatches(
